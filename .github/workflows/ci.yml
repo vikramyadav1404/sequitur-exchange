@@ -13,3 +13,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson
+      - run: npm ci
+        working-directory: web
+      - run: npm run typecheck
+        working-directory: web
+      - run: npm run build
+        working-directory: web
