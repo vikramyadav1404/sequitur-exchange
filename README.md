@@ -71,7 +71,21 @@ flowchart TD
   REP -->|"each event"| STEP
   REP --> TRK["CheckpointTracker.observe<br/>stateHash at each<br/>checkpoint interval"]
   TRK -->|"Checkpoint[]"| FM["firstMismatch<br/>against saved checkpoints"]
+
+  classDef input fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#0B1F44
+  classDef log fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#24124D
+  classDef core fill:#FFEDD5,stroke:#EA580C,stroke-width:2px,color:#431407
+  classDef feed fill:#DCFCE7,stroke:#16A34A,stroke-width:2px,color:#052E16
+  classDef replay fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#422006
+  class CMD,SEQ input
+  class LOG log
+  class STEP,BOOK core
+  class PUB,MDC feed
+  class REP,TRK,FM replay
+  linkStyle default stroke:#64748B,stroke-width:1.5px
 ```
+
+Colours: blue input, violet log, orange matching core, green market data, yellow replay, pink web demo, grey CLIs.
 
 The sequencer writes each event to the log before the engine sees it, so the log alone is enough to
 rebuild state. Replay feeds the logged events through the same `stepInPlace` as the live run and
@@ -109,6 +123,22 @@ flowchart LR
   WEB --> FM2
   SH -->|"createHash, node:crypto"| NC["Node: node:crypto"]
   SH -->|"same import, aliased in web/vite.config.ts"| SHIM["Browser: web/src/shims/crypto.ts<br/>SHA-256 from @noble/hashes"]
+
+  classDef input fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#0B1F44
+  classDef core fill:#FFEDD5,stroke:#EA580C,stroke-width:2px,color:#431407
+  classDef feed fill:#DCFCE7,stroke:#16A34A,stroke-width:2px,color:#052E16
+  classDef replay fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#422006
+  classDef web fill:#FCE7F3,stroke:#DB2777,stroke-width:2px,color:#500724
+  classDef cli fill:#E2E8F0,stroke:#475569,stroke-width:2px,color:#0F172A
+  class LX input
+  class ST core
+  class FP,MDC2 feed
+  class RE,SH,FM2 replay
+  class WEB,SHIM web
+  class SIM,RPL,FEED,NC cli
+  style entry fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+  style core fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+  linkStyle default stroke:#64748B,stroke-width:1.5px
 ```
 
 The CLIs and the web demo call the same code in `src/`; the web demo does not reimplement the engine.
@@ -120,14 +150,24 @@ helpers use it and the web demo never calls them.
 
 ```mermaid
 sequenceDiagram
-  participant S as LiveSession.submit (web)
-  participant X as LiveExchange
-  participant Q as Sequencer
-  participant L as LogWriter
-  participant E as stepInPlace
-  participant B as OrderBook
-  participant P as FeedPublisher
-  participant C as MarketDataClient
+  box rgba(219,39,119,0.15) Web
+    participant S as LiveSession.submit (web)
+  end
+  box rgba(37,99,235,0.15) Input
+    participant X as LiveExchange
+    participant Q as Sequencer
+  end
+  box rgba(124,58,237,0.15) Log
+    participant L as LogWriter
+  end
+  box rgba(234,88,12,0.15) Engine
+    participant E as stepInPlace
+    participant B as OrderBook
+  end
+  box rgba(22,163,74,0.15) Market data
+    participant P as FeedPublisher
+    participant C as MarketDataClient
+  end
   S->>X: submit(NewLimit)
   X->>Q: sequence(command)
   Q->>L: append(event), one NDJSON line
