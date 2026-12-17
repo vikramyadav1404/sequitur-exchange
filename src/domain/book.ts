@@ -1,0 +1,28 @@
+import type { Command, OrderId, Output, Price, Qty } from "./types.js";
+
+/** One resting order as seen in a snapshot. */
+export type RestingOrder = {
+  readonly orderId: OrderId;
+  readonly qty: Qty; // remaining qty
+};
+
+/** One price level. `orders` is in FIFO (arrival) order. */
+export type LevelSnapshot = {
+  readonly price: Price;
+  readonly orders: readonly RestingOrder[];
+};
+
+/** bids: best (highest) price first. asks: best (lowest) price first. */
+export type BookSnapshot = {
+  readonly bids: readonly LevelSnapshot[];
+  readonly asks: readonly LevelSnapshot[];
+};
+
+/**
+ * Contract shared by the reference book and the real book.
+ * Both must return identical outputs and identical snapshots for the same command sequence.
+ */
+export interface Book {
+  apply(cmd: Command): Output[];
+  snapshot(): BookSnapshot;
+}

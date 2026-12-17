@@ -1,0 +1,26 @@
+{
+  "name": "sequitur-exchange",
+  "version": "0.1.0",
+  "description": "Deterministic, replayable limit order book + matching engine (TypeScript)",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:prop": "vitest run prop --passWithNoTests",
+    "simulate": "npm run build --silent && node dist/cli/simulate.js",
+    "replay": "npm run build --silent && node dist/cli/replay.js",
+    "feed": "npm run build --silent && node dist/cli/feed.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "fast-check": "^4.11.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  }
+}

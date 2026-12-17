@@ -1,0 +1,119 @@
+# Decisions
+
+## D1 — Integer ticks and lots, no floats
+Prices are stored as integer ticks and quantities as integer lots.
+- Floats can't represent many decimal prices exactly (0.1 + 0.2 !== 0.3). Two orders at
+  "the same" price could compare as different, and a level could fail to match or merge.
+- Integer comparison and addition are exact, so "do these prices cross?" and
+  "submitted = filled + resting + cancelled" are always exactly true or false.
+- Deterministic replay hashes the state. Exact integers keep the hash stable.
+- Constructors use `Number.isSafeInteger`, so values above 2^53 - 1 are rejected too.
+
+## D2 — Result instead of exceptions
+Constructors return `Result<T, string>` = `{ ok: true, value } | { ok: false, error }`.
+- The failure case is part of the return type, so the compiler forces the caller to check
+  `ok` before reading `value` (proved in `test/domain/types.typetest.ts`).
+- Bad input (qty 0, price -5) is an expected situation in an exchange, not a crash. It
+  should become a `Rejected` output, not an exception.
+- No hidden control flow: the pure engine can't be interrupted halfway by a throw.
+- `assertNever` still throws, because reaching it means a bug, not bad input.
+
+## D3 — Branding with a `unique symbol`
+`Brand<T, B> = T & { readonly [brand]: B }` where `brand` is a declared `unique symbol`.
+At runtime a Price is a plain number (zero cost). At compile time a raw number, or a value
+of another brand, can't be used as a Price. The only way to get one is the validating
+constructor (or an explicit `as` cast, which code review should treat as a red flag).
+
+## D4 — SeqNo allows 0
+Price, Qty and OrderId must be > 0. SeqNo must be >= 0, so the engine can start with
+`lastSeq = 0` ("nothing processed yet") and the first event is seq 1. This keeps
+the engine's `lastSeq: SeqNo` type without a special "null" case.
+
+## D5 — `type` as the discriminant field
+All unions (Command, Output, feed messages) use `type: "..."`, so every
+switch looks the same: `switch (x.type) { ... default: return assertNever(x); }`.
+
+## D6 — Priority: best price first, then earliest arrival
+Both books pick the maker with the best price (highest bid / lowest ask); ties go to the order that
+arrived first (FIFO). A partially filled maker keeps its original place in the queue.
+The reference book does this literally: filter the opposite side, sort by (price, arrival), take the first.
+
+## D7 — Trades happen at the maker's price
+The resting order's price was public; the incoming order just accepted it. A buy at 105 against a
+resting sell at 100 trades at 100, so any price improvement goes to the taker.
+
+## D8 — An orderId can never be reused
+Once an id is accepted (limit, market or IOC), it is "burned" forever, even after a fill or cancel.
+Otherwise a late `Cancel 7` meant for an old order could cancel a new order #7, and the log and
+feed would mention two different orders with the same id. Cancel of an id that is not resting
+(never seen, fully filled or already cancelled) is Rejected with "unknown orderId".
+
+## D9 — Output order and shared reject reasons
+- New order: `[Accepted, Fill..., Cancelled?]` — Fills in match order; a final Cancelled only for
+  the unfilled part of a Market/IOC order (D10).
+- Duplicate id: `[Rejected("duplicate orderId")]`, nothing else happens.
+- Cancel: `[Cancelled { remainingQty }]` or `[Rejected("unknown orderId")]`.
+Reject strings live in `RejectReason` (types.ts) so both books return byte-identical outputs.
+
+## D10 — Market and IOC never rest
+Both are Accepted, match as far as they can (market: any price; IOC: up to its limit), and any
+unfilled quantity is reported as `Cancelled` in the same output list. A market order on an empty
+book is therefore `[Accepted, Cancelled(full qty)]`. They burn their id like any order (D8).
+
+## D11 — Real book structure: sorted price array + hash map + linked lists
+Per side: `prices` (sorted array, BEST PRICE LAST) + `Map price -> Level`. Per level: a doubly
+linked FIFO list. Per book: `Map orderId -> node`.
+Chosen over a balanced tree because it is much less code and easy to check, and real books have
+few levels near the best price, where almost all activity happens. Best level is the last array
+element, so matching and removing an emptied best level are O(1).
+Complexity (L = price levels on one side, R = resting orders, U = order ids accepted so far):
+| Operation | Cost |
+|---|---|
+| Add order to an existing level | O(1): map lookup + append at tail |
+| Add order at a new price | O(log L) binary search + O(L) array insert (O(log L) if it is the new best: the binary search still runs) |
+| Cancel | O(1) unlink + map delete; if its level empties: O(1) for the best level, else O(log L) + O(L) |
+| Match, per fill | O(1): best level = last element, maker = head of its list |
+| Snapshot | O(R) |
+Rejected alternative: balanced tree / skip list — O(log L) for new and emptied levels, but more
+code and more places for bugs. Can be swapped in later behind the same Book interface.
+
+## D12 — Pure `step` copies; `stepInPlace` is for the hot path
+`step(state, event)` never mutates its input: it clones the book first (O(U + R + L²) per event). Used only in tests; live and replay use `stepInPlace`.
+`stepInPlace` takes ownership of the state and skips the copy; the live exchange and replay use it.
+A property test checks both give identical outputs and hashes on every generated sequence.
+
+## D13 — Sequence errors throw
+An event whose seq is not lastSeq + 1 means a lost or duplicated event — a system fault, not bad
+user input — so the engine throws `SequenceError` instead of returning Rejected (consistent with D2:
+bad input -> Result/Rejected, broken system -> throw).
+
+## D14 — Log: append-only NDJSON with a strict reader
+One JSON object per line, keys always in the same order, so the same events give the same bytes.
+The reader rebuilds every line through the validating constructors and rejects unknown/missing
+fields, with the line number. `ts` comes from the injected clock and is never used for matching.
+Limitation: lines are written with appendFileSync and no fsync, so a power cut could lose the tail.
+
+## D15 — State hash covers book + lastSeq + used ids
+Used ids are part of the state because they change future results (duplicate rejects). Timestamps
+are not (they don't affect matching). Canonical form uses arrays in a fixed order, never object
+iteration order. Checkpoints are taken after every event whose seq is divisible by N.
+
+## D16 — Feed: own gap-free seq, L2 from before/after diff
+Each feed message has its own `seq` (1, 2, 3, ...) plus the `eventSeq` that caused it. Using the
+event seq alone would not work for gap detection: many events (rejects) publish nothing.
+L2 updates are computed by aggregating the book before and after each event and emitting every
+level whose total changed — simple and obviously correct, O(R + L log L) per event. The public feed has
+no order ids. A client that sees a gap goes stale and refuses further messages until it resyncs.
+
+## D17 — Test design notes
+- Generators build abstract ops (limit, market, IOC, cancel of an earlier id, unknown cancel,
+  duplicate id) and turn them into commands, so shrinking still gives meaningful sequences.
+- Prices are kept in a narrow range so orders actually cross.
+- FIFO invariant uses the fact that the generator issues increasing ids.
+- `PROP_RUNS` sets the number of cases; `PROP_SEED` + `PROP_PATH` replay one exact failure.
+
+## D18 — CLIs run from compiled JS
+`npm run replay|feed|simulate` builds with tsc and runs `node dist/cli/...`, so no extra
+dev dependency (like tsx) is needed. Randomness and time for the sample workload stay outside the
+pure core: the seeded PRNG is in src/cli/simulate.ts, and FakeClock is defined in
+src/sequencer/sequencer.ts and created by simulate.ts.

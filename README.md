@@ -1,0 +1,188 @@
+# Sequitur
+
+A deterministic, replayable limit order book and matching engine in TypeScript.
+
+[![CI](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml)
+
+A small, deterministic exchange in TypeScript: a limit order book with a matching engine, a
+sequencer and append-only event log, deterministic replay with state hashing, and a public
+market-data feed.
+
+The goal is **correctness, not speed**. The interesting parts are how it is checked:
+illegal values are blocked by types, the real order book is tested against a deliberately naive
+reference book on generated command sequences, invariants are checked after every command, and
+replaying the same log always reproduces the same state hash.
+
+> *Sequitur* is Latin for "it follows": the same input log always gives the same final state.
+
+## Problem
+
+An exchange must answer one question again and again: given everything that has happened, what
+is the book now, and what trades does this new order cause? Getting it wrong is costly, and bugs
+hide in edge cases (partial fills, same-price queues, cancels of half-filled orders). So the
+design aims for answers that can be **checked** and **reproduced** exactly.
+
+## Design
+
+```
+ commands ──► Sequencer ──► Event log (NDJSON, append-only)
+             (seq + ts,          │
+              injected clock)    │                 replay(log) ──► same state, same hash
+                  │              ▼
+                  └──────► Engine.step(state, event) ──► outputs ──► Feed publisher ──► Trade / L2Update
+                            (pure: no clock,             │                                   │
+                             no randomness, no I/O)      ▼                                   ▼
+                                                     Order book                      Market-data client
+                                               (same Book interface as              (rebuilds L2 from feed
+                                                the naive reference book)            only, detects gaps)
+```
+
+- **Domain types** (`src/domain`): integer ticks and lots only; branded `Price`, `Qty`,
+  `OrderId`, `SeqNo`; commands and outputs are discriminated unions with exhaustive switches.
+- **Reference book** (`src/reference`): one array, re-sorted on every match. Slow on purpose,
+  obviously correct, never optimised.
+- **Order book** (`src/book`): sorted price levels, FIFO linked list per level, `orderId -> node`
+  map so cancel never scans. Commands: limit, market, IOC, cancel.
+- **Engine** (`src/engine`): `step(state, event) -> { state, outputs }`, rejects out-of-order events.
+- **Sequencer + log** (`src/sequencer`, `src/log`): assigns gap-free sequence numbers, writes one
+  JSON line per event; the reader validates every line back into typed commands.
+- **Replay** (`src/replay`): rebuilds state from the log, SHA-256 of a canonical state, checkpoints.
+- **Market data** (`src/marketdata`): trades and L2 level updates with their own gap-free sequence.
+
+Details and complexity: [docs/design.md](docs/design.md). Every design choice and its reason:
+[DECISIONS.md](DECISIONS.md).
+
+## Invariants
+
+Checked after every command on generated sequences:
+
+- The book is never crossed (best bid < best ask).
+- Per order: submitted qty = filled + resting + cancelled.
+- FIFO: inside a price level, orders stay in arrival order.
+- No empty price levels; level totals equal the sum of their orders; linked-list links agree both ways.
+- Every id in the id map points to a live resting order, and every resting order is in the map.
+- Market and IOC orders never appear in the book.
+- The real book's outputs and snapshot equal the reference book's after every command.
+- The market-data client's L2 book equals the engine's book aggregated to L2 after every event.
+- Replaying a log repeatedly gives the live run's final hash and every checkpoint, every time.
+
+## Testing
+
+What the tests cover:
+
+- **Matching rules** (run against both the real and the reference book): no-cross resting,
+  full and partial fills on either side, sweeping several levels best price first, stopping at
+  the taker's limit, FIFO at the same price, a partially filled maker keeping its queue place,
+  trades at the maker's price, cancels (including after a partial fill), and rejection of
+  unknown, already-finished and duplicate order ids.
+- **Market and IOC orders**: sweeping the book, cancelling the unfilled rest instead of resting
+  it, and burning their ids.
+- **Differential and invariant checks**: on generated command sequences, the real book matches
+  the reference book's outputs and snapshot after every command, and every invariant above holds.
+- **Engine**: rejects sequence gaps and duplicates; `step` never mutates its input and is
+  deterministic; `stepInPlace` gives exactly the same results as `step`.
+- **Sequencer and event log**: gap-free sequence numbers and injected-clock timestamps, an exact
+  round trip through the NDJSON file, append-only writes, and bad lines reported with line numbers.
+- **Replay determinism**: replaying a log reproduces the live final hash and every checkpoint;
+  `--until k` equals the live state right after event k; the state hash is stable and changes when
+  anything in the state changes.
+- **Checkpoint verification**: a wrong checkpoint is reported, naming the first mismatch.
+- **Market data**: the client rebuilds L2 from the feed alone and always equals the engine's book;
+  every trade matches a fill; feed sequence numbers have no gaps; dropped or duplicated messages
+  are detected as gaps.
+- **Domain types**: validating constructors reject bad values without throwing; type-level tests
+  check that misuse (e.g. a raw number as a `Price`) does not compile.
+- **Purity**: the core modules use no clock, randomness or I/O.
+- **Rendering**: the ASCII book layout is pinned by an inline snapshot.
+
+```bash
+npm install
+npm run typecheck        # strict TypeScript, incl. type-level tests (test/domain/types.typetest.ts)
+npm test                 # unit, scenario, snapshot and property tests
+npm run test:prop        # property tests only
+PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
+PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
+```
+
+On Windows PowerShell, set the variables first: `$env:PROP_RUNS=5000; npm run test:prop -- --testTimeout=0`.
+
+Try the exchange on the sample log:
+
+```bash
+npm run replay -- examples/sample.ndjson                       # final book + state hash
+npm run replay -- examples/sample.ndjson --until 10            # book right after event 10
+npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson
+npm run feed -- examples/sample.ndjson                         # public market-data feed
+npm run simulate -- --out my.ndjson --n 500 --seed 7           # new reproducible workload
+```
+
+When a property fails, the test prints the **shrunk** (minimal) command sequence. For example, if `cancel`
+in the real book stops updating the level total, the invariant test reports:
+
+```
+Minimal command sequence:
+    1. buy(#1, 95, 1)
+    2. buy(#2, 95, 1)
+    3. cancel(#1)
+Cause: invariant broken at step 3: cancel(#1)
+```
+
+## Bug diary
+
+Where real bugs found by the tests are recorded, with counterexample, root cause and fix (none so
+far): [BUG_DIARY.md](BUG_DIARY.md).
+
+## Tradeoffs and rejected alternatives
+
+Notation: L = price levels on one side of the book, R = resting orders, F = fills produced by one
+incoming order, U = order ids accepted so far.
+
+- **Sorted array of price levels vs balanced tree**: chose a sorted array (best price last) for
+  simplicity. Matching costs O(1) per fill: the best level is the last array element and the oldest
+  order is the head of that level's FIFO list, so one incoming order costs O(F). Looking up a level
+  by price and cancelling by id are O(1) on average (hash `Map`s). Adding a new level
+  binary-searches its slot in O(log L) but then shifts array entries: O(log L) when the new level
+  becomes the best, O(L) in the worst case. Removing an emptied best level is O(1); removing any
+  other emptied level is O(L) in the worst case. A balanced tree would make adding and removing
+  levels O(log L), at the cost of more code. (D11)
+- **Result values vs exceptions**: bad input becomes a `Rejected` output or a `Result` error;
+  exceptions are only for broken system assumptions (sequence gaps). (D2, D13)
+- **Pure `step` vs in-place**: `step` copies the book so it never mutates its input;
+  `stepInPlace` skips the copy for the live path and replay. A property test keeps them identical. (D12)
+- **Feed L2 by diffing**: compute L2 changes by comparing the aggregated book before and after each
+  event, instead of deriving them from outputs. Simpler to trust, but each event snapshots the whole
+  book twice and sorts the level prices: O(R + L log L) per event. (D16)
+- **Trade price**: always the resting (maker) order's price. (D7)
+- **Order ids are never reused**, even after fill or cancel. (D8)
+
+## Known limitations
+
+- Single process, single symbol. No networking, no auth, no risk checks.
+- The log is not fsync'd; a crash could lose the last lines.
+- Adding or removing a non-best price level is O(L) in the worst case (array insert/remove shifts entries).
+- The state hash sorts every order id ever accepted: O(R + U log U). U only grows, so checkpoints
+  get slower as the log gets longer.
+- The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.
+- Used order ids are kept forever (to reject reuse), so that set only grows.
+- No performance measurements are included; speed was not a goal of this version.
+
+## Layout
+
+```
+src/domain/       types, Book interface
+src/reference/    naive reference book
+src/book/         real order book, ASCII renderer
+src/engine/       pure engine step
+src/sequencer/    sequencer, clocks
+src/log/          NDJSON event log writer/reader
+src/exchange/     live run: sequencer -> log -> engine
+src/replay/       replay, state hash, checkpoints
+src/marketdata/   feed publisher, client
+src/cli/          replay, feed, simulate
+test/             unit, snapshot, property tests
+examples/         sample log + checkpoints
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
