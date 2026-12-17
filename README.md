@@ -60,16 +60,16 @@ Details and complexity: [docs/design.md](docs/design.md). Every design choice an
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
   CMD["Command"] -->|"LiveExchange.submit"| SEQ["Sequencer.sequence<br/>seq = lastSeq + 1<br/>ts = Clock.now()"]
   SEQ -->|"LogWriter.append"| LOG[("event log<br/>NDJSON, append-only")]
-  SEQ -->|"SequencedEvent"| STEP["stepInPlace<br/>throws SequenceError unless seq = lastSeq + 1"]
+  SEQ -->|"SequencedEvent"| STEP["stepInPlace<br/>throws SequenceError<br/>unless seq = lastSeq + 1"]
   STEP -->|"apply(command)"| BOOK["OrderBook"]
   BOOK -->|"Output[]"| PUB["FeedPublisher.publish<br/>aggregateL2 before vs after"]
   PUB -->|"Trade / L2Update"| MDC["MarketDataClient.apply<br/>detects feed gaps"]
   LOG -->|"readLog / parseLog"| REP["replayEvents"]
   REP -->|"each event"| STEP
-  REP --> TRK["CheckpointTracker.observe<br/>stateHash at each checkpoint interval"]
+  REP --> TRK["CheckpointTracker.observe<br/>stateHash at each<br/>checkpoint interval"]
   TRK -->|"Checkpoint[]"| FM["firstMismatch<br/>against saved checkpoints"]
 ```
 
