@@ -4,6 +4,11 @@ A deterministic, replayable limit order book and matching engine in TypeScript.
 
 [![CI](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml)
 
+**Live demo:** [vikramyadav1404.github.io/sequitur-exchange](https://vikramyadav1404.github.io/sequitur-exchange/).
+The engine runs in the browser; sign-in takes a demo name only, with no password and no server.
+
+![Web demo: sign in, place a buy limit order that fills against two resting asks, then replay the sample log and see verify fail after one event is changed](docs/media/demo.gif)
+
 A small, deterministic exchange in TypeScript: a limit order book with a matching engine, a
 sequencer and append-only event log, deterministic replay with state hashing, and a public
 market-data feed.
@@ -51,6 +56,97 @@ design aims for answers that can be **checked** and **reproduced** exactly.
 
 Details and complexity: [docs/design.md](docs/design.md). Every design choice and its reason:
 [DECISIONS.md](DECISIONS.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  CMD["Command"] -->|"LiveExchange.submit"| SEQ["Sequencer.sequence<br/>seq = lastSeq + 1<br/>ts = Clock.now()"]
+  SEQ -->|"LogWriter.append"| LOG[("event log<br/>NDJSON, append-only")]
+  SEQ -->|"SequencedEvent"| STEP["stepInPlace<br/>throws SequenceError unless seq = lastSeq + 1"]
+  STEP -->|"apply(command)"| BOOK["OrderBook"]
+  BOOK -->|"Output[]"| PUB["FeedPublisher.publish<br/>aggregateL2 before vs after"]
+  PUB -->|"Trade / L2Update"| MDC["MarketDataClient.apply<br/>detects feed gaps"]
+  LOG -->|"readLog / parseLog"| REP["replayEvents"]
+  REP -->|"each event"| STEP
+  REP --> TRK["CheckpointTracker.observe<br/>stateHash at each checkpoint interval"]
+  TRK -->|"Checkpoint[]"| FM["firstMismatch<br/>against saved checkpoints"]
+```
+
+The sequencer writes each event to the log before the engine sees it, so the log alone is enough to
+rebuild state. Replay feeds the logged events through the same `stepInPlace` as the live run and
+hashes the state at fixed intervals; `firstMismatch` names the first checkpoint that differs.
+
+```mermaid
+flowchart LR
+  subgraph entry["Entry points"]
+    SIM["cli/simulate.ts"]
+    RPL["cli/replay.ts"]
+    FEED["cli/feed.ts"]
+    WEB["web/src/exchange/session.ts"]
+  end
+  subgraph core["src/ (shared core)"]
+    LX["LiveExchange"]
+    RE["replayEvents"]
+    ST["stepInPlace"]
+    FP["FeedPublisher"]
+    MDC2["MarketDataClient"]
+    SH["stateHash"]
+    FM2["firstMismatch"]
+  end
+  SIM -->|"FakeClock + FileLogWriter"| LX
+  SIM --> SH
+  RPL -->|"replay()"| RE
+  RPL --> SH
+  RPL --> FM2
+  FEED --> ST
+  FEED --> FP
+  WEB -->|"systemClock + MemoryLogWriter"| LX
+  WEB --> FP
+  WEB --> MDC2
+  WEB --> RE
+  WEB --> SH
+  WEB --> FM2
+  SH -->|"createHash, node:crypto"| NC["Node: node:crypto"]
+  SH -->|"same import, aliased in web/vite.config.ts"| SHIM["Browser: web/src/shims/crypto.ts<br/>SHA-256 from @noble/hashes"]
+```
+
+The CLIs and the web demo call the same code in `src/`; the web demo does not reimplement the engine.
+In the browser, `web/vite.config.ts` points `node:crypto` at a SHA-256 shim that hashes the same
+bytes, so state hashes match the CLI. `node:fs` points at stubs that throw, since only the log-file
+helpers use it and the web demo never calls them.
+
+### One event, end to end
+
+```mermaid
+sequenceDiagram
+  participant S as LiveSession.submit (web)
+  participant X as LiveExchange
+  participant Q as Sequencer
+  participant L as LogWriter
+  participant E as stepInPlace
+  participant B as OrderBook
+  participant P as FeedPublisher
+  participant C as MarketDataClient
+  S->>X: submit(NewLimit)
+  X->>Q: sequence(command)
+  Q->>L: append(event), one NDJSON line
+  Q-->>X: SequencedEvent (seq, ts)
+  X->>E: stepInPlace(state, event)
+  E->>B: apply(NewLimit)
+  Note over B: while the best opposite level crosses:<br/>one Fill per maker, at the maker's price
+  Note over B: any quantity left rests at the limit price,<br/>at the tail of that level's FIFO queue
+  B-->>E: [Accepted, Fill, ...]
+  E-->>X: outputs
+  X-->>S: event + outputs
+  S->>P: publish(event, outputs, L2 before, L2 after)
+  P-->>S: a Trade per Fill, then an L2Update per changed level
+  S->>C: apply(message), rejects a gap in the feed seq
+```
+
+One `NewLimit` order in the web demo, which is the one caller that runs all of these steps in a
+single call. The CLIs run the same steps in parts: `simulate` uses `LiveExchange`, and `feed` runs
+`stepInPlace` and `FeedPublisher` over a saved log.
 
 ## Invariants
 
@@ -127,6 +223,30 @@ Minimal command sequence:
 Cause: invariant broken at step 3: cancel(#1)
 ```
 
+## Web demo
+
+`web/` is a browser front end (Vite + React) for the same engine. It imports the code in `src/`
+directly. The live demo is built and deployed by `.github/workflows/pages.yml` on every push to
+`master`.
+
+- **Sign in**: a demo only. You type a trader name; there is no password and no server. The name is
+  kept in `sessionStorage` and only tags the orders you place, so the UI can show which are yours.
+- **Trade**: the exchange starts from `examples/sample.ndjson`; each limit, market or IOC order you
+  place, and each cancel of your own resting order, becomes a new event. The order book is rebuilt
+  from the public feed by `MarketDataClient`; the queue at a price is the engine's own snapshot.
+- **Replay & verify**: step through the sample log, see the book and state hash at any seq, and
+  verify every checkpoint against `examples/sample.checkpoints.ndjson`. A checkbox changes one event
+  by one lot, and verify then fails at the first checkpoint after it. You can also load your own log
+  and checkpoint files.
+
+Run it locally:
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
 ## Bug diary
 
 Where real bugs found by the tests are recorded, with counterexample, root cause and fix (none so
@@ -181,6 +301,7 @@ src/marketdata/   feed publisher, client
 src/cli/          replay, feed, simulate
 test/             unit, snapshot, property tests
 examples/         sample log + checkpoints
+web/              browser demo (Vite + React) on top of src/
 ```
 
 ## License
