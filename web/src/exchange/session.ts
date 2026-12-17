@@ -1,0 +1,240 @@
+// The web app's link to the engine. Everything here calls the same code the CLIs use:
+// LiveExchange (sequencer -> log -> engine), the market-data feed and client, and the state hash.
+// The browser only adds who placed which order, so the UI can show "your orders".
+
+import { LiveExchange } from "../../../src/exchange/liveExchange.js";
+import { MemoryLogWriter, parseLog } from "../../../src/log/eventLog.js";
+import { aggregateL2, FeedPublisher, type FeedMessage, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
+import { MarketDataClient } from "../../../src/marketdata/client.js";
+import { firstMismatch, replayEvents, stateHash, type Checkpoint, type ReplayResult } from "../../../src/replay/replay.js";
+import { systemClock } from "../../../src/sequencer/sequencer.js";
+import type { BookSnapshot } from "../../../src/domain/book.js";
+import {
+  err,
+  ok,
+  orderId,
+  price,
+  qty,
+  seqNo,
+  type Command,
+  type OrderId,
+  type Output,
+  type Result,
+  type SequencedEvent,
+  type Side,
+} from "../../../src/domain/types.js";
+import sampleLogText from "../../../examples/sample.ndjson?raw";
+import sampleCheckpointsText from "../../../examples/sample.checkpoints.ndjson?raw";
+
+export const CHECKPOINT_EVERY = 25;
+
+export type HistoryEntry = {
+  readonly event: SequencedEvent;
+  readonly outputs: readonly Output[];
+  readonly feed: readonly FeedMessage[];
+  readonly owner: string;
+};
+
+export type OpenOrder = {
+  readonly orderId: OrderId;
+  readonly side: Side;
+  readonly price: number;
+  readonly qty: number;
+  readonly queuePosition: number; // 1 = next to fill at its price
+};
+
+// ---------- sample data shipped with the repo ----------
+
+export function loadSampleEvents(): SequencedEvent[] {
+  const r = parseLog(sampleLogText);
+  if (!r.ok) throw new Error(`examples/sample.ndjson is invalid:\n${r.error.join("\n")}`);
+  return r.value;
+}
+
+export function parseCheckpoints(text: string): Result<Checkpoint[], string[]> {
+  const out: Checkpoint[] = [];
+  const errors: string[] = [];
+  text.split("\n").forEach((line, i) => {
+    if (line.trim() === "") return;
+    try {
+      const raw = JSON.parse(line) as { seq?: unknown; stateHash?: unknown };
+      const s = typeof raw.seq === "number" ? seqNo(raw.seq) : err("seq must be a number");
+      if (!s.ok) errors.push(`line ${i + 1}: ${s.error}`);
+      else if (typeof raw.stateHash !== "string") errors.push(`line ${i + 1}: stateHash must be a string`);
+      else out.push({ seq: s.value, stateHash: raw.stateHash });
+    } catch {
+      errors.push(`line ${i + 1}: not valid JSON`);
+    }
+  });
+  return errors.length > 0 ? err(errors) : ok(out);
+}
+
+export function loadSampleCheckpoints(): Checkpoint[] {
+  const r = parseCheckpoints(sampleCheckpointsText);
+  if (!r.ok) throw new Error(`examples/sample.checkpoints.ndjson is invalid:\n${r.error.join("\n")}`);
+  return r.value;
+}
+
+// ---------- live trading ----------
+
+export class LiveSession {
+  private readonly exchange = new LiveExchange(systemClock, new MemoryLogWriter(), CHECKPOINT_EVERY);
+  private readonly publisher = new FeedPublisher();
+  private readonly client = new MarketDataClient();
+  private readonly owners = new Map<number, string>();
+  readonly history: HistoryEntry[] = [];
+
+  /** Starts from the sample log, so the book has liquidity and the first checkpoints can be compared with the sample's. */
+  constructor(seed: readonly SequencedEvent[]) {
+    for (const e of seed) this.submit(e.command, "sample");
+  }
+
+  submit(command: Command, owner: string): HistoryEntry {
+    const before = aggregateL2(this.exchange.current().book.snapshot());
+    const { event, outputs } = this.exchange.submit(command);
+    const after = aggregateL2(this.exchange.current().book.snapshot());
+    const feed = this.publisher.publish(event, outputs, before, after);
+    for (const m of feed) {
+      const r = this.client.apply(m);
+      if (!r.ok) throw new Error(r.error); // the feed is built in-process, so a gap would be a bug
+    }
+    if (command.type !== "Cancel") this.owners.set(command.orderId, owner);
+    const entry: HistoryEntry = { event, outputs, feed, owner };
+    this.history.push(entry);
+    return entry;
+  }
+
+  /** The next id nobody has used. Ids are never reused (D8). */
+  nextOrderId(): number {
+    const used = this.exchange.current().book.usedIdList();
+    return (used[used.length - 1] ?? 0) + 1;
+  }
+
+  ownerOf(id: number): string | undefined {
+    return this.owners.get(id);
+  }
+
+  snapshot(): BookSnapshot {
+    return this.exchange.current().book.snapshot();
+  }
+
+  /** What a public market-data client sees: rebuilt from feed messages only. */
+  l2(): L2Book {
+    return this.client.book();
+  }
+
+  trades(): readonly Trade[] {
+    return this.client.trades;
+  }
+
+  lastSeq(): number {
+    return this.exchange.current().lastSeq;
+  }
+
+  stateHash(): string {
+    return stateHash(this.exchange.current());
+  }
+
+  checkpoints(): readonly Checkpoint[] {
+    return this.exchange.checkpoints();
+  }
+
+  openOrders(owner: string): OpenOrder[] {
+    const snap = this.snapshot();
+    const out: OpenOrder[] = [];
+    for (const [side, levels] of [["Buy", snap.bids], ["Sell", snap.asks]] as const) {
+      for (const level of levels) {
+        level.orders.forEach((o, i) => {
+          if (this.owners.get(o.orderId) === owner) {
+            out.push({ orderId: o.orderId, side, price: level.price, qty: o.qty, queuePosition: i + 1 });
+          }
+        });
+      }
+    }
+    return out;
+  }
+}
+
+// ---------- building commands from the order ticket ----------
+
+export type OrderType = "Limit" | "Market" | "IOC";
+
+export type Ticket = {
+  readonly side: Side;
+  readonly type: OrderType;
+  readonly price: string;
+  readonly qty: string;
+};
+
+/** Uses the domain constructors, so the browser accepts exactly what the engine accepts. */
+export function buildCommand(t: Ticket, id: number): Result<Command> {
+  const oid = orderId(id);
+  if (!oid.ok) return oid;
+  if (t.qty.trim() === "") return err("Enter a quantity");
+  const q = qty(Number(t.qty));
+  if (!q.ok) return q;
+  if (t.type === "Market") return ok({ type: "NewMarket", orderId: oid.value, side: t.side, qty: q.value });
+  if (t.price.trim() === "") return err("Enter a price");
+  const p = price(Number(t.price));
+  if (!p.ok) return p;
+  return ok({ type: t.type === "Limit" ? "NewLimit" : "NewIOC", orderId: oid.value, side: t.side, price: p.value, qty: q.value });
+}
+
+export function cancelCommand(id: OrderId): Command {
+  return { type: "Cancel", orderId: id };
+}
+
+// ---------- replay ----------
+
+export function replayTo(events: readonly SequencedEvent[], until: number): ReplayResult {
+  return replayEvents(events, { until, checkpointEvery: CHECKPOINT_EVERY });
+}
+
+export type VerifyRow = { readonly seq: number; readonly expected: string; readonly actual: string | undefined };
+
+export function verify(
+  events: readonly SequencedEvent[],
+  expected: readonly Checkpoint[],
+): { rows: VerifyRow[]; mismatch: string | undefined } {
+  const actual = replayEvents(events, { checkpointEvery: CHECKPOINT_EVERY }).checkpoints;
+  const bySeq = new Map(actual.map((c) => [c.seq as number, c.stateHash]));
+  const rows = expected.map((e) => ({ seq: e.seq as number, expected: e.stateHash, actual: bySeq.get(e.seq) }));
+  return { rows, mismatch: firstMismatch(expected, actual) };
+}
+
+/** A copy of the log with one event's quantity changed by one lot, to show that verify catches it. */
+export function tamper(events: readonly SequencedEvent[], seq: number): SequencedEvent[] {
+  return events.map((e) => {
+    if (e.seq !== seq || e.command.type === "Cancel") return e;
+    const q = qty(e.command.qty + 1);
+    return q.ok ? { ...e, command: { ...e.command, qty: q.value } } : e;
+  });
+}
+
+// ---------- text for the UI ----------
+
+export function describeCommand(c: Command): string {
+  switch (c.type) {
+    case "NewLimit":
+      return `Limit ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+    case "NewIOC":
+      return `IOC ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+    case "NewMarket":
+      return `Market ${c.side} ${c.qty} · #${c.orderId}`;
+    case "Cancel":
+      return `Cancel #${c.orderId}`;
+  }
+}
+
+export function describeOutput(o: Output): string {
+  switch (o.type) {
+    case "Accepted":
+      return "Accepted";
+    case "Rejected":
+      return `Rejected: ${o.reason}`;
+    case "Fill":
+      return `Filled ${o.qty} @ ${o.price} against #${o.makerId}`;
+    case "Cancelled":
+      return `Cancelled #${o.orderId}, ${o.remainingQty} not filled`;
+  }
+}

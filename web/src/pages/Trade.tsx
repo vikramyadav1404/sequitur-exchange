@@ -1,0 +1,232 @@
+import { useMemo, useState, type FormEvent } from "react";
+import type { Checkpoint } from "../../../src/replay/replay.js";
+import type { OrderId, Side } from "../../../src/domain/types.js";
+import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
+import { Ladder, type LevelKey } from "../components/Ladder.js";
+import { PriceChart } from "../components/PriceChart.js";
+import { Queue } from "../components/Queue.js";
+import {
+  buildCommand,
+  cancelCommand,
+  describeCommand,
+  type HistoryEntry,
+  type LiveSession,
+  type OrderType,
+} from "../exchange/session.js";
+
+type Props = {
+  readonly session: LiveSession;
+  readonly trader: string;
+  readonly sampleCheckpoints: readonly Checkpoint[];
+};
+
+export function Trade({ session, trader, sampleCheckpoints }: Props) {
+  // The session is mutable (it wraps the engine); bump this after each submit to re-render.
+  const [version, setVersion] = useState(0);
+  const [side, setSide] = useState<Side>("Buy");
+  const [type, setType] = useState<OrderType>("Limit");
+  const [priceText, setPriceText] = useState("99");
+  const [qtyText, setQtyText] = useState("5");
+  const [error, setError] = useState<string | undefined>();
+  const [last, setLast] = useState<HistoryEntry | undefined>();
+  const [level, setLevel] = useState<LevelKey | undefined>({ side: "Sell", price: 104 });
+
+  const view = useMemo(() => {
+    const l2 = session.l2();
+    return {
+      l2,
+      snapshot: session.snapshot(),
+      trades: session.trades(),
+      hash: session.stateHash(),
+      lastSeq: session.lastSeq(),
+      checkpoints: session.checkpoints(),
+      mine: session.openOrders(trader),
+      recent: session.history.slice(-8).reverse(),
+      bestBid: l2.bids[0]?.[0],
+      bestAsk: l2.asks[0]?.[0],
+      resting: session.snapshot().bids.concat(session.snapshot().asks).reduce((n, l) => n + l.orders.length, 0),
+    };
+  }, [session, trader, version]);
+
+  const lastTrade = view.trades[view.trades.length - 1];
+  const expected = new Map(sampleCheckpoints.map((c) => [c.seq as number, c.stateHash]));
+
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText }, session.nextOrderId());
+    if (!cmd.ok) {
+      setError(cmd.error);
+      return;
+    }
+    setError(undefined);
+    setLast(session.submit(cmd.value, trader));
+    setVersion((v) => v + 1);
+  };
+
+  const cancel = (id: OrderId) => {
+    setLast(session.submit(cancelCommand(id), trader));
+    setVersion((v) => v + 1);
+  };
+
+  const pickLevel = (l: LevelKey) => {
+    setLevel(l);
+    setPriceText(String(l.price));
+  };
+
+  return (
+    <div className="page">
+      <div className="stats">
+        <Stat label="Last trade" value={lastTrade ? lastTrade.price : "–"} />
+        <Stat label="Best bid" value={view.bestBid ?? "–"} tone="bid" />
+        <Stat label="Best ask" value={view.bestAsk ?? "–"} tone="ask" />
+        <Stat label="Spread" value={view.bestBid !== undefined && view.bestAsk !== undefined ? view.bestAsk - view.bestBid : "–"} />
+        <Stat label="Resting orders" value={view.resting} />
+        <Stat label="Events" value={view.lastSeq} />
+      </div>
+
+      <div className="grid-3">
+        <div className="col">
+          <Panel title="Order book" aside={<span className="muted small">from the public feed</span>}>
+            <Ladder book={view.l2} selected={level} onSelect={pickLevel} />
+          </Panel>
+          <Panel title={level ? `Queue at ${level.side === "Buy" ? "bid" : "ask"} ${level.price}` : "Queue"} aside={<span className="muted small">engine view</span>}>
+            <Queue snapshot={view.snapshot} level={level} isMine={(id) => session.ownerOf(id) === trader} />
+          </Panel>
+        </div>
+
+        <div className="col">
+          <Panel title="New order">
+            <form className="ticket" onSubmit={send} noValidate>
+              <div className="segmented two" role="group" aria-label="Side">
+                <button type="button" className={side === "Buy" ? "on buy" : ""} aria-pressed={side === "Buy"} onClick={() => setSide("Buy")}>
+                  Buy
+                </button>
+                <button type="button" className={side === "Sell" ? "on sell" : ""} aria-pressed={side === "Sell"} onClick={() => setSide("Sell")}>
+                  Sell
+                </button>
+              </div>
+              <div className="segmented three" role="group" aria-label="Order type">
+                {(["Limit", "Market", "IOC"] as const).map((t) => (
+                  <button key={t} type="button" className={type === t ? "on" : ""} aria-pressed={type === t} onClick={() => setType(t)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <div className="ticket-fields">
+                <label className="field">
+                  <span>Price</span>
+                  <input
+                    inputMode="numeric"
+                    value={type === "Market" ? "" : priceText}
+                    placeholder={type === "Market" ? "any price" : ""}
+                    disabled={type === "Market"}
+                    onChange={(e) => {
+                      setPriceText(e.target.value);
+                      setError(undefined);
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  <span>Quantity</span>
+                  <input
+                    inputMode="numeric"
+                    value={qtyText}
+                    onChange={(e) => {
+                      setQtyText(e.target.value);
+                      setError(undefined);
+                    }}
+                  />
+                </label>
+              </div>
+              <p className="hint">
+                {type === "Limit" && "Matches what it can at your price or better; the rest waits in the book."}
+                {type === "Market" && "Takes whatever is in the book at any price; the rest is cancelled."}
+                {type === "IOC" && "Matches up to your price right now; the rest is cancelled."}
+              </p>
+              {error && (
+                <p className="field-error" role="alert">
+                  {error}
+                </p>
+              )}
+              <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`}>
+                {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : "limit"} · event {view.lastSeq + 1}
+              </button>
+            </form>
+          </Panel>
+
+          <Panel title="Engine response" aside={last ? <span className="muted small">event {last.event.seq}</span> : undefined}>
+            {last ? (
+              <>
+                <p className="mono">{describeCommand(last.event.command)}</p>
+                <OutputList outputs={last.outputs} />
+              </>
+            ) : (
+              <p className="muted">Place an order to see what the engine returns.</p>
+            )}
+          </Panel>
+
+          <Panel title="Your open orders" aside={<span className="muted small">{trader}</span>}>
+            {view.mine.length === 0 ? (
+              <p className="muted">Nothing resting. Limit orders that don't fully match show up here.</p>
+            ) : (
+              <ul className="mine-list">
+                {view.mine.map((o) => (
+                  <li key={o.orderId}>
+                    <span className={o.side === "Buy" ? "bid-text" : "ask-text"}>{o.side}</span>
+                    <span className="mono">
+                      {o.qty} @ {o.price}
+                    </span>
+                    <span className="muted small">#{o.orderId} · place {o.queuePosition}</span>
+                    <button type="button" className="btn small ghost" onClick={() => cancel(o.orderId)}>
+                      Cancel
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </div>
+
+        <div className="col">
+          <Panel title="Trade prices">
+            <PriceChart trades={view.trades} />
+          </Panel>
+          <Panel title="Trades">
+            <TradesTape trades={view.trades} rows={8} />
+          </Panel>
+          <Panel title="State hash" aside={<span className="muted small">seq {view.lastSeq}</span>}>
+            <Hash value={view.hash} />
+            <ul className="checkpoints">
+              {view.checkpoints.slice(-5).map((c) => {
+                const want = expected.get(c.seq);
+                const status = want === undefined ? "new" : want === c.stateHash ? "match" : "differs";
+                return (
+                  <li key={c.seq} className={`cp-${status}`}>
+                    {status === "match" ? Icon.check : status === "differs" ? Icon.cross : <span className="cp-dot" aria-hidden="true" />}
+                    <span className="mono">seq {c.seq}</span>
+                    <span className="muted small">
+                      {status === "match" && "same as the sample checkpoint"}
+                      {status === "differs" && "differs from the sample checkpoint"}
+                      {status === "new" && "your trading, no sample to compare"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </Panel>
+          <Panel title="Event log">
+            <ol className="events">
+              {view.recent.map((h) => (
+                <li key={h.event.seq}>
+                  <span className="muted mono">{h.event.seq}</span>
+                  <span className="mono">{describeCommand(h.event.command)}</span>
+                  {h.owner !== "sample" && <span className="tag">{h.owner}</span>}
+                </li>
+              ))}
+            </ol>
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}
