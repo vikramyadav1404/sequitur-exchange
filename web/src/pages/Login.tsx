@@ -5,7 +5,7 @@ type Props = { readonly onEnter: (trader: string) => void };
 
 const NAME_RULE = /^[A-Za-z0-9 _-]{2,24}$/;
 
-// Demo sign-in. The exchange runs entirely in the browser, so there is no server and no password:
+// Name-only sign-in. The exchange runs entirely in the browser, so there is no server and no password:
 // the name only tags the orders this trader places, so the UI can show "yours" and let you cancel them.
 export function Login({ onEnter }: Props) {
   const [name, setName] = useState("");
@@ -77,7 +77,7 @@ export function Login({ onEnter }: Props) {
       <section className="login-panel" aria-label="Sign in">
         <form className="login-card" onSubmit={submit} noValidate>
           <h2>Enter the trading floor</h2>
-          <p className="muted">Demo access. No password and no account: your name only tags the orders you place in this browser tab.</p>
+          <p className="muted">No account needed. Your name labels the orders you place in this session.</p>
           <label className="field">
             <span>Trader name</span>
             <input

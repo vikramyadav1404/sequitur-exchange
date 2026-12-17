@@ -4,10 +4,10 @@ A deterministic, replayable limit order book and matching engine in TypeScript.
 
 [![CI](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml)
 
-**Live demo:** [vikramyadav1404.github.io/sequitur-exchange](https://vikramyadav1404.github.io/sequitur-exchange/).
-The engine runs in the browser; sign-in takes a demo name only, with no password and no server.
+**Live:** [vikramyadav1404.github.io/sequitur-exchange](https://vikramyadav1404.github.io/sequitur-exchange/).
+Runs entirely in the browser: there is no server, so each tab has its own exchange. Sign-in takes a name only.
 
-![Web demo: sign in, place a buy limit order that fills against two resting asks, then replay the sample log and see verify fail after one event is changed](docs/media/demo.gif)
+![Web app: sign in, place a buy limit order that fills against two resting asks, then replay the sample log and see verify fail after one event is changed](docs/media/demo.gif)
 
 A small, deterministic exchange in TypeScript: a limit order book with a matching engine, a
 sequencer and append-only event log, deterministic replay with state hashing, and a public
@@ -85,7 +85,7 @@ flowchart TD
   linkStyle default stroke:#64748B,stroke-width:1.5px
 ```
 
-Colours: blue input, violet log, orange matching core, green market data, yellow replay, pink web demo, grey CLIs.
+Colours: blue input, violet log, orange matching core, green market data, yellow replay, pink web app, grey CLIs.
 
 The sequencer writes each event to the log before the engine sees it, so the log alone is enough to
 rebuild state. Replay feeds the logged events through the same `stepInPlace` as the live run and
@@ -141,10 +141,10 @@ flowchart LR
   linkStyle default stroke:#64748B,stroke-width:1.5px
 ```
 
-The CLIs and the web demo call the same code in `src/`; the web demo does not reimplement the engine.
+The CLIs and the web app call the same code in `src/`; the web app does not reimplement the engine.
 In the browser, `web/vite.config.ts` points `node:crypto` at a SHA-256 shim that hashes the same
 bytes, so state hashes match the CLI. `node:fs` points at stubs that throw, since only the log-file
-helpers use it and the web demo never calls them.
+helpers use it and the web app never calls them.
 
 ### One event, end to end
 
@@ -184,7 +184,7 @@ sequenceDiagram
   S->>C: apply(message), rejects a gap in the feed seq
 ```
 
-One `NewLimit` order in the web demo, which is the one caller that runs all of these steps in a
+One `NewLimit` order in the web app, which is the one caller that runs all of these steps in a
 single call. The CLIs run the same steps in parts: `simulate` uses `LiveExchange`, and `feed` runs
 `stepInPlace` and `FeedPublisher` over a saved log.
 
@@ -263,13 +263,13 @@ Minimal command sequence:
 Cause: invariant broken at step 3: cancel(#1)
 ```
 
-## Web demo
+## Web app
 
 `web/` is a browser front end (Vite + React) for the same engine. It imports the code in `src/`
-directly. The live demo is built and deployed by `.github/workflows/pages.yml` on every push to
+directly. The live site is built and deployed by `.github/workflows/pages.yml` on every push to
 `master`.
 
-- **Sign in**: a demo only. You type a trader name; there is no password and no server. The name is
+- **Sign in**: you type a trader name; there is no password and no server. The name is
   kept in `sessionStorage` and only tags the orders you place, so the UI can show which are yours.
 - **Trade**: the exchange starts from `examples/sample.ndjson`; each limit, market or IOC order you
   place, and each cancel of your own resting order, becomes a new event. The order book is rebuilt
@@ -341,7 +341,7 @@ src/marketdata/   feed publisher, client
 src/cli/          replay, feed, simulate
 test/             unit, snapshot, property tests
 examples/         sample log + checkpoints
-web/              browser demo (Vite + React) on top of src/
+web/              browser app (Vite + React) on top of src/
 ```
 
 ## License

@@ -1,8 +1,8 @@
-# Sequitur web demo
+# Sequitur web app
 
 A browser front end for the engine in `../src`. It imports the engine, order book, feed and replay code directly; nothing is reimplemented.
 
-- **Sign in**: demo access with a trader name only. There is no server and no password; the name just tags the orders you place in this tab.
+- **Sign in**: name only. There is no server and no password; the name labels your orders in this tab.
 - **Trade**: the exchange starts from `examples/sample.ndjson`, then you place limit, market and IOC orders as new events. The book is rebuilt from the public market-data feed; the queue at a price is the engine's own view.
 - **Replay & verify**: step through the sample log, see the book and state hash at any seq, and verify every checkpoint against `examples/sample.checkpoints.ndjson`. You can also load your own log and checkpoint files.
 
