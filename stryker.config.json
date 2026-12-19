@@ -10,7 +10,8 @@
     "src/log/**/*.ts",
     "src/replay/**/*.ts",
     "src/marketdata/**/*.ts",
-    "src/risk/**/*.ts"
+    "src/risk/**/*.ts",
+    "src/projection/**/*.ts"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [
