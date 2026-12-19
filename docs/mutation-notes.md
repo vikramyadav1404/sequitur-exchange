@@ -83,3 +83,26 @@ all **equivalent**:
 | orderBook 269 (x4) | `hasAtLeast` loop: `i >= 0` -> `true` or `\|\|`, `sum < qty` -> `true` or `<=` | reading past the end gives `prices[-1] === undefined`, and `crosses()` with `undefined` is `false`, so the loop still stops; counting past `qty` only costs time, the answer `sum >= qty` is the same |
 | eventLog 154 | `optional[type] ?? []` -> `["Stryker was here"]` | it would only allow a field literally named "Stryker was here" |
 | eventLog 179 | `type === "NewLimit"` -> `true` before reading `postOnly` | a non-limit command with `postOnly` was already rejected as an unexpected field |
+
+## Amend and self-match prevention: `orderBook.ts`, `lifecycle.ts`, `eventLog.ts`, `feed.ts`
+
+First run on the new code found **gaps**, all fixed:
+- `lifecycle.ts` `resize()` had no direct test (its checks and the Resting/PartiallyFilled choice
+  survived) - added "resize (amend, DecrementAndCancel)" tests.
+- The lifecycle kind and filled count of a resting order were not observable, so `filled += fillQty`
+  -> `-=` survived. `internals()` now exposes `kind` and `filled`, and a new invariant (V14) checks
+  them against the ledger. **That invariant found a real bug: BUG_DIARY B2.**
+- `selfMatch` `totalQty -= done.cancelled` -> `+=` was only killed in some random runs. Added a
+  deterministic test that runs the invariants on fixed amend/self-match sequences.
+
+Remaining, all **equivalent**:
+| File (lines at that time) | Mutant | Why equivalent |
+|---|---|---|
+| orderBook 213 | `m > remaining` -> `m >= remaining` in DecrementAndCancel | `m === remaining` already returned one line above |
+| orderBook 225 | `default:` of the STP switch | `assertNever`, unreachable |
+| eventLog (encoder) | `if (x !== undefined) command[k] = x` -> always assign | `JSON.stringify` drops keys whose value is `undefined`, so the bytes are the same |
+| eventLog (encoder) | `case "Cancel":` falls through to the Amend case | a Cancel has no `newPrice`/`newQty`, so the Amend branch writes the same object |
+| eventLog (reader) | `typeof mode !== "string"` -> `false` in the stp check | `includes()` already rejects non-strings |
+| feed 54-55 | `find(o => o.type === "Amended")` -> first output; Cancel branch removed | for an Amend the first output IS `Amended`; a Cancel's `side` is `undefined` anyway |
+| feed 58 | "Fill without an aggressor" guard | unreachable by construction |
+Plus the equivalent book mutants listed in the first section (line numbers moved).

@@ -30,6 +30,18 @@ each planted entry lists every test that failed in the recorded run.
 - **Covered by**: `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields
   at once (mutation-testing gaps)" (lines 10 and 11 of that log).
 
+## B2 - REAL: a limit order that traded on arrival rested as "Resting" instead of "PartiallyFilled"
+- **Found by**: a new invariant (V14), added because mutation testing showed the lifecycle
+  state was not observable.
+- **Counterexample** (shrunk by fast-check): `sell(#1, 95, 1, P2)`, `buy(#2, 95, 2, P1)` ->
+  `#2 is Resting but should be PartiallyFilled` (book: `BID 95 | #2:1`).
+- **Root cause**: `newOrder()` rested the unfilled part with `resting(remaining)`, forgetting the lots
+  the order had just filled as a taker. Outputs, snapshots and the hash were right (they don't show the
+  lifecycle state), but the internal state was wrong - and Amend uses it to rebuild an order's state.
+- **Fix**: `resize(resting(cmd.qty), remaining, filled)` - the `filled` count comes from `sweep()`.
+- **Covered by**: invariant V14 in `test/book/book.prop.test.ts` > "hold after every command" and "hold on fixed
+  amend and self-match sequences...".
+
 ## P-a - PLANTED: cancel forgets to subtract from level.totalQty
 - **Changed**: `src/book/orderBook.ts` `cancel()`: removed `node.level.totalQty -= done.cancelled;`.
 - **Caught by**: `test/book/book.prop.test.ts` > "hold after every command" (invariant V7, internal structure).
