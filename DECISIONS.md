@@ -165,3 +165,20 @@ Any later change to the hash format follows the same rule: rename the current fi
 - Book stories run on both books with one shared snapshot (the books must tell the same story).
 - `SPEC.md` lists every rule and invariant with the test that checks it; `test/spec.test.ts` fails if
   a link is missing or broken, or if an invariant label in `test/support/invariants.ts` is not listed.
+
+## D25 - Mutation testing with Stryker, without the TypeScript checker
+`npm run test:mutation` runs Stryker 10.2.0 with the Vitest runner (`perTest` coverage). It mutates
+`src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`; never `src/reference` (the oracle).
+- The Vitest runner works with Vitest 5 (its peer range is `vitest >= 2`).
+- No `@stryker-mutator/typescript-checker`: TypeScript 7 (the native compiler) has no JS compiler API
+  (`createProgram`/`createSolutionBuilder` are undefined), which the checker needs. Without it, mutants
+  that don't compile are simply killed at run time.
+- It is too slow for every push, so it runs in a separate, manually started workflow
+  (`.github/workflows/mutation.yml`), not in `ci.yml`.
+- Every surviving mutant is either killed by a new test or explained as equivalent in
+  `docs/mutation-notes.md`; counts are in `reports/mutation-summary.md`, never as a headline in README.
+
+## D26 - Bug diary records REAL and PLANTED bugs, clearly labelled
+Planted bugs (put in on a throwaway branch, never merged) show that the tests catch the kinds of bugs
+a matching engine typically has. They are labelled PLANTED so nobody mistakes them for bugs found in
+the wild. A planted bug that is not caught counts as a real finding (a missing test).

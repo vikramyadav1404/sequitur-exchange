@@ -59,6 +59,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | G5 | v1 records are read; their orders get the participant "legacy" (D22) | `test/log/logVersions.test.ts` > "a v1 line becomes an order of the legacy participant" |
 | G6 | Version and participant problems are rejected with line numbers (D22) | `test/log/logVersions.test.ts` > "v1 and v2 problems are reported with line numbers" |
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
+| G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 
 ## Engine and replay rules
 
@@ -73,6 +74,9 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | R7 | The state hash covers lastSeq, book (with participant) and used ids (D15, D23) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
 | R8 | The v1 sample log replays to the committed checkpoints (D22, D23) | `test/log/logVersions.test.ts` > "examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints" |
 | R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
+| R10 | Replay gives the same outputs as the live run, event by event | `test/replay/replay.prop.test.ts` > "replay outputs equal the live outputs, event by event (property)" |
+| R11 | Checkpoints are taken exactly after events whose seq is a multiple of N | `test/replay/replay.prop.test.ts` > "checkpoints are taken exactly at multiples of N" |
+| R12 | usedIds in the hash are sorted whatever order ids arrive in | `test/replay/replay.prop.test.ts` > "usedIds in the hash are sorted even when ids arrive out of order" |
 
 ## Feed rules
 
@@ -83,3 +87,5 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | F3 | Every Trade matches a Fill; feed seq has no gaps (D16) | `test/marketdata/feed.prop.test.ts` > "every Trade matches a Fill, and feed seq has no gaps" |
 | F4 | A gap or duplicate makes the client stale until resync (D16) | `test/marketdata/feed.prop.test.ts` > "a dropped message makes the client report the gap and go stale" |
 | F5 | Rejected commands publish nothing on the feed | `test/stories/pipeline.stories.test.ts` > "P2. rejected commands get a seq but publish nothing on the feed" |
+| F6 | publish lists changed levels best -> worst whatever order its inputs are in | `test/marketdata/feed.prop.test.ts` > "publish lists changed levels best -> worst even when the input order is mixed" |
+| F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |
