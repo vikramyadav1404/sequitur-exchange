@@ -1,0 +1,85 @@
+# Sequitur specification
+
+One line per rule or invariant, and the test that checks it (`file` > "test name").
+`test/spec.test.ts` fails if a row has no test link, if the linked file or test name does not exist,
+or if an invariant in `test/support/invariants.ts` is missing from this file.
+
+## Matching rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| M1 | Best price first: a better price beats an earlier order (D6) | `test/book/scenarios.test.ts` > "10. a better price beats an earlier order" |
+| M2 | FIFO at the same price: the earlier order fills first (D6) | `test/book/scenarios.test.ts` > "8. FIFO at the same price: earlier order fills first" |
+| M3 | A partially filled maker keeps its place in the queue (D6) | `test/book/scenarios.test.ts` > "9. a partially filled maker keeps its place in the queue" |
+| M4 | Trades happen at the maker's price (D7) | `test/stories/book.stories.test.ts` > "S20. a deep cross trades at each maker's price (price improvement for the taker)" |
+| M5 | A taker sweeps levels best price first and stops at its limit | `test/book/scenarios.test.ts` > "7. sweep stops at the taker's limit price" |
+| M6 | A limit order crosses exactly at the opposite best price, not one tick away | `test/stories/book.stories.test.ts` > "S12. price boundary: a buy exactly at the best ask crosses, one tick lower does not" |
+| M7 | The unfilled rest of a limit order rests at its limit price | `test/book/scenarios.test.ts` > "4. partial fill: taker bigger than maker, remainder rests" |
+| M8 | Market and IOC never rest; the unfilled part is Cancelled in the same output list (D10) | `test/book/marketIoc.test.ts` > "5. IOC fills up to its limit, rest is cancelled instead of resting" |
+| M9 | A market order on an empty opposite side is Accepted then fully Cancelled (D10) | `test/stories/book.stories.test.ts` > "S4. market buy when the ask side is empty" |
+| M10 | Output order of a new order: Accepted, Fill..., Cancelled? (D9) | `test/stories/book.stories.test.ts` > "S1. IOC sweeps two levels, then the rest is cancelled" |
+| M11 | FIFO does not depend on the participant | `test/stories/book.stories.test.ts` > "S14. FIFO does not care who sent the order" |
+| M12 | The real book gives the same outputs and snapshots as the reference book after every command | `test/book/book.prop.test.ts` > "gives identical outputs and snapshots after every command" |
+
+## Id and participant rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| I1 | An id is burned once accepted, also after fill or cancel (D8) | `test/book/scenarios.test.ts` > "15. duplicate id is rejected, even after the first order is gone" |
+| I2 | Market and IOC ids are burned too (D8) | `test/book/marketIoc.test.ts` > "8. market and IOC ids are burned too" |
+| I3 | Cancel of an id that is not resting is Rejected "unknown orderId" (D8) | `test/book/scenarios.test.ts` > "14. cancel of a fully filled or already cancelled order is rejected" |
+| I4 | Cancel returns only the remaining qty (D9) | `test/book/scenarios.test.ts` > "12. cancel after a partial fill reports only the remaining qty" |
+| I5 | Accepted and Rejected carry the id of their command (D20) | `test/foundations/participants.test.ts` > "Accepted and Rejected carry the order id of their command" |
+| I6 | A participant is 1-32 chars of letters, digits, space, _ . - with no space at the ends (D19) | `test/foundations/participants.test.ts` > "rejects empty, too long, padded or odd characters" |
+| I7 | A resting order keeps its participant, also after a partial fill (D19) | `test/foundations/participants.test.ts` > "a resting order keeps its participant, also after a partial fill" |
+| I8 | Only live orders (Resting, PartiallyFilled) can be filled or cancelled (D21) | `test/book/lifecycle.test.ts` > "cancel reports what was still resting and what had filled" |
+| I9 | Prices, quantities and ids are positive safe integers, built only by validating constructors (D1, D3) | `test/domain/types.test.ts` > "reject zero, negatives, floats, NaN and unsafe integers without throwing" |
+
+## Invariants (checked on the real book after every generated command)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| V1 | not crossed | `test/book/book.prop.test.ts` > "hold after every command" |
+| V2 | no empty levels | `test/book/book.prop.test.ts` > "hold after every command" |
+| V3 | FIFO: the generator issues increasing ids, so arrival order = increasing id | `test/book/book.prop.test.ts` > "hold after every command" |
+| V4 | market / IOC never rest | `test/book/book.prop.test.ts` > "hold after every command" |
+| V5 | a resting order keeps the participant of the command that created it | `test/book/book.prop.test.ts` > "hold after every command" |
+| V6 | quantity conservation per order | `test/book/book.prop.test.ts` > "hold after every command" |
+| V7 | internal structure | `test/book/book.prop.test.ts` > "hold after every command" |
+| V8 | every id in the map points to a live, linked order, and vice versa | `test/book/book.prop.test.ts` > "hold after every command" |
+
+## Log rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| G1 | The writer writes v2 records with keys in a fixed order (D22) | `test/log/logVersions.test.ts` > "every record starts with v:2 and round-trips (property)" |
+| G2 | commands -> log -> reader gives identical commands (D14) | `test/log/eventLog.prop.test.ts` > "commands -> sequencer -> file -> reader -> identical commands" |
+| G3 | Appending never rewrites earlier lines (D14) | `test/log/eventLog.prop.test.ts` > "appending never rewrites earlier lines" |
+| G4 | Bad lines are rejected with their line number (D14) | `test/log/eventLog.prop.test.ts` > "reports every bad line" |
+| G5 | v1 records are read; their orders get the participant "legacy" (D22) | `test/log/logVersions.test.ts` > "a v1 line becomes an order of the legacy participant" |
+| G6 | Version and participant problems are rejected with line numbers (D22) | `test/log/logVersions.test.ts` > "v1 and v2 problems are reported with line numbers" |
+| G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
+
+## Engine and replay rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| R1 | The engine only accepts seq = lastSeq + 1; otherwise SequenceError (D13) | `test/engine/engine.prop.test.ts` > "throws on a gap" |
+| R2 | A SequenceError leaves the state unchanged | `test/stories/pipeline.stories.test.ts` > "L2. the engine throws SequenceError on a gap and keeps its state" |
+| R3 | step never changes its input; same input, same output (D12) | `test/engine/engine.prop.test.ts` > "step never changes its input state, and the same input gives the same output" |
+| R4 | stepInPlace gives exactly the same results as step (D12) | `test/engine/engine.prop.test.ts` > "stepInPlace gives exactly the same results as step" |
+| R5 | Live run and replay of its log reach the same hash and checkpoints (D15) | `test/replay/replay.prop.test.ts` > "live run -> log -> replay (3 times) gives the same final hash and every checkpoint" |
+| R6 | replay --until k equals the live state after event k | `test/replay/replay.prop.test.ts` > "replay --until k equals the live state right after event k" |
+| R7 | The state hash covers lastSeq, book (with participant) and used ids (D15, D23) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
+| R8 | The v1 sample log replays to the committed checkpoints (D22, D23) | `test/log/logVersions.test.ts` > "examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints" |
+| R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
+
+## Feed rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| F1 | Per event: Trades first, then L2 changes best -> worst (D16) | `test/marketdata/feed.prop.test.ts` > "emits trades first, then L2 changes best -> worst" |
+| F2 | A client rebuilt from the feed equals the engine book aggregated to L2 (D16) | `test/marketdata/feed.prop.test.ts` > "client L2 equals the engine book aggregated to L2 after every event" |
+| F3 | Every Trade matches a Fill; feed seq has no gaps (D16) | `test/marketdata/feed.prop.test.ts` > "every Trade matches a Fill, and feed seq has no gaps" |
+| F4 | A gap or duplicate makes the client stale until resync (D16) | `test/marketdata/feed.prop.test.ts` > "a dropped message makes the client report the gap and go stale" |
+| F5 | Rejected commands publish nothing on the feed | `test/stories/pipeline.stories.test.ts` > "P2. rejected commands get a seq but publish nothing on the feed" |
