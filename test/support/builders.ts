@@ -7,11 +7,13 @@ import { ReferenceBook } from "../../src/reference/referenceBook.js";
 import { renderBook } from "../../src/book/render.js";
 import {
   orderId,
+  participantId,
   price,
   qty,
   RejectReason,
   type Command,
   type Output,
+  type ParticipantId,
   type Result,
 } from "../../src/domain/types.js";
 
@@ -20,27 +22,31 @@ export function must<T>(r: Result<T>): T {
   return r.value;
 }
 
-export const buy = (id: number, px: number, q: number): Command => ({
-  type: "NewLimit", orderId: must(orderId(id)), side: "Buy", price: must(price(px)), qty: must(qty(q)),
+/** Participant used when a test does not name one. */
+export const P1 = "P1";
+export const who = (p: string): ParticipantId => must(participantId(p));
+
+export const buy = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewLimit", orderId: must(orderId(id)), participant: who(p), side: "Buy", price: must(price(px)), qty: must(qty(q)),
 });
-export const sell = (id: number, px: number, q: number): Command => ({
-  type: "NewLimit", orderId: must(orderId(id)), side: "Sell", price: must(price(px)), qty: must(qty(q)),
+export const sell = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewLimit", orderId: must(orderId(id)), participant: who(p), side: "Sell", price: must(price(px)), qty: must(qty(q)),
 });
-export const marketBuy = (id: number, q: number): Command => ({
-  type: "NewMarket", orderId: must(orderId(id)), side: "Buy", qty: must(qty(q)),
+export const marketBuy = (id: number, q: number, p: string = P1): Command => ({
+  type: "NewMarket", orderId: must(orderId(id)), participant: who(p), side: "Buy", qty: must(qty(q)),
 });
-export const marketSell = (id: number, q: number): Command => ({
-  type: "NewMarket", orderId: must(orderId(id)), side: "Sell", qty: must(qty(q)),
+export const marketSell = (id: number, q: number, p: string = P1): Command => ({
+  type: "NewMarket", orderId: must(orderId(id)), participant: who(p), side: "Sell", qty: must(qty(q)),
 });
-export const iocBuy = (id: number, px: number, q: number): Command => ({
-  type: "NewIOC", orderId: must(orderId(id)), side: "Buy", price: must(price(px)), qty: must(qty(q)),
+export const iocBuy = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewIOC", orderId: must(orderId(id)), participant: who(p), side: "Buy", price: must(price(px)), qty: must(qty(q)),
 });
-export const iocSell = (id: number, px: number, q: number): Command => ({
-  type: "NewIOC", orderId: must(orderId(id)), side: "Sell", price: must(price(px)), qty: must(qty(q)),
+export const iocSell = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewIOC", orderId: must(orderId(id)), participant: who(p), side: "Sell", price: must(price(px)), qty: must(qty(q)),
 });
 export const cancel = (id: number): Command => ({ type: "Cancel", orderId: must(orderId(id)) });
 
-export const accepted: Output = { type: "Accepted" };
+export const accepted = (id: number): Output => ({ type: "Accepted", orderId: must(orderId(id)) });
 export const fill = (makerId: number, takerId: number, px: number, q: number): Output => ({
   type: "Fill",
   makerId: must(orderId(makerId)),
@@ -51,8 +57,8 @@ export const fill = (makerId: number, takerId: number, px: number, q: number): O
 export const cancelled = (id: number, remaining: number): Output => ({
   type: "Cancelled", orderId: must(orderId(id)), remainingQty: must(qty(remaining)),
 });
-export const rejectedDuplicate: Output = { type: "Rejected", reason: RejectReason.DuplicateOrderId };
-export const rejectedUnknown: Output = { type: "Rejected", reason: RejectReason.UnknownOrderId };
+export const rejectedDuplicate = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.DuplicateOrderId });
+export const rejectedUnknown = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.UnknownOrderId });
 
 /** Apply commands in order; returns the outputs of each command. */
 export function run(book: Book, cmds: readonly Command[]): Output[][] {

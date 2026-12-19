@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { renderBook } from "../../src/book/render.js";
 import type { BookSnapshot } from "../../src/domain/book.js";
-import { must } from "../support/builders.js";
+import { must, who } from "../support/builders.js";
 import { orderId, price, qty } from "../../src/domain/types.js";
 
-const o = (id: number, q: number) => ({ orderId: must(orderId(id)), qty: must(qty(q)) });
+const o = (id: number, q: number) => ({ orderId: must(orderId(id)), qty: must(qty(q)), participant: who("P1") });
 const p = (n: number) => must(price(n));
 
 describe("renderBook", () => {

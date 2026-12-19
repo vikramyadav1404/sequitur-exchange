@@ -7,7 +7,7 @@ import { LiveExchange } from "../exchange/liveExchange.js";
 import { createEmptyLog, FileLogWriter } from "../log/eventLog.js";
 import { stateHash } from "../replay/replay.js";
 import { FakeClock } from "../sequencer/sequencer.js";
-import type { Command, OrderId, Price, Qty, Side } from "../domain/types.js";
+import type { Command, OrderId, ParticipantId, Price, Qty, Side } from "../domain/types.js";
 import { fail, intFlag, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["out", "n", "seed", "every", "checkpoints-out"]);
@@ -31,6 +31,9 @@ function prng(s: number): () => number {
 const rand = prng(seed);
 const int = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
 const side = (): Side => (rand() < 0.5 ? "Buy" : "Sell");
+// Participant comes from the id, not from the PRNG, so the stream of random draws (and so the
+// commands for a given --seed) is the same as before participants existed.
+const who = (id: number): ParticipantId => `P${(id % 3) + 1}` as ParticipantId;
 
 createEmptyLog(out);
 const live = new LiveExchange(new FakeClock(1_000, 1), new FileLogWriter(out), every);
@@ -42,15 +45,15 @@ for (let i = 0; i < n; i++) {
   let cmd: Command;
   if (r < 0.6 || issued.length === 0) {
     issued.push(nextId);
-    cmd = { type: "NewLimit", orderId: nextId++ as OrderId, side: side(), price: int(95, 105) as Price, qty: int(1, 10) as Qty };
+    cmd = { type: "NewLimit", orderId: nextId as OrderId, participant: who(nextId++), side: side(), price: int(95, 105) as Price, qty: int(1, 10) as Qty };
   } else if (r < 0.85) {
     cmd = { type: "Cancel", orderId: issued[int(0, issued.length - 1)] as OrderId };
   } else if (r < 0.93) {
     issued.push(nextId);
-    cmd = { type: "NewIOC", orderId: nextId++ as OrderId, side: side(), price: int(95, 105) as Price, qty: int(1, 10) as Qty };
+    cmd = { type: "NewIOC", orderId: nextId as OrderId, participant: who(nextId++), side: side(), price: int(95, 105) as Price, qty: int(1, 10) as Qty };
   } else {
     issued.push(nextId);
-    cmd = { type: "NewMarket", orderId: nextId++ as OrderId, side: side(), qty: int(1, 5) as Qty };
+    cmd = { type: "NewMarket", orderId: nextId as OrderId, participant: who(nextId++), side: side(), qty: int(1, 5) as Qty };
   }
   live.submit(cmd);
 }

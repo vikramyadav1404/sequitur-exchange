@@ -9,8 +9,10 @@
 //   per level: doubly linked FIFO queue of order nodes (head = oldest).
 //   per book:  `byId` = Map orderId -> node, so cancel never scans the book.
 // Empty levels are removed immediately.
+// Every node holds a LiveState (src/book/lifecycle.ts, D21): a finished order is never in the book.
 
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
+import { cancel as cancelState, fill as fillState, resting, type LiveState } from "./lifecycle.js";
 import {
   assertNever,
   crosses,
@@ -21,6 +23,7 @@ import {
   type NewOrder,
   type OrderId,
   type Output,
+  type ParticipantId,
   type Price,
   type Qty,
   type Side,
@@ -28,9 +31,10 @@ import {
 
 type OrderNode = {
   readonly orderId: OrderId;
+  readonly participant: ParticipantId;
   readonly side: Side;
   readonly price: Price;
-  remaining: number; // > 0 while the node is linked
+  state: LiveState; // only live states fit here, so a Filled/Cancelled order can't stay linked
   prev: OrderNode | null;
   next: OrderNode | null;
   readonly level: Level;
@@ -89,13 +93,13 @@ export class OrderBook implements Book {
 
   private newOrder(cmd: NewOrder): Output[] {
     if (this.usedIds.has(cmd.orderId)) {
-      return [{ type: "Rejected", reason: RejectReason.DuplicateOrderId }];
+      return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
     }
     this.usedIds.add(cmd.orderId);
 
     const limit = cmd.type === "NewMarket" ? undefined : cmd.price;
     const makers = this.sideBook(opposite(cmd.side));
-    const outputs: Output[] = [{ type: "Accepted" }];
+    const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
     let remaining: number = cmd.qty;
 
     while (remaining > 0) {
@@ -104,7 +108,7 @@ export class OrderBook implements Book {
 
       // A level in the book is never empty, so head exists.
       const maker = level.head as OrderNode;
-      const fillQty = Math.min(remaining, maker.remaining);
+      const fillQty = Math.min(remaining, maker.state.remaining);
       outputs.push({
         type: "Fill",
         makerId: maker.orderId,
@@ -113,15 +117,15 @@ export class OrderBook implements Book {
         qty: fillQty as Qty,
       });
       remaining -= fillQty;
-      maker.remaining -= fillQty;
       level.totalQty -= fillQty;
-
-      if (maker.remaining === 0) this.removeNode(maker);
+      const next = fillState(maker.state, fillQty);
+      if (next.kind === "Filled") this.removeNode(maker);
+      else maker.state = next; // keeps its place in the queue (D6)
     }
 
     if (remaining > 0) {
       if (cmd.type === "NewLimit") {
-        this.addResting(cmd.orderId, cmd.side, cmd.price, remaining);
+        this.addResting(cmd.orderId, cmd.participant, cmd.side, cmd.price, resting(remaining));
       } else {
         // D10: market and IOC never rest.
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: remaining as Qty });
@@ -131,12 +135,12 @@ export class OrderBook implements Book {
   }
 
   private cancel(cmd: Cancel): Output[] {
-    const node = this.byId.get(cmd.orderId);
-    if (node === undefined) return [{ type: "Rejected", reason: RejectReason.UnknownOrderId }];
-    const remainingQty = node.remaining as Qty;
-    node.level.totalQty -= node.remaining;
+    const node = this.byId.get(cmd.orderId); // only live orders are in byId
+    if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const done = cancelState(node.state);
+    node.level.totalQty -= done.cancelled;
     this.removeNode(node);
-    return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty }];
+    return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty: done.cancelled as Qty }];
   }
 
   // ---------- structure helpers ----------
@@ -146,7 +150,7 @@ export class OrderBook implements Book {
   }
 
   /** Append a resting order at the tail of its level (creating the level if needed). */
-  private addResting(orderId: OrderId, side: Side, price: Price, qty: number): void {
+  private addResting(orderId: OrderId, participant: ParticipantId, side: Side, price: Price, state: LiveState): void {
     const sb = this.sideBook(side);
     let level = sb.levels.get(price);
     if (level === undefined) {
@@ -154,11 +158,11 @@ export class OrderBook implements Book {
       sb.levels.set(price, level);
       sb.prices.splice(insertIndex(sb, price), 0, price);
     }
-    const node: OrderNode = { orderId, side, price, remaining: qty, prev: level.tail, next: null, level };
+    const node: OrderNode = { orderId, participant, side, price, state, prev: level.tail, next: null, level };
     if (level.tail === null) level.head = node;
     else level.tail.next = node;
     level.tail = node;
-    level.totalQty += qty;
+    level.totalQty += state.remaining;
     this.byId.set(orderId, node);
   }
 
@@ -193,7 +197,9 @@ export class OrderBook implements Book {
     for (let i = sb.prices.length - 1; i >= 0; i--) {
       const level = sb.levels.get(sb.prices[i] as Price) as Level;
       const orders: RestingOrder[] = [];
-      for (let n = level.head; n !== null; n = n.next) orders.push({ orderId: n.orderId, qty: n.remaining as Qty });
+      for (let n = level.head; n !== null; n = n.next) {
+        orders.push({ orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant });
+      }
       out.push({ price: level.price, orders });
     }
     return out;
@@ -211,7 +217,7 @@ export class OrderBook implements Book {
     for (const sb of [this.bids, this.asks]) {
       for (let i = sb.prices.length - 1; i >= 0; i--) {
         const level = sb.levels.get(sb.prices[i] as Price) as Level;
-        for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.side, n.price, n.remaining);
+        for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.participant, n.side, n.price, n.state);
       }
     }
     return copy;
@@ -222,7 +228,7 @@ export class OrderBook implements Book {
       prices: [...sb.prices],
       levels: [...sb.levels.values()].map((l) => {
         const forward: { orderId: OrderId; remaining: number }[] = [];
-        for (let n = l.head; n !== null; n = n.next) forward.push({ orderId: n.orderId, remaining: n.remaining });
+        for (let n = l.head; n !== null; n = n.next) forward.push({ orderId: n.orderId, remaining: n.state.remaining });
         const backward: OrderId[] = [];
         for (let n = l.tail; n !== null; n = n.prev) backward.push(n.orderId);
         return { price: l.price, totalQty: l.totalQty, forward, backward };

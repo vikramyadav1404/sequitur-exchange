@@ -1,5 +1,8 @@
 // APPEND-ONLY EVENT LOG (NDJSON: one JSON record per line).
-// Record format (contract): {"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"side":"Buy","price":100,"qty":5}}
+// Record format v2 (contract, D22) - the writer always writes this:
+//   {"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"P1","side":"Buy","price":100,"qty":5}}
+// Record format v1 (still read, never written): no "v" field and no "participant";
+//   new orders from a v1 record get the participant LEGACY_PARTICIPANT.
 // Keys are always written in the same order, so the same events always give the same bytes.
 
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,14 +11,22 @@ import {
   err,
   ok,
   orderId,
+  participantId,
   price,
   qty,
   seqNo,
   type Command,
+  type ParticipantId,
   type Result,
   type SequencedEvent,
   type Side,
 } from "../domain/types.js";
+
+/** Version the writer puts on every record. */
+export const LOG_VERSION = 2;
+
+/** Participant given to new orders read from a v1 record (they had no participant field) (D22). */
+export const LEGACY_PARTICIPANT = "legacy" as ParticipantId;
 
 export interface LogWriter {
   append(event: SequencedEvent): void;
@@ -28,10 +39,10 @@ export function encodeEvent(e: SequencedEvent): string {
   switch (c.type) {
     case "NewLimit":
     case "NewIOC":
-      command = { type: c.type, orderId: c.orderId, side: c.side, price: c.price, qty: c.qty };
+      command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, price: c.price, qty: c.qty };
       break;
     case "NewMarket":
-      command = { type: c.type, orderId: c.orderId, side: c.side, qty: c.qty };
+      command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, qty: c.qty };
       break;
     case "Cancel":
       command = { type: c.type, orderId: c.orderId };
@@ -39,7 +50,7 @@ export function encodeEvent(e: SequencedEvent): string {
     default:
       return assertNever(c);
   }
-  return JSON.stringify({ seq: e.seq, ts: e.ts, command });
+  return JSON.stringify({ v: LOG_VERSION, seq: e.seq, ts: e.ts, command });
 }
 
 /** Appends each event to a file. Never rewrites existing lines. */
@@ -98,45 +109,63 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
     return err("not valid JSON");
   }
   if (!isObject(raw)) return err("record is not an object");
-  const extra = Object.keys(raw).filter((k) => !["seq", "ts", "command"].includes(k));
+  const version = raw["v"] === undefined ? 1 : raw["v"];
+  if (version !== 1 && version !== 2) return err(`unsupported log version ${JSON.stringify(raw["v"])}`);
+  if (version === 1 && "v" in raw) return err("v1 records have no \"v\" field");
+  const keys = version === 1 ? ["seq", "ts", "command"] : ["v", "seq", "ts", "command"];
+  const extra = Object.keys(raw).filter((k) => !keys.includes(k));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const missing = keys.filter((k) => !(k in raw));
+  if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
 
   const seq = typeof raw["seq"] === "number" ? seqNo(raw["seq"]) : err("seq must be a number");
   if (!seq.ok) return seq;
   if (seq.value === 0) return err("seq must start at 1");
   const ts = raw["ts"];
   if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return err("ts must be an integer");
-  const command = parseCommand(raw["command"]);
+  const command = parseCommand(raw["command"], version);
   if (!command.ok) return err(`command: ${command.error}`);
   return ok({ seq: seq.value, ts, command: command.value });
 }
 
-export function parseCommand(raw: unknown): Result<Command> {
+/** Parse one command object. `version` decides whether new orders carry a participant (v2) or not (v1). */
+export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result<Command> {
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
+  const who = version === 1 ? [] : ["participant"];
   const allowed: Record<string, readonly string[]> = {
-    NewLimit: ["type", "orderId", "side", "price", "qty"],
-    NewIOC: ["type", "orderId", "side", "price", "qty"],
-    NewMarket: ["type", "orderId", "side", "qty"],
+    NewLimit: ["type", "orderId", ...who, "side", "price", "qty"],
+    NewIOC: ["type", "orderId", ...who, "side", "price", "qty"],
+    NewMarket: ["type", "orderId", ...who, "side", "qty"],
     Cancel: ["type", "orderId"],
   };
   if (typeof type !== "string" || !(type in allowed)) return err(`unknown type ${JSON.stringify(type)}`);
-  const extra = Object.keys(raw).filter((k) => !(allowed[type] as readonly string[]).includes(k));
+  const fields = allowed[type] as readonly string[];
+  const extra = Object.keys(raw).filter((k) => !fields.includes(k));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const missing = fields.filter((k) => !(k in raw));
+  if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
 
   const id = num(raw["orderId"], orderId);
   if (!id.ok) return id;
   if (type === "Cancel") return ok({ type: "Cancel", orderId: id.value });
 
+  let participant: ParticipantId = LEGACY_PARTICIPANT;
+  if (version !== 1) {
+    const w = raw["participant"];
+    const pr = typeof w === "string" ? participantId(w) : err(`participant must be a string`);
+    if (!pr.ok) return pr;
+    participant = pr.value;
+  }
   const side = raw["side"];
   if (side !== "Buy" && side !== "Sell") return err(`side must be "Buy" or "Sell"`);
   const q = num(raw["qty"], qty);
   if (!q.ok) return q;
-  if (type === "NewMarket") return ok({ type: "NewMarket", orderId: id.value, side: side as Side, qty: q.value });
+  if (type === "NewMarket") return ok({ type: "NewMarket", orderId: id.value, participant, side: side as Side, qty: q.value });
 
   const p = num(raw["price"], price);
   if (!p.ok) return p;
-  return ok({ type: type as "NewLimit" | "NewIOC", orderId: id.value, side: side as Side, price: p.value, qty: q.value });
+  return ok({ type: type as "NewLimit" | "NewIOC", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value });
 }
 
 function num<T>(v: unknown, make: (n: number) => Result<T>): Result<T> {

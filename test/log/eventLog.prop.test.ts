@@ -24,9 +24,9 @@ describe("sequencer", () => {
     expect(evs.map((e) => [e.seq, e.ts])).toEqual([[1, 1000], [2, 1005], [3, 1010]]);
     expect(log.lines).toMatchInlineSnapshot(`
       [
-        "{"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"side":"Buy","price":100,"qty":1}}",
-        "{"seq":2,"ts":1005,"command":{"type":"Cancel","orderId":1}}",
-        "{"seq":3,"ts":1010,"command":{"type":"NewMarket","orderId":2,"side":"Buy","qty":3}}",
+        "{"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"P1","side":"Buy","price":100,"qty":1}}",
+        "{"v":2,"seq":2,"ts":1005,"command":{"type":"Cancel","orderId":1}}",
+        "{"v":2,"seq":3,"ts":1010,"command":{"type":"NewMarket","orderId":2,"participant":"P1","side":"Buy","qty":3}}",
       ]
     `);
   });

@@ -41,6 +41,17 @@ export function seqNo(n: number): Result<SeqNo> {
   return isNonNegativeInt(n) ? ok(n as SeqNo) : err(`invalid seqNo: ${n} (must be a non-negative integer)`);
 }
 
+/** Who sent an order (D19): 1-32 chars of letters, digits, space, `_`, `.`, `-`; no space at either end. */
+export type ParticipantId = Brand<string, "ParticipantId">;
+
+const PARTICIPANT_RULE = /^[A-Za-z0-9_.-](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9_.-])?$/;
+
+export function participantId(s: string): Result<ParticipantId> {
+  return PARTICIPANT_RULE.test(s)
+    ? ok(s as ParticipantId)
+    : err(`invalid participant: ${JSON.stringify(s)} (1-32 chars: letters, digits, space, _ . -; no space at the ends)`);
+}
+
 // ---------- Side ----------
 
 export type Side = "Buy" | "Sell";
@@ -50,6 +61,7 @@ export type Side = "Buy" | "Sell";
 export type NewLimit = {
   readonly type: "NewLimit";
   readonly orderId: OrderId;
+  readonly participant: ParticipantId;
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
@@ -64,6 +76,7 @@ export type Cancel = {
 export type NewMarket = {
   readonly type: "NewMarket";
   readonly orderId: OrderId;
+  readonly participant: ParticipantId;
   readonly side: Side;
   readonly qty: Qty;
 };
@@ -72,6 +85,7 @@ export type NewMarket = {
 export type NewIOC = {
   readonly type: "NewIOC";
   readonly orderId: OrderId;
+  readonly participant: ParticipantId;
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
@@ -84,7 +98,8 @@ export type NewOrder = NewLimit | NewMarket | NewIOC;
 
 // ---------- Outputs (what the book emits) ----------
 
-export type Accepted = { readonly type: "Accepted" };
+/** `orderId` is the id of the command that was accepted (D20). */
+export type Accepted = { readonly type: "Accepted"; readonly orderId: OrderId };
 
 /** Shared reject strings, so both books return exactly the same output. */
 export const RejectReason = {
@@ -93,8 +108,10 @@ export const RejectReason = {
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
 
+/** `orderId` is the id named by the rejected command (for a Cancel: the id it tried to cancel) (D20). */
 export type Rejected = {
   readonly type: "Rejected";
+  readonly orderId: OrderId;
   readonly reason: RejectReason;
 };
 

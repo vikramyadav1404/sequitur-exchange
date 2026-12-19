@@ -1,7 +1,7 @@
 // DETERMINISTIC REPLAY + STATE HASHING.
 //
-// State hash (contract): SHA-256 (hex) of the canonical JSON
-//   {"lastSeq":N,"bids":[[price,[[id,qty],...]],...],"asks":[...],"usedIds":[...]}
+// State hash (contract, hash format v2 - D23): SHA-256 (hex) of the canonical JSON
+//   {"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...]}
 // - bids best -> worst, asks best -> worst, orders in FIFO order inside a level
 // - usedIds sorted ascending (they decide future duplicate rejects, so they are state)
 // Only arrays and fixed key order are used, so the same state always gives the same bytes.
@@ -15,7 +15,7 @@ export type Checkpoint = { readonly seq: SeqNo; readonly stateHash: string };
 
 export function canonicalState(state: EngineState): string {
   const snap = state.book.snapshot();
-  const levels = (ls: typeof snap.bids) => ls.map((l) => [l.price, l.orders.map((o) => [o.orderId, o.qty])]);
+  const levels = (ls: typeof snap.bids) => ls.map((l) => [l.price, l.orders.map((o) => [o.orderId, o.qty, o.participant])]);
   return JSON.stringify({
     lastSeq: state.lastSeq,
     bids: levels(snap.bids),

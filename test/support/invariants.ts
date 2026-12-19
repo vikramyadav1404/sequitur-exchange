@@ -1,7 +1,7 @@
 // Invariants checked on the REAL book after every command in the property tests.
 
 import type { OrderBook } from "../../src/book/orderBook.js";
-import type { Command, OrderId, Output } from "../../src/domain/types.js";
+import type { Command, OrderId, Output, ParticipantId } from "../../src/domain/types.js";
 
 /** Tracks, per accepted order: submitted qty, filled qty, cancelled qty, and its kind. */
 export class Ledger {
@@ -9,10 +9,12 @@ export class Ledger {
   private readonly filled = new Map<OrderId, number>();
   private readonly cancelled = new Map<OrderId, number>();
   private readonly neverRests = new Set<OrderId>(); // market + IOC ids
+  private readonly creator = new Map<OrderId, ParticipantId>(); // participant of the command that created the order
 
   record(cmd: Command, outputs: readonly Output[]): void {
     if (cmd.type !== "Cancel" && outputs[0]?.type === "Accepted") {
       this.submitted.set(cmd.orderId, cmd.qty);
+      this.creator.set(cmd.orderId, cmd.participant);
       if (cmd.type !== "NewLimit") this.neverRests.add(cmd.orderId);
     }
     for (const o of outputs) {
@@ -53,6 +55,10 @@ export class Ledger {
           resting.set(o.orderId, o.qty);
           // --- market / IOC never rest ---
           if (this.neverRests.has(o.orderId)) problems.push(`market/IOC order #${o.orderId} is resting`);
+          // --- a resting order keeps the participant of the command that created it ---
+          if (o.participant !== this.creator.get(o.orderId)) {
+            problems.push(`order #${o.orderId} rests as ${o.participant} but was sent by ${this.creator.get(o.orderId) ?? "nobody"}`);
+          }
         }
       }
     }

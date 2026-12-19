@@ -15,6 +15,7 @@ import {
   type NewOrder,
   type OrderId,
   type Output,
+  type ParticipantId,
   type Price,
   type Qty,
   type Side,
@@ -22,6 +23,7 @@ import {
 
 type Resting = {
   readonly orderId: OrderId;
+  readonly participant: ParticipantId;
   readonly side: Side;
   readonly price: Price;
   remaining: number; // > 0 while the order is in the array
@@ -48,12 +50,12 @@ export class ReferenceBook implements Book {
 
   private newOrder(cmd: NewOrder): Output[] {
     if (this.usedIds.has(cmd.orderId)) {
-      return [{ type: "Rejected", reason: RejectReason.DuplicateOrderId }];
+      return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
     }
     this.usedIds.add(cmd.orderId);
 
     const limit = cmd.type === "NewMarket" ? undefined : cmd.price;
-    const outputs: Output[] = [{ type: "Accepted" }];
+    const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
     let remaining: number = cmd.qty;
 
     while (remaining > 0) {
@@ -77,6 +79,7 @@ export class ReferenceBook implements Book {
       if (cmd.type === "NewLimit") {
         this.resting.push({
           orderId: cmd.orderId,
+          participant: cmd.participant,
           side: cmd.side,
           price: cmd.price,
           remaining,
@@ -101,7 +104,7 @@ export class ReferenceBook implements Book {
 
   private cancel(cmd: Cancel): Output[] {
     const order = this.resting.find((o) => o.orderId === cmd.orderId);
-    if (order === undefined) return [{ type: "Rejected", reason: RejectReason.UnknownOrderId }];
+    if (order === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
     this.resting = this.resting.filter((o) => o !== order);
     return [{ type: "Cancelled", orderId: order.orderId, remainingQty: order.remaining as Qty }];
   }
@@ -117,9 +120,9 @@ export class ReferenceBook implements Book {
     const levels: LevelSnapshot[] = [];
     for (const o of orders) {
       const last = levels[levels.length - 1];
-      const entry = { orderId: o.orderId, qty: o.remaining as Qty };
+      const entry = { orderId: o.orderId, qty: o.remaining as Qty, participant: o.participant };
       if (last !== undefined && last.price === o.price) {
-        (last.orders as { orderId: OrderId; qty: Qty }[]).push(entry);
+        (last.orders as (typeof entry)[]).push(entry);
       } else {
         levels.push({ price: o.price, orders: [entry] });
       }

@@ -7,42 +7,45 @@
 import fc from "fast-check";
 import type { Command, Side } from "../../src/domain/types.js";
 import { orderId, price, qty } from "../../src/domain/types.js";
-import { must } from "../support/builders.js";
+import { must, who } from "../support/builders.js";
 
+// `w` picks the participant: P1..Pn, where n (2-4) is drawn once per sequence.
 type Op =
-  | { readonly k: "limit"; readonly side: Side; readonly px: number; readonly q: number }
-  | { readonly k: "market"; readonly side: Side; readonly q: number }
-  | { readonly k: "ioc"; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "limit"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "market"; readonly w: number; readonly side: Side; readonly q: number }
+  | { readonly k: "ioc"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "cancel"; readonly pick: number } // cancel one of the earlier ids
   | { readonly k: "cancelUnknown" } // cancel an id that was never used
-  | { readonly k: "dupLimit"; readonly pick: number; readonly side: Side; readonly px: number; readonly q: number };
+  | { readonly k: "dupLimit"; readonly w: number; readonly pick: number; readonly side: Side; readonly px: number; readonly q: number };
 
 const side = fc.constantFrom<Side>("Buy", "Sell");
 const px = fc.integer({ min: 95, max: 105 }); // narrow range so orders actually cross
 const q = fc.integer({ min: 1, max: 10 });
 const pick = fc.nat({ max: 1000 });
+const w = fc.nat({ max: 3 });
 
 export type GenOptions = { readonly marketAndIoc?: boolean };
 
 const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
   const weighted: fc.WeightedArbitrary<Op>[] = [
-    { weight: 10, arbitrary: fc.record({ k: fc.constant("limit" as const), side, px, q }) },
+    { weight: 10, arbitrary: fc.record({ k: fc.constant("limit" as const), w, side, px, q }) },
     { weight: 4, arbitrary: fc.record({ k: fc.constant("cancel" as const), pick }) },
     { weight: 1, arbitrary: fc.record({ k: fc.constant("cancelUnknown" as const) }) },
-    { weight: 1, arbitrary: fc.record({ k: fc.constant("dupLimit" as const), pick, side, px, q }) },
+    { weight: 1, arbitrary: fc.record({ k: fc.constant("dupLimit" as const), w, pick, side, px, q }) },
   ];
   if (opts.marketAndIoc !== false) {
     weighted.push(
-      { weight: 2, arbitrary: fc.record({ k: fc.constant("market" as const), side, q }) },
-      { weight: 2, arbitrary: fc.record({ k: fc.constant("ioc" as const), side, px, q }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("market" as const), w, side, q }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("ioc" as const), w, side, px, q }) },
     );
   }
   return fc.oneof(...weighted);
 };
 
-/** Turn abstract ops into concrete commands. New orders get ids 1, 2, 3, ... */
-export function toCommands(ops: readonly Op[]): Command[] {
+/** Turn abstract ops into concrete commands. New orders get ids 1, 2, 3, ... and participants P1..P`participants`. */
+export function toCommands(ops: readonly Op[], participants = 2): Command[] {
   const issued: number[] = [];
+  const p = (n: number) => who(`P${(n % participants) + 1}`);
   let nextId = 1;
   const UNKNOWN = 1_000_000; // never issued by this generator
   return ops.map((op): Command => {
@@ -50,13 +53,13 @@ export function toCommands(ops: readonly Op[]): Command[] {
     switch (op.k) {
       case "limit":
         issued.push(nextId);
-        return { type: "NewLimit", orderId: id(nextId++), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewLimit", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
       case "market":
         issued.push(nextId);
-        return { type: "NewMarket", orderId: id(nextId++), side: op.side, qty: must(qty(op.q)) };
+        return { type: "NewMarket", orderId: id(nextId++), participant: p(op.w), side: op.side, qty: must(qty(op.q)) };
       case "ioc":
         issued.push(nextId);
-        return { type: "NewIOC", orderId: id(nextId++), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewIOC", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
       case "cancel": {
         const target = issued.length === 0 ? UNKNOWN : (issued[op.pick % issued.length] as number);
         return { type: "Cancel", orderId: id(target) };
@@ -66,24 +69,24 @@ export function toCommands(ops: readonly Op[]): Command[] {
       case "dupLimit": {
         const reused = issued.length === 0 ? nextId : (issued[op.pick % issued.length] as number);
         if (issued.length === 0) issued.push(nextId++);
-        return { type: "NewLimit", orderId: id(reused), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewLimit", orderId: id(reused), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
       }
     }
   });
 }
 
 export const commandsArb = (opts: GenOptions = {}, maxLength = 60): fc.Arbitrary<Command[]> =>
-  fc.array(opArb(opts), { maxLength }).map(toCommands);
+  fc.tuple(fc.integer({ min: 2, max: 4 }), fc.array(opArb(opts), { maxLength })).map(([n, ops]) => toCommands(ops, n));
 
 /** Human-readable one-line form of a command, for failure messages. */
 export function showCommand(c: Command): string {
   switch (c.type) {
     case "NewLimit":
-      return `${c.side === "Buy" ? "buy" : "sell"}(#${c.orderId}, ${c.price}, ${c.qty})`;
+      return `${c.side === "Buy" ? "buy" : "sell"}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
     case "NewMarket":
-      return `market${c.side}(#${c.orderId}, ${c.qty})`;
+      return `market${c.side}(#${c.orderId}, ${c.qty}, ${c.participant})`;
     case "NewIOC":
-      return `ioc${c.side}(#${c.orderId}, ${c.price}, ${c.qty})`;
+      return `ioc${c.side}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
     case "Cancel":
       return `cancel(#${c.orderId})`;
   }

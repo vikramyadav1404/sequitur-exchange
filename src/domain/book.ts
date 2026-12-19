@@ -1,9 +1,10 @@
-import type { Command, OrderId, Output, Price, Qty } from "./types.js";
+import type { Command, OrderId, Output, ParticipantId, Price, Qty } from "./types.js";
 
 /** One resting order as seen in a snapshot. */
 export type RestingOrder = {
   readonly orderId: OrderId;
   readonly qty: Qty; // remaining qty
+  readonly participant: ParticipantId; // who sent the order that created it
 };
 
 /** One price level. `orders` is in FIFO (arrival) order. */
