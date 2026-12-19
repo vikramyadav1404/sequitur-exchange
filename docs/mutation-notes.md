@@ -1,0 +1,72 @@
+# Mutation testing notes
+
+How to run: `npm run test:mutation` (Stryker + Vitest runner, config in `stryker.config.json`).
+Mutated: `src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`.
+Not mutated: `src/reference` (it is the oracle the real book is tested against).
+No TypeScript checker: see D25. The HTML/JSON report goes to `reports/mutation/` (gitignored);
+`reports/mutation-summary.md` is the short committed summary.
+
+## First run (before any test changes): 72 mutants not killed
+
+Each one is either a **gap** (a test was added or strengthened to kill it) or **equivalent**
+(no test can tell it apart from the original, with the reason).
+
+### src/book/orderBook.ts
+| Line | Mutant | Verdict |
+|---|---|---|
+| 87 | `default:` branch removed | equivalent - `assertNever`, unreachable while the switch is exhaustive (the compiler proves it) |
+| 75 | asks side `"Sell"` -> `""` | equivalent - `before()` only asks "is it Buy?", so `""` behaves as Sell |
+| 100 | `cmd.type === "NewMarket" ? undefined : cmd.price` -> always `cmd.price` | equivalent - a NewMarket has no `price` field, so `cmd.price` is `undefined` anyway |
+| 183-184 | fast `pop()` path for an emptied best level disabled (`length + 1`, condition `false`) | equivalent - the slow path (`findIndex` + `splice`) gives the same array; only cost changes (O(1) -> O(log L + L)) |
+| 210 | `usedIdList()` sort removed / comparator changed | **gap** - the generators issue ids in increasing order, so the set was already sorted. Killed by "usedIds in the hash are sorted even when ids arrive out of order" |
+| 243 | `internals().linked` -> `true` | equivalent for correct code - it is a test-only observer used by the invariant checker; it can only matter when the book is already broken (planted bug d covers the same structure) |
+| 253 | `bestLevel` undefined check removed | equivalent - `Map.get(undefined)` is `undefined` too |
+| 266 | `(lo + hi) >>> 1` -> `lo + hi >> 1` | equivalent - `+` binds tighter than `>>`, and indexes are small non-negative ints |
+| 275 | `findIndex` guard removed / message | equivalent - unreachable guard (a level in the map is always in `prices`; invariant V7 checks it) |
+
+### src/engine/engine.ts
+| 46 | `if (!next.ok) throw` removed | equivalent - unreachable: `event.seq` was already checked to be `lastSeq + 1` |
+
+### src/log/eventLog.ts
+| Line | Mutant | Verdict |
+|---|---|---|
+| 50 | `default:` branch | equivalent - `assertNever` |
+| 60, 77 | file options `{ encoding, flag }` emptied | equivalent - Node's defaults for `appendFileSync`/`writeFileSync` are the same |
+| 89 | `line.trim() === ""` -> `line === ""` | **gap** - no test had a whitespace-only line. Killed by the new bad-lines test |
+| 111, 176 | "record is not an object" check removed / `isObject` weakened | **gap** - no test had a JSON line that is an array, number or null. Killed by the new bad-lines test |
+| 117, 119, 145, 147 | `join(", ")` -> `join("")` in "unexpected/missing field(s)" | **gap** - every test had only one extra/missing field. Killed by lines with two |
+| 121 | "seq must be a number" | **gap** - killed by `"seq":"1"` |
+| 122 | `if (!seq.ok) return seq` removed | **gap** - no line had a negative or fractional seq. Killed by `"seq":-1` |
+| 125 | `typeof ts !== "number"` -> `false` | equivalent - `Number.isSafeInteger` already rejects non-numbers |
+| 133 | command "not an object" | **gap** - killed by `"command":5` |
+| 142 | `typeof type !== "string"` -> `false` | **gap and a real bug** - see BUG_DIARY "Log reader crashed on command type "toString"". The `in` check also matched inherited names (`toString`, `constructor`, `__proto__`), and the reader threw instead of reporting the line. Fixed with `Object.hasOwn` |
+| 150 | `if (!id.ok) return id` removed | **gap** - no line had an invalid orderId. Killed by `"orderId":0` |
+| 172 | `typeof v === "number"` -> `true` | **gap** - killed by `"orderId":"1"` (message "expected a number") |
+
+### src/marketdata/feed.ts
+| 55 | "a Cancel produced a Fill" guard | equivalent - unreachable by construction (a Cancel never returns a Fill; the differential test checks outputs) |
+| 72 | level sort in `diffLevels` removed / comparator changed | **gap** - through the engine, changed levels on one side already come out best-first (a sweep removes from the top, a new level appears alone). Killed by a direct `FeedPublisher.publish` test with before/after books whose changed levels are out of order |
+
+### src/marketdata/client.ts
+| 13, 23, 24 | `trades` list not kept | **gap** - no test read `client.trades`. Killed by "the client keeps every Trade in order" |
+| 16 | "stale:" message emptied | **gap** - killed by checking the exact stale message |
+| 37 | `isStale()` -> `true` | **gap** - killed by "a fresh client is not stale" |
+
+### src/replay/replay.ts
+| 34-35 | checkpoint interval validation removed / weakened | **gap** - killed by "checkpoint interval must be a positive integer" |
+| 38 | checkpoint taken after every event | **gap** - live and replay were mutated the same way, and `firstMismatch` ignores extra checkpoints. Killed by "checkpoints are taken exactly at multiples of N" |
+| 57, 62 | `outputs` of a replay wrong or not collected | **gap** - killed by "replay outputs equal the live outputs" (property) |
+| 59 | `opts.until !== undefined` -> `true` | equivalent - `seq > undefined` is `false`, so nothing changes |
+| 71 | "bad log" throw removed | **gap** - killed by "replay of a bad log throws with the line numbers" |
+
+### src/book/lifecycle.ts
+| 22 | `resting()` error message emptied | **gap** - killed by checking the message |
+
+## Result after the fixes
+
+Two re-runs after adding the tests above. Still not killed, all **equivalent** or unreachable:
+orderBook 75, 87, 100 (x2), 183, 184, 243, 253, 266, 275 (x2); engine 46 (x2); eventLog 50, 60 (x3),
+77, 125, 143 (`typeof type !== "string"` -> `false`: after the fix, `Object.hasOwn` already rejects
+non-string types, so the extra check is redundant); feed 55 (x3); replay 59.
+The second re-run also killed replay 71 (`join("\n")` of the error list; the test now has two bad lines).
+Counts: `reports/mutation-summary.md`.
