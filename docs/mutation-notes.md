@@ -70,3 +70,16 @@ orderBook 75, 87, 100 (x2), 183, 184, 243, 253, 266, 275 (x2); engine 46 (x2); e
 non-string types, so the extra check is redundant); feed 55 (x3); replay 59.
 The second re-run also killed replay 71 (`join("\n")` of the error list; the test now has two bad lines).
 Counts: `reports/mutation-summary.md`.
+
+## FOK and post-only: `src/book/orderBook.ts`, `src/log/eventLog.ts`
+
+Command: `npx stryker run --mutate "src/book/orderBook.ts,src/log/eventLog.ts"`.
+Besides the equivalent mutants already listed above (line numbers moved), the new code left these,
+all **equivalent**:
+
+| File:line (at that time) | Mutant | Why equivalent |
+|---|---|---|
+| orderBook 103 | `cmd.type === "NewLimit"` -> `true` in the post-only check | only a NewLimit can carry `postOnly`; for other commands the field is `undefined` |
+| orderBook 269 (x4) | `hasAtLeast` loop: `i >= 0` -> `true` or `\|\|`, `sum < qty` -> `true` or `<=` | reading past the end gives `prices[-1] === undefined`, and `crosses()` with `undefined` is `false`, so the loop still stops; counting past `qty` only costs time, the answer `sum >= qty` is the same |
+| eventLog 154 | `optional[type] ?? []` -> `["Stryker was here"]` | it would only allow a field literally named "Stryker was here" |
+| eventLog 179 | `type === "NewLimit"` -> `true` before reading `postOnly` | a non-limit command with `postOnly` was already rejected as an unexpected field |

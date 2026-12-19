@@ -182,3 +182,21 @@ Any later change to the hash format follows the same rule: rename the current fi
 Planted bugs (put in on a throwaway branch, never merged) show that the tests catch the kinds of bugs
 a matching engine typically has. They are labelled PLANTED so nobody mistakes them for bugs found in
 the wild. A planted bug that is not caught counts as a real finding (a missing test).
+
+## D27 - Fill-or-kill is a new command, checked before the book changes
+`NewFOK { orderId, participant, side, price, qty }`. It fills its whole qty at prices up to `price`,
+or nothing at all. Before any mutation, the real book walks levels from the best one and adds up
+`totalQty` until it has enough or reaches a level outside the limit (`hasAtLeast`), so a killed FOK
+reads only the levels it needs and changes nothing. Outputs:
+- enough: `[Accepted, Fill...]` (never a Cancelled, since everything filled);
+- not enough: `[Accepted, Cancelled(full qty)]`, no Fill, book unchanged.
+Its id is burned like any accepted order (D8). The reference book adds up every crossing order on the
+other side, which is obviously right.
+
+## D28 - Post-only is a flag on NewLimit
+`NewLimit.postOnly?: true` (a flag, not a new command: a post-only order IS a limit order once it rests,
+and it can be cancelled/amended like one). If its price would cross the best opposite price on
+arrival, it is `Rejected("post-only would cross")`; otherwise it rests normally. A rejected post-only
+does NOT burn its id: only `Accepted` burns an id (D8), and nothing happened for that order.
+Log: `"postOnly":true` is written only when set (older v2 lines keep their bytes); the reader rejects
+any other value, and the field in v1 records or on other commands.
