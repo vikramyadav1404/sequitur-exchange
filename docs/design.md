@@ -7,6 +7,9 @@
   (branded with a `unique symbol`). The only way to make one is a validating constructor that
   returns a `Result`, so a float, zero or negative quantity can't get into the domain.
 - `Command = NewLimit | NewMarket | NewIOC | Cancel`, `Output = Accepted | Rejected | Fill | Cancelled`.
+  New-order commands carry a `participant` (D19); `Accepted` and `Rejected` carry the `orderId` of
+  their command (D20). A resting order's lifecycle is a type: `Resting | PartiallyFilled` while it is
+  in the book, `Filled | Cancelled` after; only the live states have transitions (D21).
   Every switch over them ends in `assertNever`, so adding a variant breaks the build at every
   place that must handle it.
 
@@ -21,7 +24,7 @@ side (bids or asks)
  ├─ prices: Price[]           sorted, BEST PRICE LAST  (bids ascending, asks descending)
  └─ levels: Map<Price, Level>
        Level { price, head, tail, totalQty }
-          head ⇄ node ⇄ node ⇄ tail     doubly linked FIFO (head = oldest)
+          head <-> node <-> node <-> tail     doubly linked FIFO (head = oldest)
 book
  ├─ byId: Map<OrderId, node>  (node knows its level)
  └─ usedIds: Set<OrderId>     every id ever accepted
@@ -44,7 +47,7 @@ levels far from the touch.
 
 ## 2. Determinism argument
 
-Same log in ⇒ same state out, because:
+Same log in => same state out, because:
 1. **Total order**: the sequencer gives every command a unique, gap-free `seq` before it is
    processed, and writes it to the log first. The engine refuses any event that is not
    `lastSeq + 1`, so there is exactly one order of processing.
@@ -61,7 +64,8 @@ the replay property test (and the purity scan) would fail.
 
 ## 3. Replay and hashing
 
-- Canonical state: `{"lastSeq":N,"bids":[[price,[[id,qty],...]],...],"asks":[...],"usedIds":[...]}`
+- Canonical state: `{"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...]}`
+  (hash format v2, D23; the v1 form had no participant)
   — arrays only, fixed key order, bids/asks best → worst, orders FIFO, used ids sorted.
 - `stateHash = SHA-256(canonical)` (hex), via `node:crypto`.
 - Checkpoint `{ seq, stateHash }` after every event whose seq is divisible by N.

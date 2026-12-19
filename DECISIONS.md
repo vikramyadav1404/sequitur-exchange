@@ -77,8 +77,8 @@ Complexity (L = price levels on one side, R = resting orders, U = order ids acce
 Rejected alternative: balanced tree / skip list — O(log L) for new and emptied levels, but more
 code and more places for bugs. Can be swapped in later behind the same Book interface.
 
-## D12 — Pure `step` copies; `stepInPlace` is for the hot path
-`step(state, event)` never mutates its input: it clones the book first (O(U + R + L²) per event). Used only in tests; live and replay use `stepInPlace`.
+## D12 - Pure `step` copies; `stepInPlace` is for the hot path
+`step(state, event)` never mutates its input: it clones the book first (O(U + R + L^2) per event). Used only in tests; live and replay use `stepInPlace`.
 `stepInPlace` takes ownership of the state and skips the copy; the live exchange and replay use it.
 A property test checks both give identical outputs and hashes on every generated sequence.
 
@@ -117,3 +117,42 @@ no order ids. A client that sees a gap goes stale and refuses further messages u
 dev dependency (like tsx) is needed. Randomness and time for the sample workload stay outside the
 pure core: the seeded PRNG is in src/cli/simulate.ts, and FakeClock is defined in
 src/sequencer/sequencer.ts and created by simulate.ts.
+
+## D19 - Participant is a branded, validated string
+Every new-order command carries `participant: ParticipantId`. It is a string, not a number: the web
+demo already names traders, and a readable name in logs and snapshots is easier to debug.
+Rule (`participantId()`): 1-32 characters from letters, digits, space, `_`, `.`, `-`, with no space
+at either end. A resting order keeps the participant of the command that created it; `Cancel` has
+no participant (anyone may cancel any id, as before - there is no auth layer).
+Needed for self-match prevention, risk limits and positions (later decisions).
+
+## D20 - Accepted and Rejected carry the orderId
+`Accepted { orderId }` and `Rejected { orderId, reason }`. For a Cancel, the id is the one it tried
+to cancel. Without it, a consumer that only sees outputs can't tell which order an accept or reject
+belongs to (open question from the first version, now closed).
+
+## D21 - Order lifecycle as types
+`src/book/lifecycle.ts`: `LiveState = Resting | PartiallyFilled`, `FinishedState = Filled | Cancelled`.
+`fill()` and `cancel()` only take a `LiveState`, and a real-book node can only hold a `LiveState`,
+so "cancel a finished order" and "a filled order still linked in the book" do not type-check
+(`test/book/lifecycle.typetest.ts`). Finished orders are not stored at all (only their burned id,
+D8). The external `Book` interface is unchanged apart from D19/D20.
+
+## D22 - Log format v2, v1 still readable
+Every record the writer produces is `{"v":2,"seq","ts","command":{...,"participant",...}}`.
+The reader accepts both versions per line:
+- v1 (no `v` key): new orders must NOT have `participant`; they get the fixed participant `"legacy"`.
+- v2: new orders MUST have a valid `participant`.
+- Any other `v`, an explicit `"v":1`, or a missing field is rejected with its line number.
+`examples/sample.ndjson` stays a v1 file and is tested to load and replay.
+
+## D23 - State hash format v2 includes the participant; checkpoint files are versioned
+Resting orders are hashed as `[id, qty, participant]`: the owner of an order changes future behaviour
+(self-match prevention, positions), so it is state. This changes every hash, so:
+- the old file is kept as `examples/sample.checkpoints.v1.ndjson` (hashes of the v1 hash format),
+- `examples/sample.checkpoints.ndjson` was regenerated with the CLI:
+  `npm run replay -- examples/sample.ndjson --every 25 --checkpoints-out examples/sample.checkpoints.ndjson`,
+- a test replays the v1 log and checks the regenerated checkpoints.
+Any later change to the hash format follows the same rule: rename the current file to the next free
+`.vN.` name, regenerate with the CLI, record it here.
+
