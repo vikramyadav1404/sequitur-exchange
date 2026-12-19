@@ -102,6 +102,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
 | R10 | Replay gives the same outputs as the live run, event by event | `test/replay/replay.prop.test.ts` > "replay outputs equal the live outputs, event by event (property)" |
 | R11 | Checkpoints are taken exactly after events whose seq is a multiple of N | `test/replay/replay.prop.test.ts` > "checkpoints are taken exactly at multiples of N" |
+| R13 | The hash covers the post-only flag of a resting order (D29) | `test/foundations/participants.test.ts` > "a resting post-only order hashes differently from a plain limit order" |
 | R12 | usedIds in the hash are sorted whatever order ids arrive in | `test/replay/replay.prop.test.ts` > "usedIds in the hash are sorted even when ids arrive out of order" |
 
 ## Feed rules

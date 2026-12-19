@@ -200,3 +200,46 @@ arrival, it is `Rejected("post-only would cross")`; otherwise it rests normally.
 does NOT burn its id: only `Accepted` burns an id (D8), and nothing happened for that order.
 Log: `"postOnly":true` is written only when set (older v2 lines keep their bytes); the reader rejects
 any other value, and the field in v1 records or on other commands.
+
+## D29 - Amend: rules for qty, price, priority and post-only
+`Amend { orderId, newPrice?, newQty? }` changes a resting order (at least one field).
+- `newQty` is the new **remaining** qty and must be > 0 (to remove an order, Cancel it). Defining it as
+  "remaining" avoids a race with fills: the sender says what should be left, not a total that may
+  already be partly filled.
+- Same price and `newQty <= remaining`: changed in place, **keeps its queue place** (nobody behind it
+  is hurt). A price change or a qty increase: it **loses priority** and arrives again at the tail of
+  its (new) level - otherwise a trader could jump the queue by growing an old order.
+- The order **keeps its orderId** (its fills, log lines and the user's view stay attached to one id;
+  ids are never reused anyway, D8).
+- If the new price crosses, the amended order **trades first as a taker** (at maker prices, D7), then
+  rests the rest. Its STP mode is the default (D30). Output: `[Amended {orderId, side, price, qty}, ...]`
+  with the new price and qty before matching; the side lets the feed name the aggressor.
+- Unknown, filled or cancelled id: `Rejected("unknown orderId")`.
+- A post-only order **stays post-only** while it rests: an amend that would make it cross is
+  `Rejected("post-only would cross")` and the order is unchanged. So `RestingOrder.postOnly` is state:
+  it is in the snapshot and the hash (`[id, qty, participant, "postOnly"]`, only when set, so the
+  sample log's hashes don't change).
+
+## D30 - Self-match prevention (STP)
+New orders may carry `stp?: "CancelResting" | "CancelAggressing" | "CancelBoth" | "DecrementAndCancel"`.
+Absent = **CancelResting** (modelled on CME's default). When the next maker in priority order has the
+taker's participant, the mode applies instead of a trade:
+- CancelResting: the maker is cancelled; the taker keeps walking the book.
+- CancelAggressing: the taker's open qty is cancelled (it never rests); the maker stays.
+- CancelBoth: the maker, then the taker, are cancelled.
+- DecrementAndCancel: both lose the smaller qty; the one that reaches 0 is cancelled; a maker that
+  stays keeps its place (`Reduced` output); a taker that stays walks on.
+STP cancels carry `selfMatch: true`; `Reduced { orderId, by, remainingQty }` is the new output.
+FOK (D27): own orders never count toward "can it fill"; under CancelResting it walks past them,
+under any other mode meeting one first would cut the FOK short, so it is killed and changes nothing.
+**Legacy orders never self-match**: orders of the participant `"legacy"` (read from v1 logs, D22) are
+exempt. They predate participants, so two of them are not known to be the same trader, and an old
+log must replay to the trades it always had (the sample checkpoints are unchanged). The web login
+does not accept the name "legacy".
+
+## D31 - Test builders cross between two default participants
+With STP on by default, hand-written tests that never named a participant would self-match. The
+buy-side builders default to `P1` and the sell-side builders to `P2`, so an unnamed cross is a normal
+trade (the old scenarios keep their meaning). Stories print a participant only when it is not that
+side's default. Story S21 was updated on purpose: the same participant on both sides now cancels the
+resting order instead of trading.
