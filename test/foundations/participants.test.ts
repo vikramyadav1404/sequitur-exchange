@@ -54,7 +54,9 @@ describe("state hash covers the post-only flag of a resting order (D29)", () => 
     const b = new LiveExchange(new FakeClock(), new MemoryLogWriter());
     a.submit(postBuy(1, 100, 5));
     b.submit(buy(1, 100, 5));
-    expect(canonicalState(a.current())).toBe('{"lastSeq":1,"bids":[[100,[[1,5,"P1","postOnly"]]]],"asks":[],"usedIds":[1]}');
+    expect(canonicalState(a.current())).toBe(
+      '{"lastSeq":1,"bids":[[100,[[1,5,"P1","postOnly"]]]],"asks":[],"usedIds":[1],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null}}',
+    );
     expect(stateHash(a.current())).not.toBe(stateHash(b.current()));
   });
 });

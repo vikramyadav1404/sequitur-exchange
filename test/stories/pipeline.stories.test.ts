@@ -64,7 +64,7 @@ describe("pipeline stories", () => {
          Cancelled #3 (1 left)
          f8 e5 L2 Buy 99 -> 0
       client L2: {"bids":[],"asks":[[101,1]]}
-      hash ca5b7c282065… replay matches"
+      hash 796be0c9cbf1… replay matches"
     `);
   });
 
@@ -81,7 +81,7 @@ describe("pipeline stories", () => {
          Accepted #2
          Cancelled #2 (1 left)
       client L2: {"bids":[[100,1]],"asks":[]}
-      hash 171545e1f237… replay matches"
+      hash abeee7bf072c… replay matches"
     `);
   });
 
@@ -101,7 +101,7 @@ describe("pipeline stories", () => {
          f4 e3 Trade 1@100 aggressor=Sell
          f5 e3 L2 Buy 100 -> 1
       client L2: {"bids":[[100,1]],"asks":[]}
-      hash ad6edaadb798… replay matches"
+      hash 801b9f5b4687… replay matches"
     `);
   });
 });
@@ -130,7 +130,7 @@ describe("pipeline stories - amend and self-match prevention", () => {
          Amended #3 -> 1@101
          f8 e5 L2 Buy 101 -> 1
       client L2: {"bids":[[101,1]],"asks":[]}
-      hash ed4aa38ffd0c… replay matches"
+      hash e167057db9cc… replay matches"
     `);
   });
 });

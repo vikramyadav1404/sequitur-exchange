@@ -1,13 +1,16 @@
 // DETERMINISTIC REPLAY + STATE HASHING.
 //
-// State hash (contract, hash format v2 - D23): SHA-256 (hex) of the canonical JSON
-//   {"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...]}
+// State hash (contract, hash format v3 - D34): SHA-256 (hex) of the canonical JSON
+//   {"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],
+//    "risk":{"config":[collar,maxOrderQty,maxAbsPosition,[[participant,maxOrderQty,maxAbsPosition],...]],
+//            "positions":[[participant,lots],...],"lastTradePrice":price|null}}
 //   A resting post-only order is [id,qty,participant,"postOnly"] (D29; only when set).
 // - bids best -> worst, asks best -> worst, orders in FIFO order inside a level
 // - usedIds sorted ascending (they decide future duplicate rejects, so they are state)
 // Only arrays and fixed key order are used, so the same state always gives the same bytes.
 
 import { createHash } from "node:crypto";
+import { canonicalRisk } from "../risk/riskGate.js";
 import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
 import { readLog } from "../log/eventLog.js";
 import type { Output, SeqNo, SequencedEvent } from "../domain/types.js";
@@ -23,6 +26,7 @@ export function canonicalState(state: EngineState): string {
     bids: levels(snap.bids),
     asks: levels(snap.asks),
     usedIds: state.book.usedIdList(),
+    risk: canonicalRisk(state.risk),
   });
 }
 

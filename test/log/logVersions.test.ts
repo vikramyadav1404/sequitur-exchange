@@ -7,7 +7,8 @@ import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { checkCommands, commandsArb } from "../gen/commands.js";
-import { amend, buy, fokSell, marketSell, postBuy, withStp } from "../support/builders.js";
+import { amend, buy, fokSell, marketSell, postBuy, who, withStp } from "../support/builders.js";
+import type { EngineCommand } from "../../src/domain/types.js";
 
 const readCheckpoints = (path: string): Checkpoint[] =>
   readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Checkpoint);
@@ -47,11 +48,17 @@ describe("v1 records are still read", () => {
   it("examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints", () => {
     const events = readLog("examples/sample.ndjson");
     expect(events.ok && events.value.length).toBe(200);
-    if (events.ok) expect(events.value.every((e) => e.command.type === "Cancel" || e.command.type === "Amend" || e.command.participant === LEGACY_PARTICIPANT)).toBe(true);
+    if (events.ok) expect(events.value.every((e) => e.command.type === "Cancel" || e.command.type === "Amend" || e.command.type === "ConfigSet" || e.command.participant === LEGACY_PARTICIPANT)).toBe(true);
     const r = replay("examples/sample.ndjson", { checkpointEvery: 25 });
     const expected = readCheckpoints("examples/sample.checkpoints.ndjson");
     expect(expected).toHaveLength(8);
     expect(firstMismatch(expected, r.checkpoints)).toBeUndefined();
+  });
+
+  it("the v2-hash checkpoint file is kept too, and the current hash format differs from it", () => {
+    const old = readCheckpoints("examples/sample.checkpoints.v2.ndjson");
+    expect(old).toHaveLength(8);
+    expect(firstMismatch(old, replay("examples/sample.ndjson", { checkpointEvery: 25 }).checkpoints)).toContain("hash mismatch");
   });
 
   it("the old v1-hash checkpoint file is kept (renamed), and the new hash format differs from it", () => {
@@ -158,6 +165,67 @@ describe("Amend and stp in the log (D29, D30)", () => {
         "line 4: command: unknown type "Amend"",
         "line 5: command: stp must be one of CancelResting, CancelAggressing, CancelBoth, DecrementAndCancel",
         "line 6: command: unexpected field(s): stp",
+      ]
+    `);
+  });
+});
+
+describe("ConfigSet in the log (D33)", () => {
+  it("writes only the keys that are set, in a fixed order, and reads them back", () => {
+    const cmds: EngineCommand[] = [
+      { type: "ConfigSet", config: {} },
+      { type: "ConfigSet", config: { maxAbsPosition: 9, collarTicks: 2, overrides: [{ participant: who("bob"), maxAbsPosition: 1 }] } },
+    ];
+    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    expect(lines).toMatchInlineSnapshot(`
+      [
+        "{"v":2,"seq":1,"ts":0,"command":{"type":"ConfigSet","config":{}}}",
+        "{"v":2,"seq":2,"ts":0,"command":{"type":"ConfigSet","config":{"collarTicks":2,"maxAbsPosition":9,"overrides":[{"participant":"bob","maxAbsPosition":1}]}}}",
+      ]
+    `);
+    const back = parseLog(lines.join("\n"));
+    expect(back.ok && back.value.map((e) => e.command)).toEqual([cmds[0], { type: "ConfigSet", config: { collarTicks: 2, maxAbsPosition: 9, overrides: [{ participant: "bob", maxAbsPosition: 1 }] } }]);
+  });
+
+  it("rejects bad configs with line numbers", () => {
+    const r = parseLog(
+      [
+        '{"v":2,"seq":1,"ts":0,"command":{"type":"ConfigSet","config":{"collarTicks":0}}}',
+        '{"v":2,"seq":2,"ts":0,"command":{"type":"ConfigSet","config":{"maxOrderQty":1.5}}}',
+        '{"v":2,"seq":3,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[{"participant":"a"},{"participant":"a"}]}}}',
+        '{"v":2,"seq":4,"ts":0,"command":{"type":"ConfigSet","config":{"limit":1}}}',
+        '{"v":2,"seq":5,"ts":0,"command":{"type":"ConfigSet"}}',
+        '{"seq":6,"ts":0,"command":{"type":"ConfigSet","config":{}}}',
+        '{"v":2,"seq":7,"ts":0,"command":{"type":"ConfigSet","config":{},"x":1}}',
+        '{"v":2,"seq":8,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[{"participant":"a","maxOrderQty":-1}]}}}',
+        '{"v":2,"seq":9,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":{}}}}',
+        '{"v":2,"seq":10,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[5]}}}',
+        '{"v":2,"seq":11,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[{"participant":"a","x":1,"y":2}]}}}',
+        '{"v":2,"seq":12,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[{"participant":7}]}}}',
+        '{"v":2,"seq":13,"ts":0,"command":{"type":"ConfigSet","config":{"overrides":[{"participant":" a"}]}}}',
+        '{"v":2,"seq":14,"ts":0,"command":{"type":"ConfigSet","config":{"p":1,"q":2}}}',
+        '{"v":2,"seq":15,"ts":0,"command":{"type":"ConfigSet","config":{},"x":1,"y":2}}',
+        "",
+      ].join("\n"),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatchInlineSnapshot(`
+      [
+        "line 1: command: config: collarTicks must be a positive integer",
+        "line 2: command: config: maxOrderQty must be a positive integer",
+        "line 3: command: config: overrides[1]: participant a listed twice",
+        "line 4: command: config: unexpected field(s): limit",
+        "line 5: command: config: not an object",
+        "line 6: command: unknown type "ConfigSet"",
+        "line 7: command: unexpected field(s): x",
+        "line 8: command: config: overrides[0]: maxOrderQty must be a positive integer",
+        "line 9: command: config: overrides must be an array",
+        "line 10: command: config: overrides[0] is not an object",
+        "line 11: command: config: overrides[0]: unexpected field(s): x, y",
+        "line 12: command: config: overrides[0]: participant must be a string",
+        "line 13: command: config: overrides[0]: invalid participant: " a" (1-32 chars: letters, digits, space, _ . -; no space at the ends)",
+        "line 14: command: config: unexpected field(s): p, q",
+        "line 15: command: unexpected field(s): x, y",
       ]
     `);
   });

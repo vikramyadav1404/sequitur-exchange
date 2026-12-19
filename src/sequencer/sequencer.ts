@@ -2,7 +2,7 @@
 // then appends it to the log. Once logged, the event's place in the order is final.
 
 import type { LogWriter } from "../log/eventLog.js";
-import type { Command, SeqNo, SequencedEvent } from "../domain/types.js";
+import type { EngineCommand, SeqNo, SequencedEvent } from "../domain/types.js";
 
 /** Time is injected, so tests and replays never depend on the real clock. */
 export interface Clock {
@@ -36,7 +36,7 @@ export class Sequencer {
     this.lastSeq = lastSeq;
   }
 
-  sequence(command: Command): SequencedEvent {
+  sequence(command: EngineCommand): SequencedEvent {
     const ts = this.clock.now();
     if (!Number.isSafeInteger(ts)) throw new Error(`clock returned a non-integer time: ${ts}`);
     const event: SequencedEvent = { seq: (this.lastSeq + 1) as SeqNo, ts, command };

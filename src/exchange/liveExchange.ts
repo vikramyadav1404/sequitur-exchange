@@ -5,7 +5,7 @@ import { initialState, stepInPlace, type EngineState } from "../engine/engine.js
 import type { LogWriter } from "../log/eventLog.js";
 import { CheckpointTracker, type Checkpoint } from "../replay/replay.js";
 import { Sequencer, type Clock } from "../sequencer/sequencer.js";
-import type { Command, Output, SequencedEvent } from "../domain/types.js";
+import type { EngineCommand, Output, SequencedEvent } from "../domain/types.js";
 
 export class LiveExchange {
   private state: EngineState = initialState();
@@ -17,7 +17,7 @@ export class LiveExchange {
     this.tracker = new CheckpointTracker(checkpointEvery);
   }
 
-  submit(command: Command): { event: SequencedEvent; outputs: Output[] } {
+  submit(command: EngineCommand): { event: SequencedEvent; outputs: Output[] } {
     const event = this.sequencer.sequence(command);
     const r = stepInPlace(this.state, event);
     this.state = r.state;

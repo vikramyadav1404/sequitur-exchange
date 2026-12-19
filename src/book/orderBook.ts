@@ -88,7 +88,7 @@ export class OrderBook implements Book {
   private readonly bids: SideBook = { side: "Buy", prices: [], levels: new Map() };
   private readonly asks: SideBook = { side: "Sell", prices: [], levels: new Map() };
   private readonly byId = new Map<OrderId, OrderNode>();
-  private readonly usedIds = new Set<OrderId>(); // every id ever accepted (D8)
+  private readonly usedIds = new Map<OrderId, ParticipantId>(); // every id ever accepted (D8) -> its participant
 
   apply(cmd: Command): Output[] {
     switch (cmd.type) {
@@ -122,7 +122,7 @@ export class OrderBook implements Book {
         return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
       }
     }
-    this.usedIds.add(cmd.orderId);
+    this.usedIds.set(cmd.orderId, cmd.participant);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
     const taker: Taker = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, limit, stp: cmd.stp ?? DEFAULT_STP };
 
@@ -342,13 +342,24 @@ export class OrderBook implements Book {
 
   /** The set of ids that were ever accepted, sorted (part of the state hash). */
   usedIdList(): OrderId[] {
-    return [...this.usedIds].sort((a, b) => a - b);
+    return [...this.usedIds.keys()].sort((a, b) => a - b);
+  }
+
+  /** Participant of any order ever accepted (also filled or cancelled ones). O(1). For checks outside the book (D32). */
+  ownerOf(id: OrderId): ParticipantId | undefined {
+    return this.usedIds.get(id);
+  }
+
+  /** A resting order's side, price, remaining qty and participant, or undefined. O(1). */
+  restingOrder(id: OrderId): { side: Side; price: Price; qty: number; participant: ParticipantId } | undefined {
+    const n = this.byId.get(id);
+    return n === undefined ? undefined : { side: n.side, price: n.price, qty: n.state.remaining, participant: n.participant };
   }
 
   /** Deep copy. Same resting orders in the same FIFO order, same used ids. */
   clone(): OrderBook {
     const copy = new OrderBook();
-    for (const id of this.usedIds) copy.usedIds.add(id);
+    for (const [id, who] of this.usedIds) copy.usedIds.set(id, who);
     for (const sb of [this.bids, this.asks]) {
       for (let i = sb.prices.length - 1; i >= 0; i--) {
         const level = sb.levels.get(sb.prices[i] as Price) as Level;

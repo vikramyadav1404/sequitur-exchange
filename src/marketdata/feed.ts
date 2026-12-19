@@ -52,7 +52,7 @@ export class FeedPublisher {
     const cmd = event.command;
     // The aggressor is the new order, or for an Amend the amended order (its side is in the Amended output).
     const amended = outputs.find((o) => o.type === "Amended");
-    const aggressorSide = cmd.type === "Cancel" ? undefined : cmd.type === "Amend" ? amended?.side : cmd.side;
+    const aggressorSide = cmd.type === "Cancel" || cmd.type === "ConfigSet" ? undefined : cmd.type === "Amend" ? amended?.side : cmd.side;
     for (const o of outputs) {
       if (o.type !== "Fill") continue;
       if (aggressorSide === undefined) throw new Error(`a ${cmd.type} produced a Fill without an aggressor`); // impossible by construction

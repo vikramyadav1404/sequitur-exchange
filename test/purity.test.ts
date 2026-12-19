@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const PURE_DIRS = ["src/book", "src/engine", "src/reference"];
+const PURE_DIRS = ["src/book", "src/engine", "src/reference", "src/risk"];
 const FORBIDDEN = [/Date\.now/, /new Date\b/, /Math\.random/, /performance\.now/, /from "node:/, /\bprocess\./, /\brequire\(/];
 
 describe("pure core", () => {

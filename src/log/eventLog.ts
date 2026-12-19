@@ -6,6 +6,8 @@
 // Optional fields (written only when set, so older v2 lines keep their exact bytes):
 //   NewLimit "postOnly":true (D28); "stp" on any new order (D30). NewFOK has the same fields as NewIOC (D27).
 //   Amend (D29): {"type":"Amend","orderId":1,"newPrice":101,"newQty":3} with at least one of the two.
+//   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
+//     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 // Keys are always written in the same order, so the same events always give the same bytes.
 
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -21,6 +23,9 @@ import {
   seqNo,
   STP_MODES,
   type Command,
+  type EngineCommand,
+  type RiskConfig,
+  type RiskLimits,
   type StpMode,
   type OrderId,
   type ParticipantId,
@@ -67,6 +72,9 @@ export function encodeEvent(e: SequencedEvent): string {
       command = { type: c.type, orderId: c.orderId };
       if (c.newPrice !== undefined) command["newPrice"] = c.newPrice;
       if (c.newQty !== undefined) command["newQty"] = c.newQty;
+      break;
+    case "ConfigSet":
+      command = { type: c.type, config: encodeConfig(c.config) };
       break;
     default:
       return assertNever(c);
@@ -149,10 +157,28 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
   return ok({ seq: seq.value, ts, command: command.value });
 }
 
+/** Config keys in their fixed order; only keys that are set are written. */
+function encodeConfig(c: RiskConfig): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (c.collarTicks !== undefined) out["collarTicks"] = c.collarTicks;
+  if (c.maxOrderQty !== undefined) out["maxOrderQty"] = c.maxOrderQty;
+  if (c.maxAbsPosition !== undefined) out["maxAbsPosition"] = c.maxAbsPosition;
+  if (c.overrides !== undefined) {
+    out["overrides"] = c.overrides.map((o) => {
+      const e: Record<string, unknown> = { participant: o.participant };
+      if (o.maxOrderQty !== undefined) e["maxOrderQty"] = o.maxOrderQty;
+      if (o.maxAbsPosition !== undefined) e["maxAbsPosition"] = o.maxAbsPosition;
+      return e;
+    });
+  }
+  return out;
+}
+
 /** Parse one command object. `version` decides whether new orders carry a participant (v2) or not (v1). */
-export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result<Command> {
+export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result<EngineCommand> {
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
+  if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);
   const who = version === 1 ? [] : ["participant"];
   const allowed: Record<string, readonly string[]> = {
     NewLimit: ["type", "orderId", ...who, "side", "price", "qty"],
@@ -207,6 +233,64 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
     return ok({ type: "NewLimit", ...base, postOnly: true, ...stp });
   }
   return ok({ type: type as "NewLimit" | "NewIOC" | "NewFOK", ...base, ...stp });
+}
+
+function parseConfigSet(raw: Record<string, unknown>): Result<EngineCommand> {
+  const extra = Object.keys(raw).filter((k) => k !== "type" && k !== "config");
+  if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const c = parseConfig(raw["config"]);
+  return c.ok ? ok({ type: "ConfigSet", config: c.value }) : err(`config: ${c.error}`);
+}
+
+/** A config value: a positive safe integer. */
+function positive(v: unknown, name: string): Result<number> {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? ok(v) : err(`${name} must be a positive integer`);
+}
+
+function parseLimits(raw: Record<string, unknown>): Result<RiskLimits> {
+  let out: RiskLimits = {};
+  for (const k of ["maxOrderQty", "maxAbsPosition"] as const) {
+    if (!(k in raw)) continue;
+    const v = positive(raw[k], k);
+    if (!v.ok) return v;
+    out = { ...out, [k]: v.value };
+  }
+  return ok(out);
+}
+
+export function parseConfig(raw: unknown): Result<RiskConfig> {
+  if (!isObject(raw)) return err("not an object");
+  const extra = Object.keys(raw).filter((k) => !["collarTicks", "maxOrderQty", "maxAbsPosition", "overrides"].includes(k));
+  if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const limits = parseLimits(raw);
+  if (!limits.ok) return limits;
+  let config: RiskConfig = limits.value;
+  if ("collarTicks" in raw) {
+    const v = positive(raw["collarTicks"], "collarTicks");
+    if (!v.ok) return v;
+    config = { collarTicks: v.value, ...config };
+  }
+  if ("overrides" in raw) {
+    const list = raw["overrides"];
+    if (!Array.isArray(list)) return err("overrides must be an array");
+    const seen = new Set<string>();
+    const overrides: ({ participant: ParticipantId } & RiskLimits)[] = [];
+    for (const [i, o] of list.entries()) {
+      if (!isObject(o)) return err(`overrides[${i}] is not an object`);
+      const bad = Object.keys(o).filter((k) => !["participant", "maxOrderQty", "maxAbsPosition"].includes(k));
+      if (bad.length > 0) return err(`overrides[${i}]: unexpected field(s): ${bad.join(", ")}`);
+      const w = o["participant"];
+      const who = typeof w === "string" ? participantId(w) : err("participant must be a string");
+      if (!who.ok) return err(`overrides[${i}]: ${who.error}`);
+      if (seen.has(who.value)) return err(`overrides[${i}]: participant ${who.value} listed twice`);
+      seen.add(who.value);
+      const l = parseLimits(o);
+      if (!l.ok) return err(`overrides[${i}]: ${l.error}`);
+      overrides.push({ participant: who.value, ...l.value });
+    }
+    config = { ...config, overrides };
+  }
+  return ok(config);
 }
 
 function parseAmend(raw: Record<string, unknown>, id: OrderId): Result<Command> {

@@ -138,7 +138,28 @@ export type Amend = {
   readonly newQty?: Qty;
 };
 
+/** Commands the order book handles. */
 export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel | Amend;
+
+// ---------- Risk configuration (D32, D33) ----------
+
+/** Limits that apply to one participant. Absent = no limit. */
+export type RiskLimits = {
+  readonly maxOrderQty?: number; // > 0: largest qty one new order (or amend) may have
+  readonly maxAbsPosition?: number; // > 0: |position| may never exceed this, counting open orders as if they filled
+};
+
+/** The whole pre-trade risk config. `overrides` replace the default limits for one participant. */
+export type RiskConfig = RiskLimits & {
+  readonly collarTicks?: number; // > 0: a priced order must be within this many ticks of the last trade
+  readonly overrides?: readonly ({ readonly participant: ParticipantId } & RiskLimits)[];
+};
+
+/** Replaces the risk config. Logged like any command, so replay applies it at the same point. */
+export type ConfigSet = { readonly type: "ConfigSet"; readonly config: RiskConfig };
+
+/** Everything the sequencer can put in the log: order commands and control commands. */
+export type EngineCommand = Command | ConfigSet;
 
 /** Commands that create a new order (everything except Cancel). */
 export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
@@ -153,6 +174,9 @@ export const RejectReason = {
   DuplicateOrderId: "duplicate orderId",
   UnknownOrderId: "unknown orderId",
   PostOnlyWouldCross: "post-only would cross",
+  RiskMaxOrderQty: "risk: order qty above limit",
+  RiskPriceCollar: "risk: price outside collar",
+  RiskPosition: "risk: position limit",
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
 
@@ -204,7 +228,7 @@ export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced;
 export type SequencedEvent = {
   readonly seq: SeqNo; // 1, 2, 3, ... with no gaps
   readonly ts: number; // integer ms from the injected clock; informational only, never used for matching
-  readonly command: Command;
+  readonly command: EngineCommand;
 };
 
 // ---------- Small pure helpers ----------
