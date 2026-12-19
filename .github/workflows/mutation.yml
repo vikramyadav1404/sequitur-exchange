@@ -1,0 +1,20 @@
+name: Mutation testing
+# Slow, so it is not part of the normal CI run. Start it by hand from the Actions tab.
+on:
+  workflow_dispatch:
+jobs:
+  stryker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run test:mutation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation/

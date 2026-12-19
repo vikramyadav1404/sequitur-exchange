@@ -9,3 +9,7 @@ coverage/
 Thumbs.db
 ehthumbs.db
 desktop.ini
+
+# mutation testing (Stryker): sandbox + generated reports; reports/mutation-summary.md is committed
+.stryker-tmp/
+reports/mutation/
