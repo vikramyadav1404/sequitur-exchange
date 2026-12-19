@@ -6,7 +6,8 @@ import { LiveExchange } from "../../src/exchange/liveExchange.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import { accepted, BOOKS, buy, cancel, fill, rejectedDuplicate, rejectedUnknown, run, sell, who } from "../support/builders.js";
+import { accepted, BOOKS, buy, cancel, fill, postBuy, rejectedDuplicate, rejectedUnknown, run, sell, who } from "../support/builders.js";
+import { canonicalState } from "../../src/replay/replay.js";
 
 describe("participantId (D19)", () => {
   it("accepts 1-32 chars of letters, digits, space, _ . - with no space at the ends", () => {
@@ -43,6 +44,17 @@ describe("state hash covers the participant (D23)", () => {
     const b = new LiveExchange(new FakeClock(), new MemoryLogWriter());
     a.submit(buy(1, 100, 5, "alice"));
     b.submit(buy(1, 100, 5, "bob"));
+    expect(stateHash(a.current())).not.toBe(stateHash(b.current()));
+  });
+});
+
+describe("state hash covers the post-only flag of a resting order (D29)", () => {
+  it("a resting post-only order hashes differently from a plain limit order", () => {
+    const a = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+    const b = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+    a.submit(postBuy(1, 100, 5));
+    b.submit(buy(1, 100, 5));
+    expect(canonicalState(a.current())).toBe('{"lastSeq":1,"bids":[[100,[[1,5,"P1","postOnly"]]]],"asks":[],"usedIds":[1]}');
     expect(stateHash(a.current())).not.toBe(stateHash(b.current()));
   });
 });
