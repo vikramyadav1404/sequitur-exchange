@@ -7,6 +7,8 @@ import { ReferenceBook } from "../../src/reference/referenceBook.js";
 import { renderBook } from "../../src/book/render.js";
 import { checkCommands, commandsArb, showCommand } from "../gen/commands.js";
 import { Ledger } from "../support/invariants.js";
+import { amend, buy, sell, withStp } from "../support/builders.js";
+import type { Command } from "../../src/domain/types.js";
 
 describe("real book vs reference book (differential)", () => {
   it("gives identical outputs and snapshots after every command", () => {
@@ -37,13 +39,34 @@ describe("real book invariants", () => {
       cmds.forEach((cmd, i) => {
         const before = book.snapshot();
         const outputs = book.apply(cmd);
-        ledger.record(cmd, outputs);
+        ledger.record(cmd, outputs, before);
         const problems = [...ledger.checkStep(cmd, outputs, before, book.snapshot()), ...ledger.check(book)];
         if (problems.length > 0) {
           throw new Error(`invariant broken at step ${i + 1}: ${showCommand(cmd)}\n${problems.join("\n")}\n${renderBook(book.snapshot())}`);
         }
       });
     });
+  });
+
+  it("hold on fixed amend and self-match sequences (deterministic, so rare cases are always checked)", () => {
+    const sequences: Command[][] = [
+      [sell(1, 100, 2, "alice"), sell(2, 100, 2, "bob"), buy(3, 100, 3, "alice")], // STP cancels a maker; its level keeps an order
+      [sell(1, 100, 5, "alice"), sell(2, 100, 1, "bob"), withStp(buy(3, 100, 2, "alice"), "DecrementAndCancel")], // maker reduced in place
+      [sell(1, 100, 2, "alice"), sell(2, 100, 3, "bob"), withStp(buy(3, 101, 5, "alice"), "DecrementAndCancel")], // taker reduced
+      [buy(1, 100, 5), buy(2, 100, 5), amend(1, { qty: 2 }), amend(2, { qty: 9 }), amend(1, { price: 101 })], // amend in place and to the tail
+      [sell(1, 101, 2), buy(2, 99, 5), amend(2, { price: 101 })], // amend that trades, then rests as PartiallyFilled
+    ];
+    for (const cmds of sequences) {
+      const book = new OrderBook();
+      const ledger = new Ledger();
+      cmds.forEach((cmd, i) => {
+        const before = book.snapshot();
+        const outputs = book.apply(cmd);
+        ledger.record(cmd, outputs, before);
+        const problems = [...ledger.checkStep(cmd, outputs, before, book.snapshot()), ...ledger.check(book)];
+        if (problems.length > 0) throw new Error(`step ${i + 1}: ${showCommand(cmd)}\n${problems.join("\n")}`);
+      });
+    }
   });
 
   it("clone() is a deep, independent copy", () => {

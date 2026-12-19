@@ -4,18 +4,38 @@ import type { OrderBook } from "../../src/book/orderBook.js";
 import type { BookSnapshot } from "../../src/domain/book.js";
 import type { Command, OrderId, Output, ParticipantId } from "../../src/domain/types.js";
 
-/** Tracks, per accepted order: submitted qty, filled qty, cancelled qty, and its kind. */
+/** Where an order sits in the book: side, price, index in its level's queue, remaining qty. */
+type Place = { readonly side: "bids" | "asks"; readonly price: number; readonly index: number; readonly qty: number; readonly last: boolean };
+
+function places(snap: BookSnapshot): Map<OrderId, Place> {
+  const m = new Map<OrderId, Place>();
+  for (const side of ["bids", "asks"] as const) {
+    for (const l of snap[side]) l.orders.forEach((o, i) => m.set(o.orderId, { side, price: l.price, index: i, qty: o.qty, last: i === l.orders.length - 1 }));
+  }
+  return m;
+}
+
+/**
+ * Tracks, per accepted order: submitted qty, amend changes, filled, cancelled and reduced qty,
+ * who sent it, and its arrival number (for FIFO).
+ */
 export class Ledger {
   private readonly submitted = new Map<OrderId, number>();
+  private readonly amendDelta = new Map<OrderId, number>(); // sum of (new qty - qty before) over successful amends
   private readonly filled = new Map<OrderId, number>();
   private readonly cancelled = new Map<OrderId, number>();
+  private readonly reduced = new Map<OrderId, number>(); // DecrementAndCancel reductions
+  private readonly arrival = new Map<OrderId, number>(); // bigger = arrived later (re-set when an amend loses priority)
+  private step = 0;
   private readonly neverRests = new Set<OrderId>(); // market + IOC ids
   private readonly creator = new Map<OrderId, ParticipantId>(); // participant of the command that created the order
   private readonly postOnlyIds = new Set<OrderId>(); // accepted post-only orders
 
-  record(cmd: Command, outputs: readonly Output[]): void {
-    if (cmd.type !== "Cancel" && outputs[0]?.type === "Accepted") {
+  record(cmd: Command, outputs: readonly Output[], before: BookSnapshot): void {
+    this.step++;
+    if (cmd.type !== "Cancel" && cmd.type !== "Amend" && outputs[0]?.type === "Accepted") {
       this.submitted.set(cmd.orderId, cmd.qty);
+      this.arrival.set(cmd.orderId, this.step);
       this.creator.set(cmd.orderId, cmd.participant);
       if (cmd.type === "NewLimit" && cmd.postOnly === true) this.postOnlyIds.add(cmd.orderId);
       if (cmd.type !== "NewLimit") this.neverRests.add(cmd.orderId);
@@ -26,6 +46,12 @@ export class Ledger {
         add(this.filled, o.takerId, o.qty);
       } else if (o.type === "Cancelled") {
         add(this.cancelled, o.orderId, o.remainingQty);
+      } else if (o.type === "Reduced") {
+        add(this.reduced, o.orderId, o.by);
+      } else if (o.type === "Amended") {
+        const was = places(before).get(o.orderId);
+        add(this.amendDelta, o.orderId, o.qty - (was?.qty ?? 0));
+        if (!(was !== undefined && was.price === o.price && o.qty <= was.qty)) this.arrival.set(o.orderId, this.step);
       }
     }
   }
@@ -43,6 +69,26 @@ export class Ledger {
     // --- a post-only order never appears as a taker in a Fill ---
     for (const f of fills) {
       if (this.postOnlyIds.has(f.takerId)) problems.push(`post-only order #${f.takerId} was a taker`);
+    }
+    // --- no Fill has maker and taker of the same participant ---
+    for (const f of fills) {
+      if (this.creator.get(f.makerId) === this.creator.get(f.takerId)) {
+        problems.push(`self-trade: #${f.makerId} and #${f.takerId} both belong to ${this.creator.get(f.takerId) ?? "?"}`);
+      }
+    }
+    const amended = outputs[0]?.type === "Amended" ? outputs[0] : undefined;
+    if (cmd.type === "Amend" && amended !== undefined) {
+      const was = places(before).get(cmd.orderId);
+      const now = places(after).get(cmd.orderId);
+      // --- an amend that keeps the price and does not add qty keeps the exact queue place ---
+      if (was !== undefined && amended.price === was.price && amended.qty <= was.qty) {
+        if (now === undefined || now.side !== was.side || now.price !== was.price || now.index !== was.index || now.qty !== amended.qty) {
+          problems.push(`amend of #${cmd.orderId} should keep place ${was.side} ${was.price} #${was.index} qty ${amended.qty}, now ${JSON.stringify(now)}`);
+        }
+      } else if (now !== undefined && !now.last) {
+        // --- an amend that loses priority rests at the tail of its level ---
+        problems.push(`amend of #${cmd.orderId} lost priority but is not last in its level`);
+      }
     }
     return problems;
   }
@@ -64,11 +110,11 @@ export class Ledger {
       for (const l of levels) {
         // --- no empty levels ---
         if (l.orders.length === 0) problems.push(`empty level ${sideName} ${l.price}`);
-        // --- FIFO: the generator issues increasing ids, so arrival order = increasing id ---
+        // --- FIFO: orders in a level are in arrival order (an amend that loses priority arrives again) ---
         for (let i = 1; i < l.orders.length; i++) {
-          if ((l.orders[i - 1]?.orderId ?? 0) >= (l.orders[i]?.orderId ?? 0)) {
-            problems.push(`FIFO broken at ${sideName} ${l.price}: ${l.orders.map((o) => o.orderId).join(",")}`);
-          }
+          const a = this.arrival.get(l.orders[i - 1]?.orderId as OrderId) ?? 0;
+          const b = this.arrival.get(l.orders[i]?.orderId as OrderId) ?? 0;
+          if (a >= b) problems.push(`FIFO broken at ${sideName} ${l.price}: ${l.orders.map((o) => o.orderId).join(",")}`);
         }
         for (const o of l.orders) {
           if (resting.has(o.orderId)) problems.push(`order #${o.orderId} appears twice in the book`);
@@ -84,11 +130,16 @@ export class Ledger {
     }
 
     // --- quantity conservation per order ---
+    // submitted + amend changes = filled + resting + cancelled (incl. self-match) + reduced (DecrementAndCancel)
     for (const [id, sub] of this.submitted) {
+      const total = sub + (this.amendDelta.get(id) ?? 0);
       const f = this.filled.get(id) ?? 0;
       const r = resting.get(id) ?? 0;
       const c = this.cancelled.get(id) ?? 0;
-      if (sub !== f + r + c) problems.push(`qty not conserved for #${id}: submitted ${sub} != filled ${f} + resting ${r} + cancelled ${c}`);
+      const d = this.reduced.get(id) ?? 0;
+      if (total !== f + r + c + d) {
+        problems.push(`qty not conserved for #${id}: submitted ${sub} + amended ${total - sub} != filled ${f} + resting ${r} + cancelled ${c} + reduced ${d}`);
+      }
     }
 
     // --- internal structure ---
@@ -108,6 +159,13 @@ export class Ledger {
         const sum = l.forward.reduce((acc, o) => acc + o.remaining, 0);
         if (sum !== l.totalQty) problems.push(`${sideName} ${l.price}: totalQty ${l.totalQty} != sum ${sum}`);
         if (l.forward.some((o) => o.remaining <= 0)) problems.push(`${sideName} ${l.price}: node with qty <= 0`);
+        // --- a resting order is PartiallyFilled exactly when it has traded, else Resting ---
+        for (const o of l.forward) {
+          const traded = this.filled.get(o.orderId) ?? 0;
+          const want = traded > 0 ? "PartiallyFilled" : "Resting";
+          if (o.kind !== want) problems.push(`#${o.orderId} is ${o.kind} but should be ${want}`);
+          if (o.filled !== traded) problems.push(`#${o.orderId} counts ${o.filled} filled but traded ${traded}`);
+        }
         const back = [...l.backward].reverse().join(",");
         if (back !== l.forward.map((o) => o.orderId).join(",")) problems.push(`${sideName} ${l.price}: prev/next links disagree`);
       }

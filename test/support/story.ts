@@ -5,23 +5,27 @@ import { renderBook } from "../../src/book/render.js";
 import type { Book } from "../../src/domain/book.js";
 import { assertNever, type Command, type Output } from "../../src/domain/types.js";
 import type { FeedMessage } from "../../src/marketdata/feed.js";
-import { P1 } from "./builders.js";
+import { P1, P2 } from "./builders.js";
 
-const who = (p: string) => (p === P1 ? "" : ` [${p}]`);
+/** The participant is printed only when it is not the builders' default for that side (buy P1, sell P2). */
+const who = (p: string, side: "Buy" | "Sell") => (p === (side === "Buy" ? P1 : P2) ? "" : ` [${p}]`);
+const stp = (c: { stp?: string }) => (c.stp === undefined ? "" : ` stp=${c.stp}`);
 
-/** One short line per command. Participant is shown only when it is not the default P1. */
+/** One short line per command. */
 export function showCmd(c: Command): string {
   switch (c.type) {
     case "NewLimit":
-      return `${c.postOnly === true ? "post-only " : ""}${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
+      return `${c.postOnly === true ? "post-only " : ""}${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant, c.side)}${stp(c)}`;
     case "NewFOK":
-      return `fok ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
+      return `fok ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant, c.side)}${stp(c)}`;
     case "NewIOC":
-      return `ioc ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
+      return `ioc ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant, c.side)}${stp(c)}`;
     case "NewMarket":
-      return `market ${c.side.toLowerCase()} #${c.orderId} ${c.qty}${who(c.participant)}`;
+      return `market ${c.side.toLowerCase()} #${c.orderId} ${c.qty}${who(c.participant, c.side)}${stp(c)}`;
     case "Cancel":
       return `cancel #${c.orderId}`;
+    case "Amend":
+      return `amend #${c.orderId}${c.newPrice === undefined ? "" : ` price=${c.newPrice}`}${c.newQty === undefined ? "" : ` qty=${c.newQty}`}`;
     default:
       return assertNever(c);
   }
@@ -37,7 +41,11 @@ export function showOut(o: Output): string {
     case "Fill":
       return `Fill #${o.makerId} <- #${o.takerId} ${o.qty}@${o.price}`;
     case "Cancelled":
-      return `Cancelled #${o.orderId} (${o.remainingQty} left)`;
+      return `Cancelled #${o.orderId} (${o.remainingQty} left)${o.selfMatch === true ? " [self-match]" : ""}`;
+    case "Amended":
+      return `Amended #${o.orderId} -> ${o.qty}@${o.price}`;
+    case "Reduced":
+      return `Reduced #${o.orderId} by ${o.by} (${o.remainingQty} left) [self-match]`;
     default:
       return assertNever(o);
   }

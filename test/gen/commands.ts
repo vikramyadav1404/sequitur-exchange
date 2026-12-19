@@ -5,17 +5,20 @@
 // shrink a failing sequence down to a minimal one.
 
 import fc from "fast-check";
-import type { Command, Side } from "../../src/domain/types.js";
-import { orderId, price, qty } from "../../src/domain/types.js";
+import type { Command, Side, StpMode } from "../../src/domain/types.js";
+import { orderId, price, qty, STP_MODES } from "../../src/domain/types.js";
 import { must, who } from "../support/builders.js";
 
 // `w` picks the participant: P1..Pn, where n (2-4) is drawn once per sequence.
+// `s` picks the self-match prevention mode: 0 = not set (default), 1..4 = STP_MODES[s - 1].
 type Op =
-  | { readonly k: "limit"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
-  | { readonly k: "market"; readonly w: number; readonly side: Side; readonly q: number }
-  | { readonly k: "ioc"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
-  | { readonly k: "fok"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "limit"; readonly w: number; readonly s: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "market"; readonly w: number; readonly s: number; readonly side: Side; readonly q: number }
+  | { readonly k: "ioc"; readonly w: number; readonly s: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "fok"; readonly w: number; readonly s: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "postOnly"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "amend"; readonly pick: number; readonly px: number | null; readonly q: number | null } // amend an earlier id
+  | { readonly k: "amendUnknown"; readonly q: number }
   | { readonly k: "cancel"; readonly pick: number } // cancel one of the earlier ids
   | { readonly k: "cancelUnknown" } // cancel an id that was never used
   | { readonly k: "dupLimit"; readonly w: number; readonly pick: number; readonly side: Side; readonly px: number; readonly q: number };
@@ -25,26 +28,40 @@ const px = fc.integer({ min: 95, max: 105 }); // narrow range so orders actually
 const q = fc.integer({ min: 1, max: 10 });
 const pick = fc.nat({ max: 1000 });
 const w = fc.nat({ max: 3 });
+const st = fc.nat({ max: 4 });
 
-export type GenOptions = { readonly marketAndIoc?: boolean; readonly fokAndPostOnly?: boolean };
+export type GenOptions = {
+  readonly marketAndIoc?: boolean;
+  readonly fokAndPostOnly?: boolean;
+  readonly amend?: boolean;
+};
 
 const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
   const weighted: fc.WeightedArbitrary<Op>[] = [
-    { weight: 10, arbitrary: fc.record({ k: fc.constant("limit" as const), w, side, px, q }) },
+    { weight: 10, arbitrary: fc.record({ k: fc.constant("limit" as const), w, s: st, side, px, q }) },
     { weight: 4, arbitrary: fc.record({ k: fc.constant("cancel" as const), pick }) },
     { weight: 1, arbitrary: fc.record({ k: fc.constant("cancelUnknown" as const) }) },
     { weight: 1, arbitrary: fc.record({ k: fc.constant("dupLimit" as const), w, pick, side, px, q }) },
   ];
   if (opts.marketAndIoc !== false) {
     weighted.push(
-      { weight: 2, arbitrary: fc.record({ k: fc.constant("market" as const), w, side, q }) },
-      { weight: 2, arbitrary: fc.record({ k: fc.constant("ioc" as const), w, side, px, q }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("market" as const), w, s: st, side, q }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("ioc" as const), w, s: st, side, px, q }) },
     );
   }
   if (opts.fokAndPostOnly !== false) {
     weighted.push(
-      { weight: 2, arbitrary: fc.record({ k: fc.constant("fok" as const), w, side, px, q: fc.integer({ min: 1, max: 20 }) }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("fok" as const), w, s: st, side, px, q: fc.integer({ min: 1, max: 20 }) }) },
       { weight: 2, arbitrary: fc.record({ k: fc.constant("postOnly" as const), w, side, px, q }) },
+    );
+  }
+  if (opts.amend !== false) {
+    const change = fc
+      .record({ px: fc.option(px, { nil: null }), q: fc.option(q, { nil: null }) })
+      .filter((c) => c.px !== null || c.q !== null);
+    weighted.push(
+      { weight: 3, arbitrary: fc.record({ k: fc.constant("amend" as const), pick }).chain((a) => change.map((c) => ({ ...a, ...c }))) },
+      { weight: 1, arbitrary: fc.record({ k: fc.constant("amendUnknown" as const), q }) },
     );
   }
   return fc.oneof(...weighted);
@@ -54,6 +71,7 @@ const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
 export function toCommands(ops: readonly Op[], participants = 2): Command[] {
   const issued: number[] = [];
   const p = (n: number) => who(`P${(n % participants) + 1}`);
+  const mode = (n: number): { stp?: StpMode } => (n === 0 ? {} : { stp: STP_MODES[(n - 1) % STP_MODES.length] as StpMode });
   let nextId = 1;
   const UNKNOWN = 1_000_000; // never issued by this generator
   return ops.map((op): Command => {
@@ -61,16 +79,16 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
     switch (op.k) {
       case "limit":
         issued.push(nextId);
-        return { type: "NewLimit", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewLimit", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)), ...mode(op.s) };
       case "market":
         issued.push(nextId);
-        return { type: "NewMarket", orderId: id(nextId++), participant: p(op.w), side: op.side, qty: must(qty(op.q)) };
+        return { type: "NewMarket", orderId: id(nextId++), participant: p(op.w), side: op.side, qty: must(qty(op.q)), ...mode(op.s) };
       case "ioc":
         issued.push(nextId);
-        return { type: "NewIOC", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewIOC", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)), ...mode(op.s) };
       case "fok":
         issued.push(nextId);
-        return { type: "NewFOK", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+        return { type: "NewFOK", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)), ...mode(op.s) };
       case "postOnly":
         issued.push(nextId);
         return { type: "NewLimit", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)), postOnly: true };
@@ -80,6 +98,17 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
       }
       case "cancelUnknown":
         return { type: "Cancel", orderId: id(UNKNOWN) };
+      case "amend": {
+        const target = issued.length === 0 ? UNKNOWN : (issued[op.pick % issued.length] as number);
+        return {
+          type: "Amend",
+          orderId: id(target),
+          ...(op.px === null ? {} : { newPrice: must(price(op.px)) }),
+          ...(op.q === null ? {} : { newQty: must(qty(op.q)) }),
+        };
+      }
+      case "amendUnknown":
+        return { type: "Amend", orderId: id(UNKNOWN), newQty: must(qty(op.q)) };
       case "dupLimit": {
         const reused = issued.length === 0 ? nextId : (issued[op.pick % issued.length] as number);
         if (issued.length === 0) issued.push(nextId++);
@@ -94,6 +123,11 @@ export const commandsArb = (opts: GenOptions = {}, maxLength = 60): fc.Arbitrary
 
 /** Human-readable one-line form of a command, for failure messages. */
 export function showCommand(c: Command): string {
+  const base = showBase(c);
+  return c.type !== "Cancel" && c.type !== "Amend" && c.stp !== undefined ? `${base} stp=${c.stp}` : base;
+}
+
+function showBase(c: Command): string {
   switch (c.type) {
     case "NewLimit":
       return `${c.postOnly === true ? `postOnly${c.side}` : c.side === "Buy" ? "buy" : "sell"}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
@@ -105,6 +139,8 @@ export function showCommand(c: Command): string {
       return `ioc${c.side}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
     case "Cancel":
       return `cancel(#${c.orderId})`;
+    case "Amend":
+      return `amend(#${c.orderId}, price=${c.newPrice ?? "-"}, qty=${c.newQty ?? "-"})`;
   }
 }
 

@@ -5,6 +5,7 @@ export type RestingOrder = {
   readonly orderId: OrderId;
   readonly qty: Qty; // remaining qty
   readonly participant: ParticipantId; // who sent the order that created it
+  readonly postOnly?: true; // a post-only order stays post-only while it rests (D29)
 };
 
 /** One price level. `orders` is in FIFO (arrival) order. */

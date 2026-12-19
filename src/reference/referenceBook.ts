@@ -8,8 +8,11 @@ import type { Book, BookSnapshot, LevelSnapshot } from "../domain/book.js";
 import {
   assertNever,
   crosses,
+  DEFAULT_STP,
+  isSelfMatch,
   opposite,
   RejectReason,
+  type Amend,
   type Cancel,
   type Command,
   type NewOrder,
@@ -19,7 +22,16 @@ import {
   type Price,
   type Qty,
   type Side,
+  type StpMode,
 } from "../domain/types.js";
+
+type Taker = {
+  readonly orderId: OrderId;
+  readonly participant: ParticipantId;
+  readonly side: Side;
+  readonly limit: Price | undefined;
+  readonly stp: StpMode;
+};
 
 type Resting = {
   readonly orderId: OrderId;
@@ -28,6 +40,7 @@ type Resting = {
   readonly price: Price;
   remaining: number; // > 0 while the order is in the array
   readonly arrival: number; // smaller = arrived earlier
+  readonly postOnly: true | undefined;
 };
 
 export class ReferenceBook implements Book {
@@ -44,6 +57,8 @@ export class ReferenceBook implements Book {
         return this.newOrder(cmd);
       case "Cancel":
         return this.cancel(cmd);
+      case "Amend":
+        return this.amend(cmd);
       default:
         return assertNever(cmd);
     }
@@ -64,36 +79,22 @@ export class ReferenceBook implements Book {
     }
     this.usedIds.add(cmd.orderId);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
+    const taker: Taker = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, limit, stp: cmd.stp ?? DEFAULT_STP };
 
-    // D27: FOK - add up everything on the other side it could trade with; if short, do nothing.
+    // D27 + D30: FOK - try the whole match on a copy of the book; keep it only if every lot filled.
     if (cmd.type === "NewFOK") {
-      const reachable = this.resting
-        .filter((o) => o.side === opposite(cmd.side) && crosses(cmd.side, cmd.price, o.price))
-        .reduce((sum, o) => sum + o.remaining, 0);
-      if (reachable < cmd.qty) {
+      const saved = this.resting.map((o) => ({ ...o }));
+      const trial: Output[] = [];
+      if (this.match(taker, cmd.qty, trial).filled < cmd.qty) {
+        this.resting = saved;
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: cmd.qty });
-        return outputs;
+      } else {
+        outputs.push(...trial);
       }
-    }
-    let remaining: number = cmd.qty;
-
-    while (remaining > 0) {
-      const maker = this.bestOpposite(cmd.side);
-      if (maker === undefined || !crosses(cmd.side, limit, maker.price)) break;
-
-      const fillQty = Math.min(remaining, maker.remaining);
-      outputs.push({
-        type: "Fill",
-        makerId: maker.orderId,
-        takerId: cmd.orderId,
-        price: maker.price, // D7: trade at the maker's price
-        qty: fillQty as Qty, // both values > 0, so the min is > 0
-      });
-      remaining -= fillQty;
-      maker.remaining -= fillQty;
-      if (maker.remaining === 0) this.resting = this.resting.filter((o) => o !== maker);
+      return outputs;
     }
 
+    const { remaining } = this.match(taker, cmd.qty, outputs);
     if (remaining > 0) {
       if (cmd.type === "NewLimit") {
         this.resting.push({
@@ -103,11 +104,99 @@ export class ReferenceBook implements Book {
           price: cmd.price,
           remaining,
           arrival: this.nextArrival++,
+          postOnly: cmd.postOnly,
         });
       } else {
         // D10, D27: market, IOC and FOK never rest; the unfilled part is cancelled.
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: remaining as Qty });
       }
+    }
+    return outputs;
+  }
+
+  /** Match a taker against the best opposite order again and again. Same-participant makers: D30. */
+  private match(t: Taker, qty: number, outputs: Output[]): { remaining: number; filled: number } {
+    let remaining = qty;
+    let filled = 0;
+    while (remaining > 0) {
+      const maker = this.bestOpposite(t.side);
+      if (maker === undefined || !crosses(t.side, t.limit, maker.price)) break;
+
+      if (isSelfMatch(t.participant, maker.participant)) {
+        const removeMaker = () => (this.resting = this.resting.filter((o) => o !== maker));
+        const makerQty = maker.remaining;
+        if (t.stp === "CancelResting") {
+          removeMaker();
+          outputs.push({ type: "Cancelled", orderId: maker.orderId, remainingQty: makerQty as Qty, selfMatch: true });
+          continue;
+        }
+        if (t.stp === "CancelAggressing") {
+          outputs.push({ type: "Cancelled", orderId: t.orderId, remainingQty: remaining as Qty, selfMatch: true });
+          return { remaining: 0, filled };
+        }
+        if (t.stp === "CancelBoth") {
+          removeMaker();
+          outputs.push({ type: "Cancelled", orderId: maker.orderId, remainingQty: makerQty as Qty, selfMatch: true });
+          outputs.push({ type: "Cancelled", orderId: t.orderId, remainingQty: remaining as Qty, selfMatch: true });
+          return { remaining: 0, filled };
+        }
+        // DecrementAndCancel: both lose the smaller qty; whichever reaches 0 is cancelled.
+        const d = Math.min(makerQty, remaining);
+        maker.remaining -= d;
+        if (maker.remaining === 0) {
+          removeMaker();
+          outputs.push({ type: "Cancelled", orderId: maker.orderId, remainingQty: d as Qty, selfMatch: true });
+        } else {
+          outputs.push({ type: "Reduced", orderId: maker.orderId, by: d as Qty, remainingQty: maker.remaining as Qty });
+        }
+        remaining -= d;
+        if (remaining === 0) {
+          outputs.push({ type: "Cancelled", orderId: t.orderId, remainingQty: d as Qty, selfMatch: true });
+          return { remaining: 0, filled };
+        }
+        outputs.push({ type: "Reduced", orderId: t.orderId, by: d as Qty, remainingQty: remaining as Qty });
+        continue;
+      }
+
+      const fillQty = Math.min(remaining, maker.remaining);
+      outputs.push({
+        type: "Fill",
+        makerId: maker.orderId,
+        takerId: t.orderId,
+        price: maker.price, // D7: trade at the maker's price
+        qty: fillQty as Qty, // both values > 0, so the min is > 0
+      });
+      remaining -= fillQty;
+      filled += fillQty;
+      maker.remaining -= fillQty;
+      if (maker.remaining === 0) this.resting = this.resting.filter((o) => o !== maker);
+    }
+    return { remaining, filled };
+  }
+
+  /** D29: same price and no more qty -> change in place; otherwise remove it and let it arrive again. */
+  private amend(cmd: Amend): Output[] {
+    const order = this.resting.find((o) => o.orderId === cmd.orderId);
+    if (order === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const price = cmd.newPrice ?? order.price;
+    const qty = cmd.newQty ?? order.remaining;
+    const amended: Output = { type: "Amended", orderId: order.orderId, side: order.side, price, qty: qty as Qty };
+    if (price === order.price && qty <= order.remaining) {
+      order.remaining = qty;
+      return [amended];
+    }
+    if (order.postOnly === true) {
+      const maker = this.bestOpposite(order.side);
+      if (maker !== undefined && crosses(order.side, price, maker.price)) {
+        return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
+      }
+    }
+    this.resting = this.resting.filter((o) => o !== order);
+    const outputs: Output[] = [amended];
+    const t: Taker = { orderId: order.orderId, participant: order.participant, side: order.side, limit: price, stp: DEFAULT_STP };
+    const { remaining } = this.match(t, qty, outputs);
+    if (remaining > 0) {
+      this.resting.push({ ...order, price, remaining, arrival: this.nextArrival++ });
     }
     return outputs;
   }
@@ -139,7 +228,10 @@ export class ReferenceBook implements Book {
     const levels: LevelSnapshot[] = [];
     for (const o of orders) {
       const last = levels[levels.length - 1];
-      const entry = { orderId: o.orderId, qty: o.remaining as Qty, participant: o.participant };
+      const entry =
+        o.postOnly === true
+          ? { orderId: o.orderId, qty: o.remaining as Qty, participant: o.participant, postOnly: true as const }
+          : { orderId: o.orderId, qty: o.remaining as Qty, participant: o.participant };
       if (last !== undefined && last.price === o.price) {
         (last.orders as (typeof entry)[]).push(entry);
       } else {

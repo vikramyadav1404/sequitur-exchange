@@ -23,6 +23,19 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | M13 | FOK fills its whole qty, or is Accepted then Cancelled with its full qty and the book is unchanged (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K2. FOK that can't fill completely does nothing: Accepted, Cancelled with full qty, book unchanged" |
 | M14 | FOK counts only liquidity inside its limit (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K3. FOK counts only levels inside its limit" |
 | M15 | A post-only order that would cross on arrival is Rejected "post-only would cross" (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O2. post-only that would cross is rejected and the book is unchanged" |
+| M17 | Amend: same price and no more qty keeps the exact queue place (D29) | `test/stories/amendStp.stories.test.ts` > "A1. qty decrease at the same price keeps the queue place" |
+| M18 | Amend: more qty loses priority (tail of the same level) (D29) | `test/stories/amendStp.stories.test.ts` > "A2. qty increase loses priority: the order moves to the tail of its level" |
+| M19 | Amend: a new price moves the order to the tail of the new level (D29) | `test/stories/amendStp.stories.test.ts` > "A3. a price change moves the order to the tail of the new level" |
+| M20 | Amend: an amended order that now crosses trades as a taker first (D29) | `test/stories/amendStp.stories.test.ts` > "A4. an amend that crosses trades first as a taker, then rests the rest at the new price" |
+| M21 | Amend: newQty is the new remaining qty (D29) | `test/stories/amendStp.stories.test.ts` > "A7. newQty is the new REMAINING qty, also after a partial fill" |
+| M22 | Amend: unknown, filled or cancelled ids are Rejected "unknown orderId" (D29) | `test/stories/amendStp.stories.test.ts` > "A6. amend of an unknown, filled or cancelled id is rejected" |
+| M23 | Amend: a post-only order stays post-only (an amend that would cross is rejected) (D29) | `test/stories/amendStp.stories.test.ts` > "A8. a post-only order stays post-only: an amend that would cross is rejected, one that doesn't is fine" |
+| M24 | STP CancelResting (default): own resting order cancelled, taker walks on (D30) | `test/stories/amendStp.stories.test.ts` > "T1. CancelResting (default): the own resting order is cancelled and the taker keeps walking" |
+| M25 | STP CancelAggressing: taker's open qty cancelled, own order stays (D30) | `test/stories/amendStp.stories.test.ts` > "T2. CancelAggressing: the taker's open qty is cancelled; earlier fills stand; the own order stays" |
+| M26 | STP CancelBoth: both cancelled (D30) | `test/stories/amendStp.stories.test.ts` > "T3. CancelBoth: both the own resting order and the taker are cancelled" |
+| M27 | STP DecrementAndCancel: both lose the smaller qty; the one at 0 is cancelled (D30) | `test/stories/amendStp.stories.test.ts` > "T5. DecrementAndCancel, taker bigger: the own order is cancelled, the taker is reduced and keeps walking" |
+| M28 | FOK under STP: own orders never count; a mode that would cut the FOK short kills it (D27, D30) | `test/stories/amendStp.stories.test.ts` > "T8. FOK with CancelAggressing that would meet its own order first is killed and changes nothing" |
+| M29 | Legacy (v1) orders never self-match (D30) | `test/stories/amendStp.stories.test.ts` > "T9. orders of the legacy participant (v1 logs) never self-match" |
 | M16 | A post-only order that does not cross rests like a limit order (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O1. post-only that does not cross rests like a limit order" |
 
 ## Id and participant rules
@@ -46,7 +59,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 |---|---|---|
 | V1 | not crossed | `test/book/book.prop.test.ts` > "hold after every command" |
 | V2 | no empty levels | `test/book/book.prop.test.ts` > "hold after every command" |
-| V3 | FIFO: the generator issues increasing ids, so arrival order = increasing id | `test/book/book.prop.test.ts` > "hold after every command" |
+| V3 | FIFO: orders in a level are in arrival order (an amend that loses priority arrives again) | `test/book/book.prop.test.ts` > "hold after every command" |
 | V4 | market / IOC never rest | `test/book/book.prop.test.ts` > "hold after every command" |
 | V5 | a resting order keeps the participant of the command that created it | `test/book/book.prop.test.ts` > "hold after every command" |
 | V6 | quantity conservation per order | `test/book/book.prop.test.ts` > "hold after every command" |
@@ -54,6 +67,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V8 | every id in the map points to a live, linked order, and vice versa | `test/book/book.prop.test.ts` > "hold after every command" |
 | V9 | a FOK fills exactly its qty, or nothing and leaves the book identical | `test/book/book.prop.test.ts` > "hold after every command" |
 | V10 | a post-only order never appears as a taker in a Fill | `test/book/book.prop.test.ts` > "hold after every command" |
+| V14 | a resting order is PartiallyFilled exactly when it has traded, else Resting | `test/book/book.prop.test.ts` > "hold after every command" |
+| V11 | no Fill has maker and taker of the same participant | `test/book/book.prop.test.ts` > "hold after every command" |
+| V12 | an amend that keeps the price and does not add qty keeps the exact queue place | `test/book/book.prop.test.ts` > "hold after every command" |
+| V13 | an amend that loses priority rests at the tail of its level | `test/book/book.prop.test.ts` > "hold after every command" |
 
 ## Log rules
 
@@ -67,6 +84,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | G6 | Version and participant problems are rejected with line numbers (D22) | `test/log/logVersions.test.ts` > "v1 and v2 problems are reported with line numbers" |
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
 | G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
+| G10 | Amend has newPrice and/or newQty; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
 | G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 
 ## Engine and replay rules
@@ -96,4 +114,5 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | F4 | A gap or duplicate makes the client stale until resync (D16) | `test/marketdata/feed.prop.test.ts` > "a dropped message makes the client report the gap and go stale" |
 | F5 | Rejected commands publish nothing on the feed | `test/stories/pipeline.stories.test.ts` > "P2. rejected commands get a seq but publish nothing on the feed" |
 | F6 | publish lists changed levels best -> worst whatever order its inputs are in | `test/marketdata/feed.prop.test.ts` > "publish lists changed levels best -> worst even when the input order is mixed" |
+| F8 | A Fill from an Amend is published with the amended order's side as aggressor | `test/stories/pipeline.stories.test.ts` > "P4. an amend that crosses publishes Trades with the amended order's side; STP cancels move L2" |
 | F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |

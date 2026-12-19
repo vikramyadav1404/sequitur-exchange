@@ -417,7 +417,7 @@ describe.each(BOOKS)("%s book - stories", (_name, makeBook) => {
     `);
   });
 
-  it("S21. the same participant on both sides trades with itself (no self-match prevention yet)", () => {
+  it("S21. the same participant on both sides: by default the resting order is cancelled, no trade (D30)", () => {
     expect(story(makeBook(), [sell(1, 100, 2, "alice"), buy(2, 100, 1, "alice")])).toMatchInlineSnapshot(`
       "1. sell #1 2@100 [alice]
          Accepted #1
@@ -425,9 +425,9 @@ describe.each(BOOKS)("%s book - stories", (_name, makeBook) => {
          | ---------
       2. buy #2 1@100 [alice]
          Accepted #2
-         Fill #1 <- #2 1@100
-         | ASK 100 | #1:1
-         | ---------"
+         Cancelled #1 (2 left) [self-match]
+         | ---------
+         | BID 100 | #2:1"
     `);
   });
 

@@ -50,10 +50,13 @@ export class FeedPublisher {
   publish(event: SequencedEvent, outputs: readonly Output[], before: L2Book, after: L2Book): FeedMessage[] {
     const msgs: FeedMessage[] = [];
     const cmd = event.command;
+    // The aggressor is the new order, or for an Amend the amended order (its side is in the Amended output).
+    const amended = outputs.find((o) => o.type === "Amended");
+    const aggressorSide = cmd.type === "Cancel" ? undefined : cmd.type === "Amend" ? amended?.side : cmd.side;
     for (const o of outputs) {
       if (o.type !== "Fill") continue;
-      if (cmd.type === "Cancel") throw new Error("a Cancel produced a Fill"); // impossible by construction
-      msgs.push({ type: "Trade", seq: this.nextSeq++, eventSeq: event.seq, price: o.price, qty: o.qty, aggressorSide: cmd.side });
+      if (aggressorSide === undefined) throw new Error(`a ${cmd.type} produced a Fill without an aggressor`); // impossible by construction
+      msgs.push({ type: "Trade", seq: this.nextSeq++, eventSeq: event.seq, price: o.price, qty: o.qty, aggressorSide });
     }
     for (const [side, b, a] of [["Buy", before.bids, after.bids], ["Sell", before.asks, after.asks]] as const) {
       for (const [price, newTotalQty] of diffLevels(side, b, a)) {

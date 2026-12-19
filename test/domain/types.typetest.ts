@@ -35,6 +35,8 @@ export function exhaustive(cmd: Command): string {
       return "fok";
     case "Cancel":
       return "cancel";
+    case "Amend":
+      return "amend";
     default:
       return assertNever(cmd);
   }

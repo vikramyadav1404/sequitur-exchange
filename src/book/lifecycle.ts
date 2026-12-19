@@ -39,3 +39,13 @@ export function fill(s: LiveState, qty: number): PartiallyFilled | Filled {
 export function cancel(s: LiveState): CancelledState {
   return { kind: "Cancelled", cancelled: s.remaining, filled: filledSoFar(s) };
 }
+
+/**
+ * Give a live order a new remaining qty (Amend, or a DecrementAndCancel reduction), and count
+ * `alsoFilled` more lots as filled (an amended order that traded as a taker). Stays live.
+ */
+export function resize(s: LiveState, remaining: number, alsoFilled = 0): LiveState {
+  if (!Number.isSafeInteger(remaining) || remaining <= 0) throw new Error(`resize to ${remaining}: a live order needs qty > 0`);
+  const filled = filledSoFar(s) + alsoFilled;
+  return filled === 0 ? { kind: "Resting", remaining } : { kind: "PartiallyFilled", remaining, filled };
+}

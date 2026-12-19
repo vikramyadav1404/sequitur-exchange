@@ -4,21 +4,28 @@
 // Record format v1 (still read, never written): no "v" field and no "participant";
 //   new orders from a v1 record get the participant LEGACY_PARTICIPANT.
 // Optional fields (written only when set, so older v2 lines keep their exact bytes):
-//   NewLimit "postOnly":true (D28). NewFOK has the same fields as NewIOC (D27).
+//   NewLimit "postOnly":true (D28); "stp" on any new order (D30). NewFOK has the same fields as NewIOC (D27).
+//   Amend (D29): {"type":"Amend","orderId":1,"newPrice":101,"newQty":3} with at least one of the two.
 // Keys are always written in the same order, so the same events always give the same bytes.
 
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import {
   assertNever,
   err,
+  LEGACY_PARTICIPANT,
   ok,
   orderId,
   participantId,
   price,
   qty,
   seqNo,
+  STP_MODES,
   type Command,
+  type StpMode,
+  type OrderId,
   type ParticipantId,
+  type Price,
+  type Qty,
   type Result,
   type SequencedEvent,
   type Side,
@@ -28,7 +35,7 @@ import {
 export const LOG_VERSION = 2;
 
 /** Participant given to new orders read from a v1 record (they had no participant field) (D22). */
-export const LEGACY_PARTICIPANT = "legacy" as ParticipantId;
+export { LEGACY_PARTICIPANT };
 
 export interface LogWriter {
   append(event: SequencedEvent): void;
@@ -42,16 +49,24 @@ export function encodeEvent(e: SequencedEvent): string {
     case "NewLimit":
       command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, price: c.price, qty: c.qty };
       if (c.postOnly === true) command["postOnly"] = true;
+      if (c.stp !== undefined) command["stp"] = c.stp;
       break;
     case "NewIOC":
     case "NewFOK":
       command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, price: c.price, qty: c.qty };
+      if (c.stp !== undefined) command["stp"] = c.stp;
       break;
     case "NewMarket":
       command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, qty: c.qty };
+      if (c.stp !== undefined) command["stp"] = c.stp;
       break;
     case "Cancel":
       command = { type: c.type, orderId: c.orderId };
+      break;
+    case "Amend":
+      command = { type: c.type, orderId: c.orderId };
+      if (c.newPrice !== undefined) command["newPrice"] = c.newPrice;
+      if (c.newQty !== undefined) command["newQty"] = c.newQty;
       break;
     default:
       return assertNever(c);
@@ -144,10 +159,13 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
     NewIOC: ["type", "orderId", ...who, "side", "price", "qty"],
     NewMarket: ["type", "orderId", ...who, "side", "qty"],
     Cancel: ["type", "orderId"],
-    ...(version === 1 ? {} : { NewFOK: ["type", "orderId", "participant", "side", "price", "qty"] }),
+    ...(version === 1 ? {} : { NewFOK: ["type", "orderId", "participant", "side", "price", "qty"], Amend: ["type", "orderId"] }),
   };
   // Fields that may be left out. They only exist in v2.
-  const optional: Record<string, readonly string[]> = version === 1 ? {} : { NewLimit: ["postOnly"] };
+  const optional: Record<string, readonly string[]> =
+    version === 1
+      ? {}
+      : { NewLimit: ["postOnly", "stp"], NewIOC: ["stp"], NewMarket: ["stp"], NewFOK: ["stp"], Amend: ["newPrice", "newQty"] };
   // Object.hasOwn, not `in`: `in` also matches inherited names like "toString" (BUG_DIARY B1).
   if (typeof type !== "string" || !Object.hasOwn(allowed, type)) return err(`unknown type ${JSON.stringify(type)}`);
   const fields = allowed[type] as readonly string[];
@@ -160,6 +178,7 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
   const id = num(raw["orderId"], orderId);
   if (!id.ok) return id;
   if (type === "Cancel") return ok({ type: "Cancel", orderId: id.value });
+  if (type === "Amend") return parseAmend(raw, id.value);
 
   let participant: ParticipantId = LEGACY_PARTICIPANT;
   if (version !== 1) {
@@ -172,15 +191,38 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
   if (side !== "Buy" && side !== "Sell") return err(`side must be "Buy" or "Sell"`);
   const q = num(raw["qty"], qty);
   if (!q.ok) return q;
-  if (type === "NewMarket") return ok({ type: "NewMarket", orderId: id.value, participant, side: side as Side, qty: q.value });
+  let stp: { stp?: StpMode } = {};
+  if ("stp" in raw) {
+    const mode = raw["stp"];
+    if (typeof mode !== "string" || !(STP_MODES as readonly string[]).includes(mode)) return err(`stp must be one of ${STP_MODES.join(", ")}`);
+    stp = { stp: mode as StpMode };
+  }
+  if (type === "NewMarket") return ok({ type: "NewMarket", orderId: id.value, participant, side: side as Side, qty: q.value, ...stp });
 
   const p = num(raw["price"], price);
   if (!p.ok) return p;
+  const base = { orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value };
   if (type === "NewLimit" && "postOnly" in raw) {
     if (raw["postOnly"] !== true) return err("postOnly must be true when present");
-    return ok({ type: "NewLimit", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value, postOnly: true });
+    return ok({ type: "NewLimit", ...base, postOnly: true, ...stp });
   }
-  return ok({ type: type as "NewLimit" | "NewIOC" | "NewFOK", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value });
+  return ok({ type: type as "NewLimit" | "NewIOC" | "NewFOK", ...base, ...stp });
+}
+
+function parseAmend(raw: Record<string, unknown>, id: OrderId): Result<Command> {
+  if (!("newPrice" in raw) && !("newQty" in raw)) return err("Amend needs newPrice or newQty");
+  let change: { newPrice?: Price; newQty?: Qty } = {};
+  if ("newPrice" in raw) {
+    const p = num(raw["newPrice"], price);
+    if (!p.ok) return p;
+    change = { newPrice: p.value };
+  }
+  if ("newQty" in raw) {
+    const q = num(raw["newQty"], qty);
+    if (!q.ok) return q;
+    change = { ...change, newQty: q.value };
+  }
+  return ok({ type: "Amend", orderId: id, ...change });
 }
 
 function num<T>(v: unknown, make: (n: number) => Result<T>): Result<T> {

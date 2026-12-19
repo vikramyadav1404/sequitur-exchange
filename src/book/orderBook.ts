@@ -12,12 +12,15 @@
 // Every node holds a LiveState (src/book/lifecycle.ts, D21): a finished order is never in the book.
 
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
-import { cancel as cancelState, fill as fillState, resting, type LiveState } from "./lifecycle.js";
+import { cancel as cancelState, fill as fillState, resize, resting, type LiveState } from "./lifecycle.js";
 import {
   assertNever,
   crosses,
+  DEFAULT_STP,
+  isSelfMatch,
   opposite,
   RejectReason,
+  type Amend,
   type Cancel,
   type Command,
   type NewOrder,
@@ -27,13 +30,24 @@ import {
   type Price,
   type Qty,
   type Side,
+  type StpMode,
 } from "../domain/types.js";
+
+/** The aggressing side of a match: a new order, or an amended order that lost its place. */
+type Taker = {
+  readonly orderId: OrderId;
+  readonly participant: ParticipantId;
+  readonly side: Side;
+  readonly limit: Price | undefined; // undefined = market
+  readonly stp: StpMode;
+};
 
 type OrderNode = {
   readonly orderId: OrderId;
   readonly participant: ParticipantId;
   readonly side: Side;
   readonly price: Price;
+  readonly postOnly: true | undefined;
   state: LiveState; // only live states fit here, so a Filled/Cancelled order can't stay linked
   prev: OrderNode | null;
   next: OrderNode | null;
@@ -62,7 +76,7 @@ export type BookInternals = {
       readonly levels: readonly {
         readonly price: Price;
         readonly totalQty: number;
-        readonly forward: readonly { orderId: OrderId; remaining: number }[];
+        readonly forward: readonly { orderId: OrderId; remaining: number; kind: LiveState["kind"]; filled: number }[];
         readonly backward: readonly OrderId[];
       }[];
     }
@@ -85,6 +99,8 @@ export class OrderBook implements Book {
         return this.newOrder(cmd);
       case "Cancel":
         return this.cancel(cmd);
+      case "Amend":
+        return this.amend(cmd);
       default:
         return assertNever(cmd);
     }
@@ -108,44 +124,107 @@ export class OrderBook implements Book {
     }
     this.usedIds.add(cmd.orderId);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
+    const taker: Taker = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, limit, stp: cmd.stp ?? DEFAULT_STP };
 
     // D27: fill-or-kill checks the quantity it can reach BEFORE touching the book.
-    if (cmd.type === "NewFOK" && !hasAtLeast(makers, cmd.side, cmd.price, cmd.qty)) {
+    if (cmd.type === "NewFOK" && !canFillCompletely(makers, taker, cmd.qty)) {
       outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: cmd.qty });
       return outputs;
     }
-    let remaining: number = cmd.qty;
-
-    while (remaining > 0) {
-      const level = bestLevel(makers);
-      if (level === undefined || !crosses(cmd.side, limit, level.price)) break;
-
-      // A level in the book is never empty, so head exists.
-      const maker = level.head as OrderNode;
-      const fillQty = Math.min(remaining, maker.state.remaining);
-      outputs.push({
-        type: "Fill",
-        makerId: maker.orderId,
-        takerId: cmd.orderId,
-        price: level.price, // D7: maker's price
-        qty: fillQty as Qty,
-      });
-      remaining -= fillQty;
-      level.totalQty -= fillQty;
-      const next = fillState(maker.state, fillQty);
-      if (next.kind === "Filled") this.removeNode(maker);
-      else maker.state = next; // keeps its place in the queue (D6)
-    }
+    const { remaining, filled } = this.sweep(taker, cmd.qty, outputs);
 
     if (remaining > 0) {
       if (cmd.type === "NewLimit") {
-        this.addResting(cmd.orderId, cmd.participant, cmd.side, cmd.price, resting(remaining));
+        // If it traded as a taker first, it rests as PartiallyFilled (BUG_DIARY B2).
+        this.addResting(cmd.orderId, cmd.participant, cmd.side, cmd.price, resize(resting(cmd.qty), remaining, filled), cmd.postOnly);
       } else {
         // D10, D27: market, IOC and FOK never rest.
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: remaining as Qty });
       }
     }
     return outputs;
+  }
+
+  /**
+   * Match a taker against the other side: best price first, FIFO inside a level (D6), at the maker's
+   * price (D7). A maker of the same participant is handled by self-match prevention (D30) instead.
+   * Returns the taker's qty still open and how much of it filled. If STP cancelled the taker, its
+   * Cancelled output is already pushed and `remaining` is 0.
+   */
+  private sweep(t: Taker, qty: number, outputs: Output[]): { remaining: number; filled: number } {
+    const makers = this.sideBook(opposite(t.side));
+    let remaining = qty;
+    let filled = 0;
+    while (remaining > 0) {
+      const level = bestLevel(makers);
+      if (level === undefined || !crosses(t.side, t.limit, level.price)) break;
+
+      // A level in the book is never empty, so head exists.
+      const maker = level.head as OrderNode;
+      if (isSelfMatch(t.participant, maker.participant)) {
+        remaining = this.selfMatch(t, remaining, maker, outputs);
+        continue;
+      }
+      const fillQty = Math.min(remaining, maker.state.remaining);
+      outputs.push({
+        type: "Fill",
+        makerId: maker.orderId,
+        takerId: t.orderId,
+        price: level.price, // D7: maker's price
+        qty: fillQty as Qty,
+      });
+      remaining -= fillQty;
+      filled += fillQty;
+      level.totalQty -= fillQty;
+      const next = fillState(maker.state, fillQty);
+      if (next.kind === "Filled") this.removeNode(maker);
+      else maker.state = next; // keeps its place in the queue (D6)
+    }
+    return { remaining, filled };
+  }
+
+  /** D30: the next maker belongs to the taker's participant. Returns the taker's new open qty. */
+  private selfMatch(t: Taker, remaining: number, maker: OrderNode, outputs: Output[]): number {
+    const cancelMaker = (): void => {
+      const done = cancelState(maker.state);
+      maker.level.totalQty -= done.cancelled;
+      this.removeNode(maker);
+      outputs.push({ type: "Cancelled", orderId: maker.orderId, remainingQty: done.cancelled as Qty, selfMatch: true });
+    };
+    const cancelTaker = (): number => {
+      outputs.push({ type: "Cancelled", orderId: t.orderId, remainingQty: remaining as Qty, selfMatch: true });
+      return 0;
+    };
+    switch (t.stp) {
+      case "CancelResting":
+        cancelMaker();
+        return remaining; // the taker keeps walking the book
+      case "CancelAggressing":
+        return cancelTaker();
+      case "CancelBoth":
+        cancelMaker();
+        return cancelTaker();
+      case "DecrementAndCancel": {
+        const m = maker.state.remaining;
+        if (m === remaining) {
+          cancelMaker();
+          return cancelTaker();
+        }
+        if (m > remaining) {
+          // the maker is bigger: it loses the taker's qty (and keeps its place), the taker is cancelled
+          maker.state = resize(maker.state, m - remaining);
+          maker.level.totalQty -= remaining;
+          outputs.push({ type: "Reduced", orderId: maker.orderId, by: remaining as Qty, remainingQty: (m - remaining) as Qty });
+          return cancelTaker();
+        }
+        // the taker is bigger: the maker is cancelled, the taker loses the maker's qty and keeps walking
+        cancelMaker();
+        outputs.push({ type: "Reduced", orderId: t.orderId, by: m as Qty, remainingQty: (remaining - m) as Qty });
+        return remaining - m;
+      }
+      default:
+        return assertNever(t.stp);
+    }
   }
 
   private cancel(cmd: Cancel): Output[] {
@@ -157,6 +236,37 @@ export class OrderBook implements Book {
     return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty: done.cancelled as Qty }];
   }
 
+  /** D29: change price and/or remaining qty of a resting order. */
+  private amend(cmd: Amend): Output[] {
+    const node = this.byId.get(cmd.orderId); // only live orders are in byId
+    if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const oldQty = node.state.remaining;
+    const price = cmd.newPrice ?? node.price;
+    const qty: number = cmd.newQty ?? oldQty;
+    const amended: Output = { type: "Amended", orderId: node.orderId, side: node.side, price, qty: qty as Qty };
+
+    if (price === node.price && qty <= oldQty) {
+      // Same price, same or smaller qty: change in place, keep the queue place.
+      node.level.totalQty -= oldQty - qty;
+      node.state = resize(node.state, qty);
+      return [amended];
+    }
+    if (node.postOnly === true) {
+      const best = bestLevel(this.sideBook(opposite(node.side)));
+      if (best !== undefined && crosses(node.side, price, best.price)) {
+        return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
+      }
+    }
+    // New price or more qty: leave the queue, then arrive again like a new limit order (same id).
+    const { orderId, participant, side, state, postOnly } = node;
+    node.level.totalQty -= oldQty;
+    this.removeNode(node);
+    const outputs: Output[] = [amended];
+    const r = this.sweep({ orderId, participant, side, limit: price, stp: DEFAULT_STP }, qty, outputs);
+    if (r.remaining > 0) this.addResting(orderId, participant, side, price, resize(state, r.remaining, r.filled), postOnly);
+    return outputs;
+  }
+
   // ---------- structure helpers ----------
 
   private sideBook(side: Side): SideBook {
@@ -164,7 +274,14 @@ export class OrderBook implements Book {
   }
 
   /** Append a resting order at the tail of its level (creating the level if needed). */
-  private addResting(orderId: OrderId, participant: ParticipantId, side: Side, price: Price, state: LiveState): void {
+  private addResting(
+    orderId: OrderId,
+    participant: ParticipantId,
+    side: Side,
+    price: Price,
+    state: LiveState,
+    postOnly: true | undefined,
+  ): void {
     const sb = this.sideBook(side);
     let level = sb.levels.get(price);
     if (level === undefined) {
@@ -172,7 +289,7 @@ export class OrderBook implements Book {
       sb.levels.set(price, level);
       sb.prices.splice(insertIndex(sb, price), 0, price);
     }
-    const node: OrderNode = { orderId, participant, side, price, state, prev: level.tail, next: null, level };
+    const node: OrderNode = { orderId, participant, side, price, postOnly, state, prev: level.tail, next: null, level };
     if (level.tail === null) level.head = node;
     else level.tail.next = node;
     level.tail = node;
@@ -212,7 +329,11 @@ export class OrderBook implements Book {
       const level = sb.levels.get(sb.prices[i] as Price) as Level;
       const orders: RestingOrder[] = [];
       for (let n = level.head; n !== null; n = n.next) {
-        orders.push({ orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant });
+        orders.push(
+          n.postOnly === true
+            ? { orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant, postOnly: true }
+            : { orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant },
+        );
       }
       out.push({ price: level.price, orders });
     }
@@ -231,7 +352,7 @@ export class OrderBook implements Book {
     for (const sb of [this.bids, this.asks]) {
       for (let i = sb.prices.length - 1; i >= 0; i--) {
         const level = sb.levels.get(sb.prices[i] as Price) as Level;
-        for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.participant, n.side, n.price, n.state);
+        for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.participant, n.side, n.price, n.state, n.postOnly);
       }
     }
     return copy;
@@ -241,8 +362,11 @@ export class OrderBook implements Book {
     const view = (sb: SideBook) => ({
       prices: [...sb.prices],
       levels: [...sb.levels.values()].map((l) => {
-        const forward: { orderId: OrderId; remaining: number }[] = [];
-        for (let n = l.head; n !== null; n = n.next) forward.push({ orderId: n.orderId, remaining: n.state.remaining });
+        const forward: { orderId: OrderId; remaining: number; kind: LiveState["kind"]; filled: number }[] = [];
+        for (let n = l.head; n !== null; n = n.next) {
+          const filled = n.state.kind === "Resting" ? 0 : n.state.filled;
+          forward.push({ orderId: n.orderId, remaining: n.state.remaining, kind: n.state.kind, filled });
+        }
         const backward: OrderId[] = [];
         for (let n = l.tail; n !== null; n = n.prev) backward.push(n.orderId);
         return { price: l.price, totalQty: l.totalQty, forward, backward };
@@ -262,16 +386,27 @@ export class OrderBook implements Book {
 
 // ---------- sorted-price helpers (best price LAST) ----------
 
-/** Is there at least `qty` resting on `makers` at prices a `takerSide` order limited to `limit` can trade with?
- *  Walks levels from the best one and stops as soon as it has enough, so it reads only the levels it needs. */
-function hasAtLeast(makers: SideBook, takerSide: Side, limit: Price, qty: number): boolean {
+/**
+ * D27 + D30: can a FOK taker fill `qty` completely? Walks the other side in priority order without
+ * changing anything. Orders of the taker's own participant don't count: under CancelResting they
+ * would be cancelled and the taker walks on; under any other mode the taker would be cut short,
+ * so the walk stops there. Reads only the orders it needs.
+ */
+function canFillCompletely(makers: SideBook, t: Taker, qty: number): boolean {
   let sum = 0;
-  for (let i = makers.prices.length - 1; i >= 0 && sum < qty; i--) {
+  for (let i = makers.prices.length - 1; i >= 0; i--) {
     const p = makers.prices[i] as Price;
-    if (!crosses(takerSide, limit, p)) break;
-    sum += (makers.levels.get(p) as Level).totalQty;
+    if (!crosses(t.side, t.limit, p)) return false;
+    for (let n = (makers.levels.get(p) as Level).head; n !== null; n = n.next) {
+      if (isSelfMatch(t.participant, n.participant)) {
+        if (t.stp === "CancelResting") continue;
+        return false;
+      }
+      sum += n.state.remaining;
+      if (sum >= qty) return true;
+    }
   }
-  return sum >= qty;
+  return false;
 }
 
 function bestLevel(sb: SideBook): Level | undefined {

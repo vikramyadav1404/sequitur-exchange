@@ -51,7 +51,7 @@ describe("state hash", () => {
   it("canonical form is stable and readable", () => {
     const live = new LiveExchange(new FakeClock(), new MemoryLogWriter());
     for (const c of [buy(1, 100, 5), buy(2, 100, 1), sell(3, 101, 2), sell(4, 100, 2)]) live.submit(c);
-    expect(canonicalState(live.current())).toMatchInlineSnapshot(`"{"lastSeq":4,"bids":[[100,[[1,3,"P1"],[2,1,"P1"]]]],"asks":[[101,[[3,2,"P1"]]]],"usedIds":[1,2,3,4]}"`);
+    expect(canonicalState(live.current())).toMatchInlineSnapshot(`"{"lastSeq":4,"bids":[[100,[[1,3,"P1"],[2,1,"P1"]]]],"asks":[[101,[[3,2,"P2"]]]],"usedIds":[1,2,3,4]}"`);
   });
 
   it("changes when anything in the state changes", () => {

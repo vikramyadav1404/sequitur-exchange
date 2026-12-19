@@ -10,7 +10,7 @@ import { aggregateL2, FeedPublisher } from "../../src/marketdata/feed.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import type { Command, SeqNo } from "../../src/domain/types.js";
-import { buy, cancel, iocSell, marketBuy, sell } from "../support/builders.js";
+import { amend, buy, cancel, iocSell, marketBuy, sell } from "../support/builders.js";
 import { showCmd, showFeed, showOut } from "../support/story.js";
 
 /** Run commands live and print: event line, outputs, feed messages; then the final hash prefix
@@ -64,7 +64,7 @@ describe("pipeline stories", () => {
          Cancelled #3 (1 left)
          f8 e5 L2 Buy 99 -> 0
       client L2: {"bids":[],"asks":[[101,1]]}
-      hash 3b4018d870f4… replay matches"
+      hash ca5b7c282065… replay matches"
     `);
   });
 
@@ -102,6 +102,35 @@ describe("pipeline stories", () => {
          f5 e3 L2 Buy 100 -> 1
       client L2: {"bids":[[100,1]],"asks":[]}
       hash ad6edaadb798… replay matches"
+    `);
+  });
+});
+
+describe("pipeline stories - amend and self-match prevention", () => {
+  it("P4. an amend that crosses publishes Trades with the amended order's side; STP cancels move L2", () => {
+    expect(pipelineStory([sell(1, 101, 2, "bob"), sell(2, 101, 1, "alice"), buy(3, 99, 4, "alice"), amend(3, { price: 101 }), amend(3, { qty: 1 })])).toMatchInlineSnapshot(`
+      "e1 t=1000 sell #1 2@101 [bob]
+         Accepted #1
+         f1 e1 L2 Sell 101 -> 2
+      e2 t=1010 sell #2 1@101 [alice]
+         Accepted #2
+         f2 e2 L2 Sell 101 -> 3
+      e3 t=1020 buy #3 4@99 [alice]
+         Accepted #3
+         f3 e3 L2 Buy 99 -> 4
+      e4 t=1030 amend #3 price=101
+         Amended #3 -> 4@101
+         Fill #1 <- #3 2@101
+         Cancelled #2 (1 left) [self-match]
+         f4 e4 Trade 2@101 aggressor=Buy
+         f5 e4 L2 Buy 101 -> 2
+         f6 e4 L2 Buy 99 -> 0
+         f7 e4 L2 Sell 101 -> 0
+      e5 t=1040 amend #3 qty=1
+         Amended #3 -> 1@101
+         f8 e5 L2 Buy 101 -> 1
+      client L2: {"bids":[[101,1]],"asks":[]}
+      hash ed4aa38ffd0c… replay matches"
     `);
   });
 });

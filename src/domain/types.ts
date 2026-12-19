@@ -46,6 +46,17 @@ export type ParticipantId = Brand<string, "ParticipantId">;
 
 const PARTICIPANT_RULE = /^[A-Za-z0-9_.-](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9_.-])?$/;
 
+/**
+ * Participant of orders read from v1 log records, which had no participant (D22). Orders of this
+ * participant are never self-matched (D30): they predate participants, so two of them are not
+ * known to belong to the same trader, and old logs must replay to the trades they always had.
+ */
+export const LEGACY_PARTICIPANT = "legacy" as ParticipantId;
+
+/** D30: does self-match prevention apply between a taker and a maker of these participants? */
+export const isSelfMatch = (taker: ParticipantId, maker: ParticipantId): boolean =>
+  taker === maker && taker !== LEGACY_PARTICIPANT;
+
 export function participantId(s: string): Result<ParticipantId> {
   return PARTICIPANT_RULE.test(s)
     ? ok(s as ParticipantId)
@@ -55,6 +66,13 @@ export function participantId(s: string): Result<ParticipantId> {
 // ---------- Side ----------
 
 export type Side = "Buy" | "Sell";
+
+// ---------- Self-match prevention (D30) ----------
+
+/** What to do when a taker would trade with a resting order of the same participant. Absent = CancelResting. */
+export type StpMode = "CancelResting" | "CancelAggressing" | "CancelBoth" | "DecrementAndCancel";
+export const STP_MODES: readonly StpMode[] = ["CancelResting", "CancelAggressing", "CancelBoth", "DecrementAndCancel"];
+export const DEFAULT_STP: StpMode = "CancelResting";
 
 // ---------- Commands (input to the book) ----------
 
@@ -67,6 +85,7 @@ export type NewLimit = {
   readonly qty: Qty;
   /** Post-only (D28): if it would cross on arrival it is Rejected instead of trading. Absent = normal limit. */
   readonly postOnly?: true;
+  readonly stp?: StpMode;
 };
 
 export type Cancel = {
@@ -81,6 +100,7 @@ export type NewMarket = {
   readonly participant: ParticipantId;
   readonly side: Side;
   readonly qty: Qty;
+  readonly stp?: StpMode;
 };
 
 /** Immediate-or-cancel: matches up to `price`, then the rest is cancelled. Never rests. */
@@ -91,6 +111,7 @@ export type NewIOC = {
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
+  readonly stp?: StpMode;
 };
 
 /** Fill-or-kill (D27): fills its whole qty at prices up to `price`, or does nothing at all. Never rests. */
@@ -101,9 +122,23 @@ export type NewFOK = {
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
+  readonly stp?: StpMode;
 };
 
-export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel;
+/**
+ * Change a resting limit order (D29). At least one of the two fields is present.
+ * `newQty` is the new REMAINING qty (> 0). Price unchanged and qty not increased: keeps its queue place.
+ * Anything else: it leaves its place and arrives again at the tail of its (new) price level,
+ * trading first as a taker if the new price crosses. The order keeps its orderId.
+ */
+export type Amend = {
+  readonly type: "Amend";
+  readonly orderId: OrderId;
+  readonly newPrice?: Price;
+  readonly newQty?: Qty;
+};
+
+export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel | Amend;
 
 /** Commands that create a new order (everything except Cancel). */
 export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
@@ -140,9 +175,28 @@ export type Cancelled = {
   readonly type: "Cancelled";
   readonly orderId: OrderId;
   readonly remainingQty: Qty;
+  /** Set when self-match prevention cancelled it (D30). */
+  readonly selfMatch?: true;
 };
 
-export type Output = Accepted | Rejected | Fill | Cancelled;
+/** A successful Amend: the order's side, new price and new remaining qty, before any matching (D29). */
+export type Amended = {
+  readonly type: "Amended";
+  readonly orderId: OrderId;
+  readonly side: Side;
+  readonly price: Price;
+  readonly qty: Qty;
+};
+
+/** DecrementAndCancel self-match prevention took `by` lots off an order that stays alive (D30). */
+export type Reduced = {
+  readonly type: "Reduced";
+  readonly orderId: OrderId;
+  readonly by: Qty;
+  readonly remainingQty: Qty;
+};
+
+export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced;
 
 // ---------- Sequenced events (what the log stores and the engine consumes) ----------
 

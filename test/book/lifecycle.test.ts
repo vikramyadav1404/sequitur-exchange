@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cancel, fill, resting } from "../../src/book/lifecycle.js";
+import { cancel, fill, resize, resting } from "../../src/book/lifecycle.js";
 
 describe("order lifecycle transitions (D21)", () => {
   it("Resting -> PartiallyFilled -> Filled", () => {
@@ -24,5 +24,22 @@ describe("order lifecycle transitions (D21)", () => {
     expect(() => fill(resting(2), 3)).toThrow("fill of 3 on an order with 2 remaining");
     expect(() => fill(resting(2), 0)).toThrow();
     expect(() => resting(0)).toThrow("resting qty must be a positive integer, got 0");
+  });
+});
+
+describe("resize (amend, DecrementAndCancel)", () => {
+  it("keeps the kind and the filled count, and adds lots that filled meanwhile", () => {
+    expect(resize(resting(5), 2)).toEqual({ kind: "Resting", remaining: 2 });
+    expect(resize(resting(5), 9, 3)).toEqual({ kind: "PartiallyFilled", remaining: 9, filled: 3 });
+    const a = fill(resting(5), 2);
+    if (a.kind !== "PartiallyFilled") throw new Error("unreachable");
+    expect(resize(a, 7)).toEqual({ kind: "PartiallyFilled", remaining: 7, filled: 2 });
+    expect(resize(a, 1, 4)).toEqual({ kind: "PartiallyFilled", remaining: 1, filled: 6 });
+  });
+
+  it("a live order can't be resized to 0 or less", () => {
+    expect(() => resize(resting(5), 0)).toThrow("resize to 0: a live order needs qty > 0");
+    expect(() => resize(resting(5), -1)).toThrow("resize to -1");
+    expect(() => resize(resting(5), 1.5)).toThrow("resize to 1.5");
   });
 });
