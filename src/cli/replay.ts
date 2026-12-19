@@ -1,11 +1,13 @@
 // Usage:
-//   node dist/cli/replay.js <log>                                   final book + state hash
+//   node dist/cli/replay.js <log>                                   final book + state hash + positions
 //   node dist/cli/replay.js <log> --until <seq>                     book as it was right after <seq>
 //   node dist/cli/replay.js <log> --every <n> --checkpoints-out <f> also write checkpoints (NDJSON)
 //   node dist/cli/replay.js <log> --verify <checkpoints> [--every <n>]   compare hashes, report first mismatch
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { renderBook } from "../book/render.js";
+import { projectPositions, showPosition } from "../projection/positions.js";
+import { readLog } from "../log/eventLog.js";
 import { firstMismatch, replay, stateHash, type Checkpoint } from "../replay/replay.js";
 import { fail, intFlag, parseArgs } from "./args.js";
 
@@ -27,6 +29,13 @@ try {
 console.log(renderBook(result.state.book.snapshot()));
 console.log(`lastSeq:   ${result.state.lastSeq}`);
 console.log(`stateHash: ${stateHash(result.state)}`);
+// Positions and PnL (D35), rebuilt from the log and the replay's outputs alone.
+const events = readLog(logPath);
+if (events.ok) {
+  const rows = projectPositions(events.value.slice(0, result.outputs.length), result.outputs);
+  console.log(`positions: ${rows.length === 0 ? "none" : ""}`);
+  for (const r of rows) console.log(`  ${showPosition(r)}`);
+}
 
 const out = args.flags.get("checkpoints-out");
 if (out !== undefined) {
