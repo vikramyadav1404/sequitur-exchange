@@ -128,3 +128,18 @@ Remaining, **equivalent**:
 | engine step | `case "Cancel":` falls through to the order branch | the gate compares `undefined` values, so it never rejects a cancel; outputs are the same |
 | eventLog `encodeConfig` | `if (x !== undefined)` -> always assign | `JSON.stringify` drops `undefined` values |
 | eventLog `positive()` | `typeof v === "number"` -> `true` | `Number.isSafeInteger` rejects non-numbers |
+
+## Projections: `positions.ts`, `l3.ts`
+
+**Gaps** found and killed: a rejected duplicate id could overwrite who owns that id (the projection
+only registers owners on `Accepted`; no test had a duplicate with another participant), the taker side
+of an amend that trades, the sort of the report, and the L3 client's trade list. Added deterministic
+tests for each (`test/projection/projections.test.ts`).
+
+**Equivalent**: `a.position > 0` -> `>= 0` (the closing loop only runs with a non-zero position);
+`left > 0` -> `>= 0` (a zero-qty lot changes no cost and is dropped when reached); `den === 0` branch
+(the avg is `null` when flat anyway); `outputs[i] ?? []`; the L3 `side !==` check (an order never
+changes side); `if (o !== undefined)` in `OrderReduced` (the publisher never reduces an unknown id);
+the arrival sort in `L3Client.book()` (a `Map` keeps insertion order and a moved order is deleted
+and re-inserted, so it is already in arrival order); the aggressor-side branches and unreachable
+guards shared with the L2 feed.

@@ -88,6 +88,17 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | K10 | The book code has no risk logic | `test/risk/risk.test.ts` > "src/book and src/reference never import or mention the risk gate" |
 | K11 | The risk state's canonical form is order-independent (hash format v3, D34) | `test/risk/riskGate.test.ts` > "does not depend on the order overrides were listed in or positions were added in" |
 
+## Projection rules (positions and PnL, rebuilt from the log)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| P1 | Average entry is an exact fraction of the open lots' cost (D35) | `test/projection/projections.test.ts` > "averages the entry of open lots as an exact fraction" |
+| P2 | Closing uses FIFO lots; realised PnL is an integer in ticks x lots (D35) | `test/projection/projections.test.ts` > "closes FIFO lots and realises integer PnL" |
+| P3 | A position can flip through zero (D35) | `test/projection/projections.test.ts` > "flips from long to short through zero" |
+| P4 | The sum of all positions is always zero (property) | `test/projection/projections.test.ts` > "the sum of all positions is always zero" |
+| P5 | Replay gives the same positions every time; they match the risk gate's positions (property) | `test/projection/projections.test.ts` > "replay gives the same positions every time, and they match the risk gate's positions" |
+| P6 | A rejected duplicate id does not change the id's owner; amend fills count for the amended order's owner | `test/projection/projections.test.ts` > "a rejected duplicate id does not change who owns that id; an amend that trades counts for the amended order's owner" |
+
 ## Log rules
 
 | ID | Rule | Checked by |
@@ -133,4 +144,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | F5 | Rejected commands publish nothing on the feed | `test/stories/pipeline.stories.test.ts` > "P2. rejected commands get a seq but publish nothing on the feed" |
 | F6 | publish lists changed levels best -> worst whatever order its inputs are in | `test/marketdata/feed.prop.test.ts` > "publish lists changed levels best -> worst even when the input order is mixed" |
 | F8 | A Fill from an Amend is published with the amended order's side as aggressor | `test/stories/pipeline.stories.test.ts` > "P4. an amend that crosses publishes Trades with the amended order's side; STP cancels move L2" |
+| F9 | L3 feed: Trades, then OrderRemoved, OrderReduced, OrderAdded; a moved order is Removed + Added (D36) | `test/projection/projections.test.ts` > "example: add, partial fill (reduce), amend to a new price (remove + add), cancel" |
+| F10 | An L3 client rebuilds the engine book exactly (ids, FIFO, qty); its L2 equals the L2 client's (property) | `test/projection/projections.test.ts` > "L3 client book equals the engine book (ids, FIFO, qty) after every event; its L2 equals the L2 client's" |
+| F11 | L3 seq has no gaps; every L3 Trade matches a Fill; a gap makes the client stale | `test/projection/projections.test.ts` > "L3 seq has no gaps; every Trade matches a Fill; a gap makes the client stale" |
 | F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |

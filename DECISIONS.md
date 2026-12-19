@@ -282,3 +282,27 @@ As in D23: `examples/sample.checkpoints.ndjson` was renamed to `examples/sample.
 and regenerated with the CLI; both older files are kept and tested to differ from the current hashes.
 (Legacy orders all belong to one participant, so the sample's positions stay 0; the last trade price
 is what changes its hashes.)
+
+## D35 - Positions and PnL: a pure projection with FIFO lots
+`src/projection/positions.ts` folds (events, outputs) into, per participant: position (signed lots),
+average entry price and realised PnL. It needs nothing but the log: `replay` produces the outputs,
+the projection reads participants from the accepted new-order events and the taker side from the
+command (or the `Amended` output). The replay CLI prints it.
+- **FIFO lots**: a fill first closes the oldest open lots of the other direction, then opens a new lot
+  with what is left. Realised PnL for closing q lots opened at p0 with a trade at p1 is
+  `(p1 - p0) * q` (long) or `(p0 - p1) * q` (short): always an integer number of ticks x lots.
+  Average-cost accounting would make realised PnL a fraction, so FIFO was chosen.
+- **Average entry** is exact: `{ num, den }` = (sum of price x qty over open lots) / |position|,
+  reduced by the gcd; `null` when flat. No floats anywhere.
+- Properties: positions always sum to zero; replaying the log gives the same report every time; the
+  non-zero positions equal the risk gate's positions (two independent computations agree).
+
+## D36 - L3 feed: order-level messages from a before/after diff by order id
+`src/marketdata/l3.ts`: `OrderAdded` (appended at the tail of its level), `OrderReduced` (new qty,
+keeps its place), `OrderRemoved`, and `Trade` (with the maker id), with a gap-free `seq` of its own.
+Built like the L2 feed (D16): compare the book before and after each event, by order id. An order
+whose price changed or whose qty grew lost its place, so it is `Removed` then `Added` (the client puts
+it at the tail, exactly where the engine put it). Per event: Trades, then Removed, Reduced, Added.
+The public feed has no participant. `L3Client` rebuilds the full book; a property checks it equals
+the engine's book (ids, FIFO order, qty) after every event and that its L2 view equals the L2 client.
+CLI: `npm run feed -- <log> --level 3` (default `--level 2`).
