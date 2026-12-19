@@ -1,0 +1,141 @@
+// L3 (ORDER-LEVEL) MARKET-DATA FEED (D36): every resting order, by id, in FIFO order.
+//
+// Messages (contract), with their own gap-free `seq` (separate from the L2 feed's):
+//   OrderAdded   { seq, eventSeq, orderId, side, price, qty }   appended at the TAIL of its level
+//   OrderReduced { seq, eventSeq, orderId, qty }                 new remaining qty, keeps its place
+//   OrderRemoved { seq, eventSeq, orderId }                      left the book (filled, cancelled, moved)
+//   Trade        { seq, eventSeq, makerId, price, qty, aggressorSide }
+// Per event: Trades first (fill order), then Removed, then Reduced, then Added. An order that moved
+// (amend to a new price, or more qty) is Removed then Added, because it lost its place.
+// Built from the book before and after each event, by order id - simple and obviously right.
+
+import type { BookSnapshot } from "../domain/book.js";
+import type { OrderId, Output, Price, Qty, SeqNo, SequencedEvent, Side } from "../domain/types.js";
+import type { L2Book } from "./feed.js";
+
+export type OrderAdded = { readonly type: "OrderAdded"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId; readonly side: Side; readonly price: Price; readonly qty: Qty };
+export type OrderReduced = { readonly type: "OrderReduced"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId; readonly qty: Qty };
+export type OrderRemoved = { readonly type: "OrderRemoved"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId };
+export type L3Trade = { readonly type: "Trade"; readonly seq: number; readonly eventSeq: SeqNo; readonly makerId: OrderId; readonly price: Price; readonly qty: Qty; readonly aggressorSide: Side };
+export type L3Message = OrderAdded | OrderReduced | OrderRemoved | L3Trade;
+
+type Where = { readonly side: Side; readonly price: Price; readonly qty: number };
+
+function byId(snap: BookSnapshot): Map<OrderId, Where> {
+  const m = new Map<OrderId, Where>();
+  for (const [side, levels] of [["Buy", snap.bids], ["Sell", snap.asks]] as const) {
+    for (const l of levels) for (const o of l.orders) m.set(o.orderId, { side, price: l.price, qty: o.qty });
+  }
+  return m;
+}
+
+export class L3Publisher {
+  private nextSeq = 1;
+
+  publish(event: SequencedEvent, outputs: readonly Output[], before: BookSnapshot, after: BookSnapshot): L3Message[] {
+    const msgs: L3Message[] = [];
+    const eventSeq = event.seq;
+    const cmd = event.command;
+    const amended = outputs.find((o) => o.type === "Amended");
+    const aggressorSide = cmd.type === "Cancel" || cmd.type === "ConfigSet" ? undefined : cmd.type === "Amend" ? amended?.side : cmd.side;
+    for (const o of outputs) {
+      if (o.type !== "Fill") continue;
+      if (aggressorSide === undefined) throw new Error(`a ${cmd.type} produced a Fill without an aggressor`); // impossible by construction
+      msgs.push({ type: "Trade", seq: this.nextSeq++, eventSeq, makerId: o.makerId, price: o.price, qty: o.qty, aggressorSide });
+    }
+    const was = byId(before);
+    const now = byId(after);
+    const removed: OrderId[] = [];
+    const reduced: [OrderId, number][] = [];
+    const added: [OrderId, Where][] = [];
+    for (const [id, w] of was) {
+      const n = now.get(id);
+      if (n === undefined) removed.push(id);
+      else if (n.side !== w.side || n.price !== w.price || n.qty > w.qty) {
+        removed.push(id); // it moved: it lost its place and arrives again at the tail
+        added.push([id, n]);
+      } else if (n.qty < w.qty) reduced.push([id, n.qty]);
+    }
+    for (const [id, n] of now) if (!was.has(id)) added.push([id, n]);
+    for (const id of removed) msgs.push({ type: "OrderRemoved", seq: this.nextSeq++, eventSeq, orderId: id });
+    for (const [id, qty] of reduced) msgs.push({ type: "OrderReduced", seq: this.nextSeq++, eventSeq, orderId: id, qty: qty as Qty });
+    for (const [id, n] of added) msgs.push({ type: "OrderAdded", seq: this.nextSeq++, eventSeq, orderId: id, side: n.side, price: n.price, qty: n.qty as Qty });
+    return msgs;
+  }
+}
+
+/** One resting order as the L3 client sees it (no participant: the public feed has none). */
+export type L3Order = { readonly orderId: OrderId; readonly qty: Qty };
+export type L3Book = {
+  readonly bids: readonly { readonly price: Price; readonly orders: readonly L3Order[] }[];
+  readonly asks: readonly { readonly price: Price; readonly orders: readonly L3Order[] }[];
+};
+
+/** Rebuilds the full order book (ids, FIFO order, qty) from L3 messages only. Goes stale on a gap. */
+export class L3Client {
+  private readonly orders = new Map<OrderId, { side: Side; price: Price; qty: number; arrival: number }>();
+  private arrival = 0;
+  private lastSeq = 0;
+  private gap: string | undefined;
+  readonly trades: L3Trade[] = [];
+
+  apply(msg: L3Message): { ok: true } | { ok: false; error: string } {
+    if (this.gap !== undefined) return { ok: false, error: `stale: ${this.gap}` };
+    if (msg.seq !== this.lastSeq + 1) {
+      this.gap = `gap in L3 feed: expected seq ${this.lastSeq + 1}, got ${msg.seq}`;
+      return { ok: false, error: this.gap };
+    }
+    this.lastSeq = msg.seq;
+    switch (msg.type) {
+      case "Trade":
+        this.trades.push(msg);
+        break;
+      case "OrderAdded":
+        this.orders.set(msg.orderId, { side: msg.side, price: msg.price, qty: msg.qty, arrival: this.arrival++ });
+        break;
+      case "OrderReduced": {
+        const o = this.orders.get(msg.orderId);
+        if (o !== undefined) o.qty = msg.qty;
+        break;
+      }
+      case "OrderRemoved":
+        this.orders.delete(msg.orderId);
+        break;
+    }
+    return { ok: true };
+  }
+
+  isStale(): boolean {
+    return this.gap !== undefined;
+  }
+
+  /** Levels best price first, orders in arrival (FIFO) order. */
+  book(): L3Book {
+    const side = (s: Side) => {
+      const levels = new Map<Price, { orderId: OrderId; qty: number; arrival: number }[]>();
+      for (const [orderId, o] of this.orders) {
+        if (o.side !== s) continue;
+        const list = levels.get(o.price) ?? [];
+        list.push({ orderId, qty: o.qty, arrival: o.arrival });
+        levels.set(o.price, list);
+      }
+      return [...levels.entries()]
+        .sort(([a], [b]) => (s === "Buy" ? b - a : a - b))
+        .map(([price, list]) => ({ price, orders: list.sort((x, y) => x.arrival - y.arrival).map((x) => ({ orderId: x.orderId, qty: x.qty as Qty })) }));
+    };
+    return { bids: side("Buy"), asks: side("Sell") };
+  }
+
+  /** The L2 view of the L3 book (sum per level). */
+  l2(): L2Book {
+    const agg = (levels: L3Book["bids"]) => levels.map((l) => [l.price, l.orders.reduce((n, o) => n + o.qty, 0)] as const);
+    const b = this.book();
+    return { bids: agg(b.bids), asks: agg(b.asks) };
+  }
+}
+
+/** The engine's snapshot in L3 form (participant and post-only flag dropped), to compare with L3Client.book(). */
+export function toL3Book(snap: BookSnapshot): L3Book {
+  const side = (levels: BookSnapshot["bids"]) => levels.map((l) => ({ price: l.price, orders: l.orders.map((o) => ({ orderId: o.orderId, qty: o.qty })) }));
+  return { bids: side(snap.bids), asks: side(snap.asks) };
+}
