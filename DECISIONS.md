@@ -156,3 +156,12 @@ Resting orders are hashed as `[id, qty, participant]`: the owner of an order cha
 Any later change to the hash format follows the same rule: rename the current file to the next free
 `.vN.` name, regenerate with the CLI, record it here.
 
+
+## D24 - Expect-style stories and a checked SPEC.md
+- `test/support/story.ts` prints, after each command, the command, one line per output and the
+  rendered book; pipeline stories also print feed messages and a 12-char hash prefix. Inline
+  snapshots hold the story, so a reviewer reads behaviour, not assertions. Participant is printed
+  only when it is not the default `P1`, to keep stories short.
+- Book stories run on both books with one shared snapshot (the books must tell the same story).
+- `SPEC.md` lists every rule and invariant with the test that checks it; `test/spec.test.ts` fails if
+  a link is missing or broken, or if an invariant label in `test/support/invariants.ts` is not listed.
