@@ -1,6 +1,7 @@
 // The web app's link to the engine. Everything here calls the same code the CLIs use:
 // LiveExchange (sequencer -> log -> engine), the market-data feed and client, and the state hash.
-// The browser only adds who placed which order, so the UI can show "your orders".
+// Who placed an order is the engine's own `participant` (the signed-in trader's name), so the UI reads
+// "your orders" straight from the engine's snapshot.
 
 import { LiveExchange } from "../../../src/exchange/liveExchange.js";
 import { MemoryLogWriter, parseLog } from "../../../src/log/eventLog.js";
@@ -13,6 +14,7 @@ import {
   err,
   ok,
   orderId,
+  participantId,
   price,
   qty,
   seqNo,
@@ -32,7 +34,7 @@ export type HistoryEntry = {
   readonly event: SequencedEvent;
   readonly outputs: readonly Output[];
   readonly feed: readonly FeedMessage[];
-  readonly owner: string;
+  readonly owner: string; // who sent it in this browser tab ("sample" for the seed log)
 };
 
 export type OpenOrder = {
@@ -81,7 +83,6 @@ export class LiveSession {
   private readonly exchange = new LiveExchange(systemClock, new MemoryLogWriter(), CHECKPOINT_EVERY);
   private readonly publisher = new FeedPublisher();
   private readonly client = new MarketDataClient();
-  private readonly owners = new Map<number, string>();
   readonly history: HistoryEntry[] = [];
 
   /** Starts from the sample log, so the book has liquidity and the first checkpoints can be compared with the sample's. */
@@ -98,7 +99,6 @@ export class LiveSession {
       const r = this.client.apply(m);
       if (!r.ok) throw new Error(r.error); // the feed is built in-process, so a gap would be a bug
     }
-    if (command.type !== "Cancel") this.owners.set(command.orderId, owner);
     const entry: HistoryEntry = { event, outputs, feed, owner };
     this.history.push(entry);
     return entry;
@@ -108,10 +108,6 @@ export class LiveSession {
   nextOrderId(): number {
     const used = this.exchange.current().book.usedIdList();
     return (used[used.length - 1] ?? 0) + 1;
-  }
-
-  ownerOf(id: number): string | undefined {
-    return this.owners.get(id);
   }
 
   snapshot(): BookSnapshot {
@@ -139,13 +135,14 @@ export class LiveSession {
     return this.exchange.checkpoints();
   }
 
-  openOrders(owner: string): OpenOrder[] {
+  /** Resting orders whose engine participant is `participant`. */
+  openOrders(participant: string): OpenOrder[] {
     const snap = this.snapshot();
     const out: OpenOrder[] = [];
     for (const [side, levels] of [["Buy", snap.bids], ["Sell", snap.asks]] as const) {
       for (const level of levels) {
         level.orders.forEach((o, i) => {
-          if (this.owners.get(o.orderId) === owner) {
+          if (o.participant === participant) {
             out.push({ orderId: o.orderId, side, price: level.price, qty: o.qty, queuePosition: i + 1 });
           }
         });
@@ -167,17 +164,20 @@ export type Ticket = {
 };
 
 /** Uses the domain constructors, so the browser accepts exactly what the engine accepts. */
-export function buildCommand(t: Ticket, id: number): Result<Command> {
+export function buildCommand(t: Ticket, id: number, trader: string): Result<Command> {
   const oid = orderId(id);
   if (!oid.ok) return oid;
+  const who = participantId(trader);
+  if (!who.ok) return who;
+  const participant = who.value;
   if (t.qty.trim() === "") return err("Enter a quantity");
   const q = qty(Number(t.qty));
   if (!q.ok) return q;
-  if (t.type === "Market") return ok({ type: "NewMarket", orderId: oid.value, side: t.side, qty: q.value });
+  if (t.type === "Market") return ok({ type: "NewMarket", orderId: oid.value, participant, side: t.side, qty: q.value });
   if (t.price.trim() === "") return err("Enter a price");
   const p = price(Number(t.price));
   if (!p.ok) return p;
-  return ok({ type: t.type === "Limit" ? "NewLimit" : "NewIOC", orderId: oid.value, side: t.side, price: p.value, qty: q.value });
+  return ok({ type: t.type === "Limit" ? "NewLimit" : "NewIOC", orderId: oid.value, participant, side: t.side, price: p.value, qty: q.value });
 }
 
 export function cancelCommand(id: OrderId): Command {
@@ -229,9 +229,9 @@ export function describeCommand(c: Command): string {
 export function describeOutput(o: Output): string {
   switch (o.type) {
     case "Accepted":
-      return "Accepted";
+      return `Accepted #${o.orderId}`;
     case "Rejected":
-      return `Rejected: ${o.reason}`;
+      return `Rejected #${o.orderId}: ${o.reason}`;
     case "Fill":
       return `Filled ${o.qty} @ ${o.price} against #${o.makerId}`;
     case "Cancelled":

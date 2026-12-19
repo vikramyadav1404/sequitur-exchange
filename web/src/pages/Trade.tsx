@@ -53,7 +53,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
 
   const send = (e: FormEvent) => {
     e.preventDefault();
-    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText }, session.nextOrderId());
+    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText }, session.nextOrderId(), trader);
     if (!cmd.ok) {
       setError(cmd.error);
       return;
@@ -90,7 +90,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
             <Ladder book={view.l2} selected={level} onSelect={pickLevel} />
           </Panel>
           <Panel title={level ? `Queue at ${level.side === "Buy" ? "bid" : "ask"} ${level.price}` : "Queue"} aside={<span className="muted small">engine view</span>}>
-            <Queue snapshot={view.snapshot} level={level} isMine={(id) => session.ownerOf(id) === trader} />
+            <Queue snapshot={view.snapshot} level={level} me={trader} />
           </Panel>
         </div>
 
