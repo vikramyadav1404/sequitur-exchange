@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { LiveExchange } from "../../src/exchange/liveExchange.js";
 import { createEmptyLog, FileLogWriter, MemoryLogWriter, parseLog } from "../../src/log/eventLog.js";
-import { canonicalState, firstMismatch, replay, replayEvents, stateHash } from "../../src/replay/replay.js";
+import { canonicalState, CheckpointTracker, firstMismatch, replay, replayEvents, stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { checkCommands, commandsArb } from "../gen/commands.js";
 import { buy, sell } from "../support/builders.js";
@@ -66,5 +66,41 @@ describe("state hash", () => {
     const exp = [{ seq: 7 as never, stateHash: "aa" }, { seq: 14 as never, stateHash: "bb" }];
     expect(firstMismatch(exp, [{ seq: 7 as never, stateHash: "aa" }, { seq: 14 as never, stateHash: "cc" }])).toContain("seq 14: hash mismatch");
     expect(firstMismatch(exp, [{ seq: 7 as never, stateHash: "aa" }])).toContain("seq 14: no checkpoint");
+  });
+});
+
+describe("replay details (mutation-testing gaps)", () => {
+  it("replay outputs equal the live outputs, event by event (property)", () => {
+    checkCommands(commandsArb({}, 40), (cmds) => {
+      const log = new MemoryLogWriter();
+      const live = new LiveExchange(new FakeClock(), log);
+      const liveOutputs = cmds.map((c) => live.submit(c).outputs);
+      const events = parseLog(log.text());
+      if (!events.ok) throw new Error(events.error.join("\n"));
+      expect(replayEvents(events.value).outputs).toEqual(liveOutputs);
+    });
+  });
+
+  it("checkpoints are taken exactly at multiples of N", () => {
+    const r = replay("examples/sample.ndjson", { checkpointEvery: 40 });
+    expect(r.checkpoints.map((c) => c.seq)).toEqual([40, 80, 120, 160, 200]);
+    expect(replay("examples/sample.ndjson", { checkpointEvery: 1000 }).checkpoints).toEqual([]);
+  });
+
+  it("checkpoint interval must be a positive integer", () => {
+    for (const bad of [0, -1, 1.5]) expect(() => new CheckpointTracker(bad)).toThrow(`checkpoint interval must be a positive integer, got ${bad}`);
+    expect(() => new CheckpointTracker(1)).not.toThrow();
+  });
+
+  it("replay of a bad log throws with the line numbers", () => {
+    const path = join(dir, "bad.ndjson");
+    writeFileSync(path, '{"seq":1,"ts":0,"command":{"type":"Cancel","orderId":1}}\nnope\n[]\n', "utf8");
+    expect(() => replay(path)).toThrow(`bad log ${path}:\nline 2: not valid JSON\nline 3: record is not an object`);
+  });
+
+  it("usedIds in the hash are sorted even when ids arrive out of order", () => {
+    const live = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+    for (const c of [buy(5, 90, 1), buy(2, 91, 1), sell(9, 120, 1), buy(3, 92, 1)]) live.submit(c);
+    expect(JSON.parse(canonicalState(live.current())).usedIds).toEqual([2, 3, 5, 9]);
   });
 });

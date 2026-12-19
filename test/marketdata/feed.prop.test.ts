@@ -4,7 +4,7 @@ import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { MarketDataClient } from "../../src/marketdata/client.js";
 import { aggregateL2, FeedPublisher, type FeedMessage } from "../../src/marketdata/feed.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import type { Command } from "../../src/domain/types.js";
+import type { Command, Price, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, commandsArb, showCommand } from "../gen/commands.js";
 import { buy, cancel, marketBuy, sell } from "../support/builders.js";
 
@@ -86,5 +86,37 @@ describe("gap detection", () => {
     const client = new MarketDataClient();
     client.apply(msgs[0] as FeedMessage);
     expect(client.apply(msgs[0] as FeedMessage)).toEqual({ ok: false, error: "gap in feed: expected seq 2, got 1" });
+  });
+});
+
+describe("feed and client details (mutation-testing gaps)", () => {
+  it("publish lists changed levels best -> worst even when the input order is mixed", () => {
+    const p = (n: number) => n as Price;
+    const before = { bids: [[p(99), 1]] as const, asks: [[p(103), 1]] as const };
+    const after = {
+      bids: [[p(101), 2], [p(99), 1], [p(97), 4], [p(100), 3]] as const,
+      asks: [[p(105), 1], [p(102), 1], [p(104), 1]] as const,
+    };
+    const msgs = new FeedPublisher().publish({ seq: 1 as SeqNo, ts: 0, command: buy(1, 100, 1) }, [], before, after);
+    expect(msgs.map((m) => (m.type === "L2Update" ? `${m.side} ${m.price}->${m.newTotalQty}` : m.type))).toEqual([
+      "Buy 101->2", "Buy 100->3", "Buy 97->4", "Sell 102->1", "Sell 103->0", "Sell 104->1", "Sell 105->1",
+    ]);
+  });
+
+  it("the client keeps every Trade in order", () => {
+    const msgs = runWithFeed([sell(1, 100, 1), sell(2, 101, 1), marketBuy(3, 2)]);
+    const client = new MarketDataClient();
+    for (const m of msgs) client.apply(m);
+    expect(client.trades.map((t) => [t.price, t.qty])).toEqual([[100, 1], [101, 1]]);
+  });
+
+  it("a fresh client is not stale; a stale client says why", () => {
+    const msgs = runWithFeed([buy(1, 100, 1), buy(2, 99, 1), buy(3, 98, 1)]);
+    const client = new MarketDataClient();
+    expect(client.isStale()).toBe(false);
+    client.apply(msgs[0] as FeedMessage);
+    expect(client.isStale()).toBe(false);
+    client.apply(msgs[2] as FeedMessage);
+    expect(client.apply(msgs[1] as FeedMessage)).toEqual({ ok: false, error: "stale: gap in feed: expected seq 2, got 3" });
   });
 });

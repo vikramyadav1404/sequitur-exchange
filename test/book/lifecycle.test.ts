@@ -23,6 +23,6 @@ describe("order lifecycle transitions (D21)", () => {
   it("a fill outside 1..remaining is a bug and throws", () => {
     expect(() => fill(resting(2), 3)).toThrow("fill of 3 on an order with 2 remaining");
     expect(() => fill(resting(2), 0)).toThrow();
-    expect(() => resting(0)).toThrow();
+    expect(() => resting(0)).toThrow("resting qty must be a positive integer, got 0");
   });
 });
