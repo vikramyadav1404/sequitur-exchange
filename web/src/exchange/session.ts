@@ -214,7 +214,7 @@ export function verify(
 /** A copy of the log with one event's quantity changed by one lot, to show that verify catches it. */
 export function tamper(events: readonly SequencedEvent[], seq: number): SequencedEvent[] {
   return events.map((e) => {
-    if (e.seq !== seq || e.command.type === "Cancel") return e;
+    if (e.seq !== seq || e.command.type === "Cancel" || e.command.type === "Amend") return e;
     const q = qty(e.command.qty + 1);
     return q.ok ? { ...e, command: { ...e.command, qty: q.value } } : e;
   });
@@ -234,6 +234,8 @@ export function describeCommand(c: Command): string {
       return `Market ${c.side} ${c.qty} · #${c.orderId}`;
     case "Cancel":
       return `Cancel #${c.orderId}`;
+    case "Amend":
+      return `Amend #${c.orderId}${c.newPrice === undefined ? "" : ` price ${c.newPrice}`}${c.newQty === undefined ? "" : ` qty ${c.newQty}`}`;
   }
 }
 
@@ -246,6 +248,10 @@ export function describeOutput(o: Output): string {
     case "Fill":
       return `Filled ${o.qty} @ ${o.price} against #${o.makerId}`;
     case "Cancelled":
-      return `Cancelled #${o.orderId}, ${o.remainingQty} not filled`;
+      return `Cancelled #${o.orderId}, ${o.remainingQty} not filled${o.selfMatch === true ? " (self-match prevention)" : ""}`;
+    case "Amended":
+      return `Amended #${o.orderId} to ${o.qty} @ ${o.price}`;
+    case "Reduced":
+      return `Reduced #${o.orderId} by ${o.by} (self-match prevention), ${o.remainingQty} left`;
   }
 }

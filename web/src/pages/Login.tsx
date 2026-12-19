@@ -18,6 +18,10 @@ export function Login({ onEnter }: Props) {
       setError("Use 2–24 letters, digits, spaces, - or _.");
       return;
     }
+    if (trimmed === "legacy") {
+      setError("\"legacy\" is reserved for orders from old logs. Pick another name.");
+      return;
+    }
     onEnter(trimmed);
   };
 
