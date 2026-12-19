@@ -19,6 +19,7 @@ import {
   qty,
   seqNo,
   type Command,
+  type EngineCommand,
   type OrderId,
   type Output,
   type Result,
@@ -90,7 +91,7 @@ export class LiveSession {
     for (const e of seed) this.submit(e.command, "sample");
   }
 
-  submit(command: Command, owner: string): HistoryEntry {
+  submit(command: EngineCommand, owner: string): HistoryEntry {
     const before = aggregateL2(this.exchange.current().book.snapshot());
     const { event, outputs } = this.exchange.submit(command);
     const after = aggregateL2(this.exchange.current().book.snapshot());
@@ -214,7 +215,7 @@ export function verify(
 /** A copy of the log with one event's quantity changed by one lot, to show that verify catches it. */
 export function tamper(events: readonly SequencedEvent[], seq: number): SequencedEvent[] {
   return events.map((e) => {
-    if (e.seq !== seq || e.command.type === "Cancel" || e.command.type === "Amend") return e;
+    if (e.seq !== seq || e.command.type === "Cancel" || e.command.type === "Amend" || e.command.type === "ConfigSet") return e;
     const q = qty(e.command.qty + 1);
     return q.ok ? { ...e, command: { ...e.command, qty: q.value } } : e;
   });
@@ -222,7 +223,7 @@ export function tamper(events: readonly SequencedEvent[], seq: number): Sequence
 
 // ---------- text for the UI ----------
 
-export function describeCommand(c: Command): string {
+export function describeCommand(c: EngineCommand): string {
   switch (c.type) {
     case "NewLimit":
       return `${c.postOnly === true ? "Post-only" : "Limit"} ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
@@ -236,6 +237,8 @@ export function describeCommand(c: Command): string {
       return `Cancel #${c.orderId}`;
     case "Amend":
       return `Amend #${c.orderId}${c.newPrice === undefined ? "" : ` price ${c.newPrice}`}${c.newQty === undefined ? "" : ` qty ${c.newQty}`}`;
+    case "ConfigSet":
+      return `Risk config ${JSON.stringify(c.config)}`;
   }
 }
 
