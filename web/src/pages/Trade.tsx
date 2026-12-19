@@ -27,6 +27,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const [type, setType] = useState<OrderType>("Limit");
   const [priceText, setPriceText] = useState("99");
   const [qtyText, setQtyText] = useState("5");
+  const [postOnly, setPostOnly] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [last, setLast] = useState<HistoryEntry | undefined>();
   const [level, setLevel] = useState<LevelKey | undefined>({ side: "Sell", price: 104 });
@@ -53,7 +54,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
 
   const send = (e: FormEvent) => {
     e.preventDefault();
-    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText }, session.nextOrderId(), trader);
+    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText, postOnly }, session.nextOrderId(), trader);
     if (!cmd.ok) {
       setError(cmd.error);
       return;
@@ -105,8 +106,8 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                   Sell
                 </button>
               </div>
-              <div className="segmented three" role="group" aria-label="Order type">
-                {(["Limit", "Market", "IOC"] as const).map((t) => (
+              <div className="segmented four" role="group" aria-label="Order type">
+                {(["Limit", "Market", "IOC", "FOK"] as const).map((t) => (
                   <button key={t} type="button" className={type === t ? "on" : ""} aria-pressed={type === t} onClick={() => setType(t)}>
                     {t}
                   </button>
@@ -138,8 +139,16 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                   />
                 </label>
               </div>
+              {type === "Limit" && (
+                <label className="check">
+                  <input type="checkbox" checked={postOnly} onChange={(e) => setPostOnly(e.target.checked)} />
+                  Post-only (rejected if it would trade on arrival)
+                </label>
+              )}
               <p className="hint">
-                {type === "Limit" && "Matches what it can at your price or better; the rest waits in the book."}
+                {type === "Limit" && !postOnly && "Matches what it can at your price or better; the rest waits in the book."}
+                {type === "Limit" && postOnly && "Only rests in the book; if it would match right away it is rejected."}
+                {type === "FOK" && "Fills the whole quantity up to your price right now, or does nothing."}
                 {type === "Market" && "Takes whatever is in the book at any price; the rest is cancelled."}
                 {type === "IOC" && "Matches up to your price right now; the rest is cancelled."}
               </p>
@@ -149,7 +158,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                 </p>
               )}
               <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`}>
-                {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : "limit"} · event {view.lastSeq + 1}
+                {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : type === "FOK" ? "FOK" : postOnly ? "post-only" : "limit"} · event {view.lastSeq + 1}
               </button>
             </form>
           </Panel>

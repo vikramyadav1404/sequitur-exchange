@@ -154,13 +154,14 @@ export class LiveSession {
 
 // ---------- building commands from the order ticket ----------
 
-export type OrderType = "Limit" | "Market" | "IOC";
+export type OrderType = "Limit" | "Market" | "IOC" | "FOK";
 
 export type Ticket = {
   readonly side: Side;
   readonly type: OrderType;
   readonly price: string;
   readonly qty: string;
+  readonly postOnly?: boolean; // only for Limit
 };
 
 /** Uses the domain constructors, so the browser accepts exactly what the engine accepts. */
@@ -177,7 +178,15 @@ export function buildCommand(t: Ticket, id: number, trader: string): Result<Comm
   if (t.price.trim() === "") return err("Enter a price");
   const p = price(Number(t.price));
   if (!p.ok) return p;
-  return ok({ type: t.type === "Limit" ? "NewLimit" : "NewIOC", orderId: oid.value, participant, side: t.side, price: p.value, qty: q.value });
+  const base = { orderId: oid.value, participant, side: t.side, price: p.value, qty: q.value };
+  switch (t.type) {
+    case "Limit":
+      return ok(t.postOnly === true ? { type: "NewLimit", ...base, postOnly: true } : { type: "NewLimit", ...base });
+    case "IOC":
+      return ok({ type: "NewIOC", ...base });
+    case "FOK":
+      return ok({ type: "NewFOK", ...base });
+  }
 }
 
 export function cancelCommand(id: OrderId): Command {
@@ -216,7 +225,9 @@ export function tamper(events: readonly SequencedEvent[], seq: number): Sequence
 export function describeCommand(c: Command): string {
   switch (c.type) {
     case "NewLimit":
-      return `Limit ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+      return `${c.postOnly === true ? "Post-only" : "Limit"} ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+    case "NewFOK":
+      return `FOK ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
     case "NewIOC":
       return `IOC ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
     case "NewMarket":
