@@ -5,7 +5,7 @@
 // shrink a failing sequence down to a minimal one.
 
 import fc from "fast-check";
-import type { Command, Side, StpMode } from "../../src/domain/types.js";
+import type { Command, EngineCommand, RiskConfig, Side, StpMode } from "../../src/domain/types.js";
 import { orderId, price, qty, STP_MODES } from "../../src/domain/types.js";
 import { must, who } from "../support/builders.js";
 
@@ -121,8 +121,34 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
 export const commandsArb = (opts: GenOptions = {}, maxLength = 60): fc.Arbitrary<Command[]> =>
   fc.tuple(fc.integer({ min: 2, max: 4 }), fc.array(opArb(opts), { maxLength })).map(([n, ops]) => toCommands(ops, n));
 
+/** A random risk config (D33): each limit is set or not; sometimes an override for P1. */
+export const riskConfigArb: fc.Arbitrary<RiskConfig> = fc
+  .record({
+    collarTicks: fc.option(fc.integer({ min: 1, max: 5 }), { nil: undefined }),
+    maxOrderQty: fc.option(fc.integer({ min: 1, max: 10 }), { nil: undefined }),
+    maxAbsPosition: fc.option(fc.integer({ min: 1, max: 20 }), { nil: undefined }),
+    p1: fc.option(fc.record({ maxOrderQty: fc.integer({ min: 1, max: 6 }), maxAbsPosition: fc.integer({ min: 1, max: 8 }) }), { nil: undefined }),
+  })
+  .map((r) => ({
+    ...(r.collarTicks === undefined ? {} : { collarTicks: r.collarTicks }),
+    ...(r.maxOrderQty === undefined ? {} : { maxOrderQty: r.maxOrderQty }),
+    ...(r.maxAbsPosition === undefined ? {} : { maxAbsPosition: r.maxAbsPosition }),
+    ...(r.p1 === undefined ? {} : { overrides: [{ participant: who("P1"), ...r.p1 }] }),
+  }));
+
+/** Engine-level sequences: a ConfigSet first, then order commands. With `midConfig`, maybe one more ConfigSet in the middle. */
+export const engineCommandsArb = (maxLength = 60, midConfig = false): fc.Arbitrary<EngineCommand[]> =>
+  fc
+    .tuple(riskConfigArb, commandsArb({}, maxLength), riskConfigArb, fc.nat())
+    .map(([first, cmds, second, at]): EngineCommand[] => {
+      const out: EngineCommand[] = [{ type: "ConfigSet", config: first }, ...cmds];
+      if (midConfig && cmds.length > 0) out.splice(1 + (at % cmds.length), 0, { type: "ConfigSet", config: second });
+      return out;
+    });
+
 /** Human-readable one-line form of a command, for failure messages. */
-export function showCommand(c: Command): string {
+export function showCommand(c: EngineCommand): string {
+  if (c.type === "ConfigSet") return `config(${JSON.stringify(c.config)})`;
   const base = showBase(c);
   return c.type !== "Cancel" && c.type !== "Amend" && c.stp !== undefined ? `${base} stp=${c.stp}` : base;
 }
@@ -144,11 +170,11 @@ function showBase(c: Command): string {
   }
 }
 
-export const showCommands = (cmds: readonly Command[]): string =>
+export const showCommands = (cmds: readonly EngineCommand[]): string =>
   cmds.map((c, i) => `  ${String(i + 1).padStart(3)}. ${showCommand(c)}`).join("\n");
 
 /** Run settings from env: PROP_RUNS (how many runs), PROP_SEED + PROP_PATH (replay one failure). */
-export function propParams(defaultRuns = 200): fc.Parameters<[Command[]]> {
+export function propParams<T = Command[]>(defaultRuns = 200): fc.Parameters<[T]> {
   const runs = Number(process.env["PROP_RUNS"] ?? defaultRuns);
   const seed = process.env["PROP_SEED"];
   const path = process.env["PROP_PATH"];
@@ -160,10 +186,10 @@ export function propParams(defaultRuns = 200): fc.Parameters<[Command[]]> {
  * Like fc.assert, but on failure prints the SHRUNK command sequence in readable form,
  * plus the seed and path needed to replay exactly that failure.
  */
-export function checkCommands(
-  arb: fc.Arbitrary<Command[]>,
-  predicate: (cmds: Command[]) => void,
-  params: fc.Parameters<[Command[]]> = propParams(),
+export function checkCommands<T extends EngineCommand = Command>(
+  arb: fc.Arbitrary<T[]>,
+  predicate: (cmds: T[]) => void,
+  params: fc.Parameters<[T[]]> = propParams<T[]>(),
 ): void {
   const result = fc.check(fc.property(arb, predicate), params);
   if (!result.failed) return;

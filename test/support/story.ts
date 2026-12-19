@@ -3,7 +3,10 @@
 
 import { renderBook } from "../../src/book/render.js";
 import type { Book } from "../../src/domain/book.js";
-import { assertNever, type Command, type Output } from "../../src/domain/types.js";
+import { assertNever, type Command, type EngineCommand, type Output } from "../../src/domain/types.js";
+import { LiveExchange } from "../../src/exchange/liveExchange.js";
+import { MemoryLogWriter } from "../../src/log/eventLog.js";
+import { FakeClock } from "../../src/sequencer/sequencer.js";
 import type { FeedMessage } from "../../src/marketdata/feed.js";
 import { P1, P2 } from "./builders.js";
 
@@ -68,4 +71,25 @@ export function story(book: Book, cmds: readonly Command[]): string {
       return [`${i + 1}. ${showCmd(c)}`, ...outs, indent(renderBook(book.snapshot()), "   | ")].join("\n");
     })
     .join("\n");
+}
+
+/** One line for any engine command (order commands as in showCmd, plus control commands). */
+export function showEngineCmd(c: EngineCommand): string {
+  return c.type === "ConfigSet" ? `config ${JSON.stringify(c.config)}` : showCmd(c);
+}
+
+/**
+ * Run engine commands through the live exchange (risk gate included) and print, per event:
+ * the command, its outputs and the book; at the end the risk positions and last trade price.
+ */
+export function engineStory(cmds: readonly EngineCommand[]): string {
+  const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+  const lines: string[] = [];
+  for (const c of cmds) {
+    const { event, outputs } = ex.submit(c);
+    lines.push(`e${event.seq}. ${showEngineCmd(c)}`, ...outputs.map((o) => `   ${showOut(o)}`), indent(renderBook(ex.current().book.snapshot()), "   | "));
+  }
+  const r = ex.current().risk;
+  lines.push(`positions ${JSON.stringify([...r.positions.entries()])} last trade ${r.lastTradePrice ?? "-"}`);
+  return lines.join("\n");
 }
