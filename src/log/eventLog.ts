@@ -3,6 +3,8 @@
 //   {"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"P1","side":"Buy","price":100,"qty":5}}
 // Record format v1 (still read, never written): no "v" field and no "participant";
 //   new orders from a v1 record get the participant LEGACY_PARTICIPANT.
+// Optional fields (written only when set, so older v2 lines keep their exact bytes):
+//   NewLimit "postOnly":true (D28). NewFOK has the same fields as NewIOC (D27).
 // Keys are always written in the same order, so the same events always give the same bytes.
 
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,7 +40,11 @@ export function encodeEvent(e: SequencedEvent): string {
   let command: Record<string, unknown>;
   switch (c.type) {
     case "NewLimit":
+      command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, price: c.price, qty: c.qty };
+      if (c.postOnly === true) command["postOnly"] = true;
+      break;
     case "NewIOC":
+    case "NewFOK":
       command = { type: c.type, orderId: c.orderId, participant: c.participant, side: c.side, price: c.price, qty: c.qty };
       break;
     case "NewMarket":
@@ -138,11 +144,15 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
     NewIOC: ["type", "orderId", ...who, "side", "price", "qty"],
     NewMarket: ["type", "orderId", ...who, "side", "qty"],
     Cancel: ["type", "orderId"],
+    ...(version === 1 ? {} : { NewFOK: ["type", "orderId", "participant", "side", "price", "qty"] }),
   };
+  // Fields that may be left out. They only exist in v2.
+  const optional: Record<string, readonly string[]> = version === 1 ? {} : { NewLimit: ["postOnly"] };
   // Object.hasOwn, not `in`: `in` also matches inherited names like "toString" (BUG_DIARY B1).
   if (typeof type !== "string" || !Object.hasOwn(allowed, type)) return err(`unknown type ${JSON.stringify(type)}`);
   const fields = allowed[type] as readonly string[];
-  const extra = Object.keys(raw).filter((k) => !fields.includes(k));
+  const maybe = optional[type] ?? [];
+  const extra = Object.keys(raw).filter((k) => !fields.includes(k) && !maybe.includes(k));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
   const missing = fields.filter((k) => !(k in raw));
   if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
@@ -166,7 +176,11 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
 
   const p = num(raw["price"], price);
   if (!p.ok) return p;
-  return ok({ type: type as "NewLimit" | "NewIOC", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value });
+  if (type === "NewLimit" && "postOnly" in raw) {
+    if (raw["postOnly"] !== true) return err("postOnly must be true when present");
+    return ok({ type: "NewLimit", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value, postOnly: true });
+  }
+  return ok({ type: type as "NewLimit" | "NewIOC" | "NewFOK", orderId: id.value, participant, side: side as Side, price: p.value, qty: q.value });
 }
 
 function num<T>(v: unknown, make: (n: number) => Result<T>): Result<T> {

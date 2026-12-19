@@ -13,7 +13,9 @@ const who = (p: string) => (p === P1 ? "" : ` [${p}]`);
 export function showCmd(c: Command): string {
   switch (c.type) {
     case "NewLimit":
-      return `${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
+      return `${c.postOnly === true ? "post-only " : ""}${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
+    case "NewFOK":
+      return `fok ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
     case "NewIOC":
       return `ioc ${c.side.toLowerCase()} #${c.orderId} ${c.qty}@${c.price}${who(c.participant)}`;
     case "NewMarket":

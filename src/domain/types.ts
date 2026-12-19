@@ -65,6 +65,8 @@ export type NewLimit = {
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
+  /** Post-only (D28): if it would cross on arrival it is Rejected instead of trading. Absent = normal limit. */
+  readonly postOnly?: true;
 };
 
 export type Cancel = {
@@ -91,10 +93,20 @@ export type NewIOC = {
   readonly qty: Qty;
 };
 
-export type Command = NewLimit | NewMarket | NewIOC | Cancel;
+/** Fill-or-kill (D27): fills its whole qty at prices up to `price`, or does nothing at all. Never rests. */
+export type NewFOK = {
+  readonly type: "NewFOK";
+  readonly orderId: OrderId;
+  readonly participant: ParticipantId;
+  readonly side: Side;
+  readonly price: Price;
+  readonly qty: Qty;
+};
+
+export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel;
 
 /** Commands that create a new order (everything except Cancel). */
-export type NewOrder = NewLimit | NewMarket | NewIOC;
+export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
 
 // ---------- Outputs (what the book emits) ----------
 
@@ -105,6 +117,7 @@ export type Accepted = { readonly type: "Accepted"; readonly orderId: OrderId };
 export const RejectReason = {
   DuplicateOrderId: "duplicate orderId",
   UnknownOrderId: "unknown orderId",
+  PostOnlyWouldCross: "post-only would cross",
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
 

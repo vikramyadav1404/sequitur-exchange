@@ -40,6 +40,7 @@ export class ReferenceBook implements Book {
       case "NewLimit":
       case "NewMarket":
       case "NewIOC":
+      case "NewFOK":
         return this.newOrder(cmd);
       case "Cancel":
         return this.cancel(cmd);
@@ -52,10 +53,28 @@ export class ReferenceBook implements Book {
     if (this.usedIds.has(cmd.orderId)) {
       return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
     }
-    this.usedIds.add(cmd.orderId);
-
     const limit = cmd.type === "NewMarket" ? undefined : cmd.price;
+
+    // D28: post-only that would cross right now is rejected (id not burned).
+    if (cmd.type === "NewLimit" && cmd.postOnly === true) {
+      const maker = this.bestOpposite(cmd.side);
+      if (maker !== undefined && crosses(cmd.side, cmd.price, maker.price)) {
+        return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
+      }
+    }
+    this.usedIds.add(cmd.orderId);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
+
+    // D27: FOK - add up everything on the other side it could trade with; if short, do nothing.
+    if (cmd.type === "NewFOK") {
+      const reachable = this.resting
+        .filter((o) => o.side === opposite(cmd.side) && crosses(cmd.side, cmd.price, o.price))
+        .reduce((sum, o) => sum + o.remaining, 0);
+      if (reachable < cmd.qty) {
+        outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: cmd.qty });
+        return outputs;
+      }
+    }
     let remaining: number = cmd.qty;
 
     while (remaining > 0) {
@@ -86,7 +105,7 @@ export class ReferenceBook implements Book {
           arrival: this.nextArrival++,
         });
       } else {
-        // D10: market and IOC never rest; the unfilled part is cancelled.
+        // D10, D27: market, IOC and FOK never rest; the unfilled part is cancelled.
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: remaining as Qty });
       }
     }

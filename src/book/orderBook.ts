@@ -81,6 +81,7 @@ export class OrderBook implements Book {
       case "NewLimit":
       case "NewMarket":
       case "NewIOC":
+      case "NewFOK":
         return this.newOrder(cmd);
       case "Cancel":
         return this.cancel(cmd);
@@ -95,11 +96,24 @@ export class OrderBook implements Book {
     if (this.usedIds.has(cmd.orderId)) {
       return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
     }
-    this.usedIds.add(cmd.orderId);
-
     const limit = cmd.type === "NewMarket" ? undefined : cmd.price;
     const makers = this.sideBook(opposite(cmd.side));
+
+    // D28: a post-only order that would cross on arrival is rejected; its id is not burned.
+    if (cmd.type === "NewLimit" && cmd.postOnly === true) {
+      const best = bestLevel(makers);
+      if (best !== undefined && crosses(cmd.side, cmd.price, best.price)) {
+        return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
+      }
+    }
+    this.usedIds.add(cmd.orderId);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
+
+    // D27: fill-or-kill checks the quantity it can reach BEFORE touching the book.
+    if (cmd.type === "NewFOK" && !hasAtLeast(makers, cmd.side, cmd.price, cmd.qty)) {
+      outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: cmd.qty });
+      return outputs;
+    }
     let remaining: number = cmd.qty;
 
     while (remaining > 0) {
@@ -127,7 +141,7 @@ export class OrderBook implements Book {
       if (cmd.type === "NewLimit") {
         this.addResting(cmd.orderId, cmd.participant, cmd.side, cmd.price, resting(remaining));
       } else {
-        // D10: market and IOC never rest.
+        // D10, D27: market, IOC and FOK never rest.
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: remaining as Qty });
       }
     }
@@ -247,6 +261,18 @@ export class OrderBook implements Book {
 }
 
 // ---------- sorted-price helpers (best price LAST) ----------
+
+/** Is there at least `qty` resting on `makers` at prices a `takerSide` order limited to `limit` can trade with?
+ *  Walks levels from the best one and stops as soon as it has enough, so it reads only the levels it needs. */
+function hasAtLeast(makers: SideBook, takerSide: Side, limit: Price, qty: number): boolean {
+  let sum = 0;
+  for (let i = makers.prices.length - 1; i >= 0 && sum < qty; i--) {
+    const p = makers.prices[i] as Price;
+    if (!crosses(takerSide, limit, p)) break;
+    sum += (makers.levels.get(p) as Level).totalQty;
+  }
+  return sum >= qty;
+}
 
 function bestLevel(sb: SideBook): Level | undefined {
   const p = sb.prices[sb.prices.length - 1];

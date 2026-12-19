@@ -44,6 +44,18 @@ export const iocBuy = (id: number, px: number, q: number, p: string = P1): Comma
 export const iocSell = (id: number, px: number, q: number, p: string = P1): Command => ({
   type: "NewIOC", orderId: must(orderId(id)), participant: who(p), side: "Sell", price: must(price(px)), qty: must(qty(q)),
 });
+export const fokBuy = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewFOK", orderId: must(orderId(id)), participant: who(p), side: "Buy", price: must(price(px)), qty: must(qty(q)),
+});
+export const fokSell = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewFOK", orderId: must(orderId(id)), participant: who(p), side: "Sell", price: must(price(px)), qty: must(qty(q)),
+});
+export const postBuy = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewLimit", orderId: must(orderId(id)), participant: who(p), side: "Buy", price: must(price(px)), qty: must(qty(q)), postOnly: true,
+});
+export const postSell = (id: number, px: number, q: number, p: string = P1): Command => ({
+  type: "NewLimit", orderId: must(orderId(id)), participant: who(p), side: "Sell", price: must(price(px)), qty: must(qty(q)), postOnly: true,
+});
 export const cancel = (id: number): Command => ({ type: "Cancel", orderId: must(orderId(id)) });
 
 export const accepted = (id: number): Output => ({ type: "Accepted", orderId: must(orderId(id)) });
@@ -58,6 +70,7 @@ export const cancelled = (id: number, remaining: number): Output => ({
   type: "Cancelled", orderId: must(orderId(id)), remainingQty: must(qty(remaining)),
 });
 export const rejectedDuplicate = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.DuplicateOrderId });
+export const rejectedPostOnly = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.PostOnlyWouldCross });
 export const rejectedUnknown = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.UnknownOrderId });
 
 /** Apply commands in order; returns the outputs of each command. */

@@ -35,8 +35,10 @@ describe("real book invariants", () => {
       const book = new OrderBook();
       const ledger = new Ledger();
       cmds.forEach((cmd, i) => {
-        ledger.record(cmd, book.apply(cmd));
-        const problems = ledger.check(book);
+        const before = book.snapshot();
+        const outputs = book.apply(cmd);
+        ledger.record(cmd, outputs);
+        const problems = [...ledger.checkStep(cmd, outputs, before, book.snapshot()), ...ledger.check(book)];
         if (problems.length > 0) {
           throw new Error(`invariant broken at step ${i + 1}: ${showCommand(cmd)}\n${problems.join("\n")}\n${renderBook(book.snapshot())}`);
         }

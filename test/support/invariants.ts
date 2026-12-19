@@ -1,6 +1,7 @@
 // Invariants checked on the REAL book after every command in the property tests.
 
 import type { OrderBook } from "../../src/book/orderBook.js";
+import type { BookSnapshot } from "../../src/domain/book.js";
 import type { Command, OrderId, Output, ParticipantId } from "../../src/domain/types.js";
 
 /** Tracks, per accepted order: submitted qty, filled qty, cancelled qty, and its kind. */
@@ -10,11 +11,13 @@ export class Ledger {
   private readonly cancelled = new Map<OrderId, number>();
   private readonly neverRests = new Set<OrderId>(); // market + IOC ids
   private readonly creator = new Map<OrderId, ParticipantId>(); // participant of the command that created the order
+  private readonly postOnlyIds = new Set<OrderId>(); // accepted post-only orders
 
   record(cmd: Command, outputs: readonly Output[]): void {
     if (cmd.type !== "Cancel" && outputs[0]?.type === "Accepted") {
       this.submitted.set(cmd.orderId, cmd.qty);
       this.creator.set(cmd.orderId, cmd.participant);
+      if (cmd.type === "NewLimit" && cmd.postOnly === true) this.postOnlyIds.add(cmd.orderId);
       if (cmd.type !== "NewLimit") this.neverRests.add(cmd.orderId);
     }
     for (const o of outputs) {
@@ -25,6 +28,23 @@ export class Ledger {
         add(this.cancelled, o.orderId, o.remainingQty);
       }
     }
+  }
+
+  /** Invariants about one command: needs the book snapshot before and after it. */
+  checkStep(cmd: Command, outputs: readonly Output[], before: BookSnapshot, after: BookSnapshot): string[] {
+    const problems: string[] = [];
+    const fills = outputs.filter((o) => o.type === "Fill");
+    // --- a FOK fills exactly its qty, or nothing and leaves the book identical ---
+    if (cmd.type === "NewFOK" && outputs[0]?.type === "Accepted") {
+      const filled = fills.reduce((sum, f) => sum + f.qty, 0);
+      if (filled !== 0 && filled !== cmd.qty) problems.push(`FOK #${cmd.orderId} filled ${filled} of ${cmd.qty}`);
+      if (filled === 0 && JSON.stringify(before) !== JSON.stringify(after)) problems.push(`FOK #${cmd.orderId} filled nothing but changed the book`);
+    }
+    // --- a post-only order never appears as a taker in a Fill ---
+    for (const f of fills) {
+      if (this.postOnlyIds.has(f.takerId)) problems.push(`post-only order #${f.takerId} was a taker`);
+    }
+    return problems;
   }
 
   /** Returns a list of violated invariants (empty = all good). */

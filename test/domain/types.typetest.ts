@@ -31,6 +31,8 @@ export function exhaustive(cmd: Command): string {
       return "market";
     case "NewIOC":
       return "ioc";
+    case "NewFOK":
+      return "fok";
     case "Cancel":
       return "cancel";
     default:

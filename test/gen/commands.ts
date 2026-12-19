@@ -14,6 +14,8 @@ type Op =
   | { readonly k: "limit"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "market"; readonly w: number; readonly side: Side; readonly q: number }
   | { readonly k: "ioc"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "fok"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
+  | { readonly k: "postOnly"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "cancel"; readonly pick: number } // cancel one of the earlier ids
   | { readonly k: "cancelUnknown" } // cancel an id that was never used
   | { readonly k: "dupLimit"; readonly w: number; readonly pick: number; readonly side: Side; readonly px: number; readonly q: number };
@@ -24,7 +26,7 @@ const q = fc.integer({ min: 1, max: 10 });
 const pick = fc.nat({ max: 1000 });
 const w = fc.nat({ max: 3 });
 
-export type GenOptions = { readonly marketAndIoc?: boolean };
+export type GenOptions = { readonly marketAndIoc?: boolean; readonly fokAndPostOnly?: boolean };
 
 const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
   const weighted: fc.WeightedArbitrary<Op>[] = [
@@ -37,6 +39,12 @@ const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
     weighted.push(
       { weight: 2, arbitrary: fc.record({ k: fc.constant("market" as const), w, side, q }) },
       { weight: 2, arbitrary: fc.record({ k: fc.constant("ioc" as const), w, side, px, q }) },
+    );
+  }
+  if (opts.fokAndPostOnly !== false) {
+    weighted.push(
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("fok" as const), w, side, px, q: fc.integer({ min: 1, max: 20 }) }) },
+      { weight: 2, arbitrary: fc.record({ k: fc.constant("postOnly" as const), w, side, px, q }) },
     );
   }
   return fc.oneof(...weighted);
@@ -60,6 +68,12 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
       case "ioc":
         issued.push(nextId);
         return { type: "NewIOC", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+      case "fok":
+        issued.push(nextId);
+        return { type: "NewFOK", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)) };
+      case "postOnly":
+        issued.push(nextId);
+        return { type: "NewLimit", orderId: id(nextId++), participant: p(op.w), side: op.side, price: must(price(op.px)), qty: must(qty(op.q)), postOnly: true };
       case "cancel": {
         const target = issued.length === 0 ? UNKNOWN : (issued[op.pick % issued.length] as number);
         return { type: "Cancel", orderId: id(target) };
@@ -82,7 +96,9 @@ export const commandsArb = (opts: GenOptions = {}, maxLength = 60): fc.Arbitrary
 export function showCommand(c: Command): string {
   switch (c.type) {
     case "NewLimit":
-      return `${c.side === "Buy" ? "buy" : "sell"}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
+      return `${c.postOnly === true ? `postOnly${c.side}` : c.side === "Buy" ? "buy" : "sell"}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
+    case "NewFOK":
+      return `fok${c.side}(#${c.orderId}, ${c.price}, ${c.qty}, ${c.participant})`;
     case "NewMarket":
       return `market${c.side}(#${c.orderId}, ${c.qty}, ${c.participant})`;
     case "NewIOC":

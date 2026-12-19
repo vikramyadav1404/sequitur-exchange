@@ -20,6 +20,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | M10 | Output order of a new order: Accepted, Fill..., Cancelled? (D9) | `test/stories/book.stories.test.ts` > "S1. IOC sweeps two levels, then the rest is cancelled" |
 | M11 | FIFO does not depend on the participant | `test/stories/book.stories.test.ts` > "S14. FIFO does not care who sent the order" |
 | M12 | The real book gives the same outputs and snapshots as the reference book after every command | `test/book/book.prop.test.ts` > "gives identical outputs and snapshots after every command" |
+| M13 | FOK fills its whole qty, or is Accepted then Cancelled with its full qty and the book is unchanged (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K2. FOK that can't fill completely does nothing: Accepted, Cancelled with full qty, book unchanged" |
+| M14 | FOK counts only liquidity inside its limit (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K3. FOK counts only levels inside its limit" |
+| M15 | A post-only order that would cross on arrival is Rejected "post-only would cross" (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O2. post-only that would cross is rejected and the book is unchanged" |
+| M16 | A post-only order that does not cross rests like a limit order (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O1. post-only that does not cross rests like a limit order" |
 
 ## Id and participant rules
 
@@ -33,6 +37,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | I6 | A participant is 1-32 chars of letters, digits, space, _ . - with no space at the ends (D19) | `test/foundations/participants.test.ts` > "rejects empty, too long, padded or odd characters" |
 | I7 | A resting order keeps its participant, also after a partial fill (D19) | `test/foundations/participants.test.ts` > "a resting order keeps its participant, also after a partial fill" |
 | I8 | Only live orders (Resting, PartiallyFilled) can be filled or cancelled (D21) | `test/book/lifecycle.test.ts` > "cancel reports what was still resting and what had filled" |
+| I10 | A rejected post-only does not burn its id; a killed FOK does (D27, D28) | `test/stories/fokPostOnly.stories.test.ts` > "O3. a rejected post-only does not burn its id" |
 | I9 | Prices, quantities and ids are positive safe integers, built only by validating constructors (D1, D3) | `test/domain/types.test.ts` > "reject zero, negatives, floats, NaN and unsafe integers without throwing" |
 
 ## Invariants (checked on the real book after every generated command)
@@ -47,6 +52,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V6 | quantity conservation per order | `test/book/book.prop.test.ts` > "hold after every command" |
 | V7 | internal structure | `test/book/book.prop.test.ts` > "hold after every command" |
 | V8 | every id in the map points to a live, linked order, and vice versa | `test/book/book.prop.test.ts` > "hold after every command" |
+| V9 | a FOK fills exactly its qty, or nothing and leaves the book identical | `test/book/book.prop.test.ts` > "hold after every command" |
+| V10 | a post-only order never appears as a taker in a Fill | `test/book/book.prop.test.ts` > "hold after every command" |
 
 ## Log rules
 
@@ -59,6 +66,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | G5 | v1 records are read; their orders get the participant "legacy" (D22) | `test/log/logVersions.test.ts` > "a v1 line becomes an order of the legacy participant" |
 | G6 | Version and participant problems are rejected with line numbers (D22) | `test/log/logVersions.test.ts` > "v1 and v2 problems are reported with line numbers" |
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
+| G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
 | G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 
 ## Engine and replay rules
