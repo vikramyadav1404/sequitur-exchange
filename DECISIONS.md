@@ -243,3 +243,42 @@ buy-side builders default to `P1` and the sell-side builders to `P2`, so an unna
 trade (the old scenarios keep their meaning). Stories print a participant only when it is not that
 side's default. Story S21 was updated on purpose: the same participant on both sides now cancels the
 resting order instead of trading.
+
+## D32 - Pre-trade risk gate in front of the book
+`src/risk/riskGate.ts` is pure and runs inside the engine step, before `book.apply` - never inside
+the book (a test checks that `src/book` and `src/reference` don't mention risk). It checks new orders
+and amends (cancels are never blocked):
+1. **max order qty** per participant (default limit; an override per participant wins field by field);
+2. **price collar**: a priced order (limit/IOC/FOK, or an amend's new price) must be within
+   `collarTicks` of the last trade price; no check before the first trade; market orders have no
+   price, so they are not collar-checked (a known gap: a market order can still sweep far);
+3. **max absolute position**: `position + own open buys + qty <= max` for a buy and
+   `position - own open sells - qty >= -max` for a sell, so even if every open order filled the
+   participant stays within the limit. Open qty is found by walking the book (O(R)), only when a
+   position limit applies.
+A rejection is `Rejected { orderId, reason }` with a new reason (`risk: ...`). The command still got
+a seq and is in the log (the sequencer logs every command before the engine sees it), so replay
+reproduces the same rejection. A risk-rejected order never reached the book, so it burns no id.
+The gate runs before the duplicate-id check, so a duplicate that also breaks a limit is reported as
+a risk reject. Positions and the last trade price are updated from Fill outputs; the maker's
+participant comes from `OrderBook.ownerOf()` (the book keeps the participant of every accepted id
+next to the used-id set, D8).
+
+## D33 - Risk config is a logged ConfigSet command
+`ConfigSet { config }` replaces the whole config (collarTicks, maxOrderQty, maxAbsPosition,
+overrides[]). It goes through the sequencer and the log like any command, so a replay applies it
+at exactly the same point; no separate log header is needed. It produces no outputs. `Command`
+(what the book handles) stays separate from `EngineCommand = Command | ConfigSet` (what the log
+holds). Log: only set keys, fixed key order; the reader checks positive integers, known keys and
+unique override participants. v2 only.
+
+## D34 - Hash format v3 includes the risk state
+Config, positions (non-zero, sorted by participant) and the last trade price change future
+results, so they are state. Canonical form:
+`"risk":{"config":[collar,maxOrderQty,maxAbsPosition,[[participant,maxOrderQty,maxAbsPosition],...]],
+"positions":[[participant,lots],...],"lastTradePrice":price|null}` (unset values are `null`,
+overrides and positions sorted, so the order they were given in doesn't matter).
+As in D23: `examples/sample.checkpoints.ndjson` was renamed to `examples/sample.checkpoints.v2.ndjson`
+and regenerated with the CLI; both older files are kept and tested to differ from the current hashes.
+(Legacy orders all belong to one participant, so the sample's positions stay 0; the last trade price
+is what changes its hashes.)

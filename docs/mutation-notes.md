@@ -106,3 +106,25 @@ Remaining, all **equivalent**:
 | feed 54-55 | `find(o => o.type === "Amended")` -> first output; Cancel branch removed | for an Amend the first output IS `Amended`; a Cancel's `side` is `undefined` anyway |
 | feed 58 | "Fill without an aggressor" guard | unreachable by construction |
 Plus the equivalent book mutants listed in the first section (line numbers moved).
+
+## Risk gate: `riskGate.ts`, `engine.ts`, `eventLog.ts`
+
+First run found **gaps**, now killed: `canonicalRisk` (the hash form: sorting and `null`s were not
+tested at all), `limitsFor` key presence, the "own participant only" filter in the open-qty walk
+(the gate was only ever tested with one participant per side), the sell side of the position check,
+and several config-parsing messages (non-array/non-object overrides, two unexpected keys).
+Added: `test/risk/riskGate.test.ts`, stories R7 and R8, more bad config lines.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| riskGate `checkOrder` | `limits.maxOrderQty !== undefined` / `maxAbsPosition !== undefined` / collar guards -> `true` | comparisons with `undefined` are `false`, so no reject happens either way (only extra work) |
+| riskGate `checkOrder` | market-order price `undefined` branch removed | a NewMarket has no `price` field |
+| riskGate `afterOutputs` | "unchanged -> return the same object" shortcut removed/changed | returns an equal new object; only identity differs |
+| riskGate `afterOutputs` | "Fill without a taker side" / "unknown owner" guards | unreachable by construction |
+| riskGate `canonicalRisk` | `?? null` -> `&& null` | JSON writes `undefined` array entries as `null` too |
+| riskGate `canonicalRisk` | `<` vs `<=` in the comparators | participants are unique, so no two keys are equal |
+| engine `takerSide` | Cancel/ConfigSet branch removed; `find` predicate -> first output | their `side` is `undefined` anyway; for an Amend the first output is `Amended` |
+| engine step | `case "Cancel":` falls through to the order branch | the gate compares `undefined` values, so it never rejects a cancel; outputs are the same |
+| eventLog `encodeConfig` | `if (x !== undefined)` -> always assign | `JSON.stringify` drops `undefined` values |
+| eventLog `positive()` | `typeof v === "number"` -> `true` | `Number.isSafeInteger` rejects non-numbers |

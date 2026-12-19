@@ -72,6 +72,22 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V12 | an amend that keeps the price and does not add qty keeps the exact queue place | `test/book/book.prop.test.ts` > "hold after every command" |
 | V13 | an amend that loses priority rests at the tail of its level | `test/book/book.prop.test.ts` > "hold after every command" |
 
+## Risk rules (pre-trade gate in front of the book)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| K1 | Max order qty per participant: default limit, overridden per participant (D32) | `test/risk/risk.test.ts` > "R1. max order qty: the default limit and a per-participant override" |
+| K2 | Price collar around the last trade; none before the first trade; market orders not collar-checked (D32) | `test/risk/risk.test.ts` > "R2. price collar around the last trade; no collar before the first trade; market orders are not collar-checked" |
+| K3 | Position limit counts open orders as if they filled (D32) | `test/risk/risk.test.ts` > "R3. position limit counts open orders as if they filled" |
+| K4 | Only the participant's own open orders count toward its limit | `test/risk/riskGate.test.ts` > "R7. another participant's open orders don't count toward my position limit" |
+| K5 | A risk-rejected order burns no id; cancels are never blocked (D32) | `test/risk/risk.test.ts` > "R4. a risk-rejected order burns no id; cancels are never blocked" |
+| K6 | Amends are checked: new qty, new price, position (D32) | `test/risk/risk.test.ts` > "R5. amends are checked too: new qty, new price against the collar, and the position" |
+| K7 | ConfigSet replaces the whole config and is logged, so replay applies it at the same seq (D33) | `test/risk/risk.test.ts` > "R6. a later ConfigSet replaces the whole config" |
+| K8 | No accepted order breaks a limit (property, config set at the start) | `test/risk/risk.test.ts` > "no accepted order breaks a limit (config set once at the start)" |
+| K9 | Replay gives the same rejects and the same risk state (property) | `test/risk/risk.test.ts` > "replay gives the same rejects and the same risk state (configs also in the middle)" |
+| K10 | The book code has no risk logic | `test/risk/risk.test.ts` > "src/book and src/reference never import or mention the risk gate" |
+| K11 | The risk state's canonical form is order-independent (hash format v3, D34) | `test/risk/riskGate.test.ts` > "does not depend on the order overrides were listed in or positions were added in" |
+
 ## Log rules
 
 | ID | Rule | Checked by |
@@ -85,6 +101,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
 | G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
 | G10 | Amend has newPrice and/or newQty; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
+| G11 | ConfigSet writes only set keys in a fixed order; bad configs are rejected with line numbers (D33) | `test/log/logVersions.test.ts` > "rejects bad configs with line numbers" |
 | G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 
 ## Engine and replay rules
@@ -97,7 +114,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | R4 | stepInPlace gives exactly the same results as step (D12) | `test/engine/engine.prop.test.ts` > "stepInPlace gives exactly the same results as step" |
 | R5 | Live run and replay of its log reach the same hash and checkpoints (D15) | `test/replay/replay.prop.test.ts` > "live run -> log -> replay (3 times) gives the same final hash and every checkpoint" |
 | R6 | replay --until k equals the live state after event k | `test/replay/replay.prop.test.ts` > "replay --until k equals the live state right after event k" |
-| R7 | The state hash covers lastSeq, book (with participant) and used ids (D15, D23) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
+| R7 | The state hash covers lastSeq, book (with participant), used ids and risk state (D15, D23, D34) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
 | R8 | The v1 sample log replays to the committed checkpoints (D22, D23) | `test/log/logVersions.test.ts` > "examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints" |
 | R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
 | R10 | Replay gives the same outputs as the live run, event by event | `test/replay/replay.prop.test.ts` > "replay outputs equal the live outputs, event by event (property)" |
