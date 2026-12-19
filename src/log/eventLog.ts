@@ -139,7 +139,8 @@ export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result
     NewMarket: ["type", "orderId", ...who, "side", "qty"],
     Cancel: ["type", "orderId"],
   };
-  if (typeof type !== "string" || !(type in allowed)) return err(`unknown type ${JSON.stringify(type)}`);
+  // Object.hasOwn, not `in`: `in` also matches inherited names like "toString" (BUG_DIARY B1).
+  if (typeof type !== "string" || !Object.hasOwn(allowed, type)) return err(`unknown type ${JSON.stringify(type)}`);
   const fields = allowed[type] as readonly string[];
   const extra = Object.keys(raw).filter((k) => !fields.includes(k));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);

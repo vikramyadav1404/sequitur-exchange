@@ -94,6 +94,48 @@ describe("log reader rejects bad lines, with line numbers", () => {
     `);
   });
 
+  it("reports bad shapes, bad types and several fields at once (mutation-testing gaps)", () => {
+    const text = [
+      "[]",
+      "5",
+      "null",
+      "   ",
+      '{"seq":"1","ts":0,"command":{"type":"Cancel","orderId":1}}',
+      '{"seq":-1,"ts":0,"command":{"type":"Cancel","orderId":1}}',
+      '{"seq":7,"ts":0,"command":5}',
+      '{"seq":8,"ts":0,"command":{"type":"Cancel","orderId":0}}',
+      '{"seq":9,"ts":0,"command":{"type":"Cancel","orderId":"1"}}',
+      '{"seq":10,"ts":0,"command":{"type":"toString","orderId":1}}',
+      '{"seq":11,"ts":0,"command":{"type":"__proto__","orderId":1}}',
+      '{"seq":12,"ts":0,"command":{"type":"Cancel","orderId":1},"a":1,"b":2}',
+      '{"seq":13,"ts":0,"command":{"type":"Cancel","orderId":1,"a":1,"b":2}}',
+      '{"v":2,"seq":14}',
+      '{"v":2,"seq":15,"ts":0,"command":{"type":"NewLimit","orderId":3,"side":"Buy"}}',
+      "",
+    ].join("\n");
+    const r = parseLog(text);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatchInlineSnapshot(`
+      [
+        "line 1: record is not an object",
+        "line 2: record is not an object",
+        "line 3: record is not an object",
+        "line 4: empty line",
+        "line 5: seq must be a number",
+        "line 6: invalid seqNo: -1 (must be a non-negative integer)",
+        "line 7: command: not an object",
+        "line 8: command: invalid orderId: 0 (must be a positive integer)",
+        "line 9: command: expected a number, got "1"",
+        "line 10: command: unknown type "toString"",
+        "line 11: command: unknown type "__proto__"",
+        "line 12: unexpected field(s): a, b",
+        "line 13: command: unexpected field(s): a, b",
+        "line 14: missing field(s): ts, command",
+        "line 15: command: missing field(s): participant, price, qty",
+      ]
+    `);
+  });
+
   it("accepts a valid log with a trailing newline", () => {
     const r = parseLog(good + "\n");
     expect(r.ok && r.value.length).toBe(1);
