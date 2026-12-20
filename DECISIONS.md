@@ -392,3 +392,33 @@ at-auction orders) changes future results, so it is state:
 `"phase":["Continuous"] | ... | ["ClosingAuction",stage,ref,[lo,hi],[lo,hi]|null,closeAt|null,[[id,participant,side,qty],...]]`.
 As in D23/D34, `examples/sample.checkpoints.ndjson` became `examples/sample.checkpoints.v3.ndjson`
 and was regenerated with the CLI; all older files are kept. Snapshots (D40) save and restore it.
+
+## D45 - A second price-level structure: the tick ladder, behind one `LevelIndex` interface
+The real book reaches its levels only through `LevelIndex` (`src/book/levelIndex.ts`): `get`, `add`,
+`delete`, `best`, `walk` (best price first, stoppable) and `size`. Two implementations:
+- `SortedLevels` - the D11 sorted array (best last) + `Map`; **still the default** (`new OrderBook()`).
+- `TickLadder` - `new OrderBook({ kind: "ladder", lo, hi })`: an array of slots indexed by
+  `price - lo` over [lo, hi] and the index of the best occupied slot. Level find/add/remove is O(1);
+  when the best level empties, the next one is found by scanning towards worse prices (cost = the
+  gap). Prices outside the band go to a `SortedLevels` overflow, so no price is refused and results
+  never depend on the band; overflow prices better than the band are walked first, then the band,
+  then overflow prices worse than it. Memory is one slot per tick in the band.
+The structure is a construction option, not state: it is not in the log, the state hash or snapshots,
+`clone()` keeps it, and `initialState(levels?)` passes it through. The reference book is unchanged.
+Tests: the BOOKS list (stories, differential, invariants) gains "real (tick ladder)" with the narrow
+band 98..102 so the overflow paths run; `test/book/ladder.prop.test.ts` checks byte-identical outputs,
+snapshots and engine state hashes against the sorted array; new invariant V15 (the index's best
+level is the first one walked and its size counts every level). The ladder is not used by the
+replay/simulate/web paths; it exists to be measured and compared.
+
+## D46 - Benchmark: seeded workload, warm-up, per-command HDR histogram, no published numbers
+`npm run bench` (`src/cli/bench.ts`) times `OrderBook.apply` per command with
+`process.hrtime.bigint()` into `hdr-histogram-js` (a dev dependency, imported only by the
+bench CLI, never by the core or the web app). The workload (`src/bench/workload.ts`) is seeded
+(mulberry32): a prefill with orders on every level of both sides (`--depth`), then a measured stream
+shaped by `--cancel-ratio` and `--cross-ratio`. Each run starts from the same prefilled book;
+`--warmup` runs are discarded; output is p50/p99/max per run and over all runs, with CPU model,
+core count, OS and Node version. Only the book is measured (no sequencer, log, feed or risk).
+No numbers go into the README: they depend on the machine, so the README explains how to
+measure instead. A test checks the workload is reproducible and gives identical outputs on the
+sorted array, the ladder and the reference book.
