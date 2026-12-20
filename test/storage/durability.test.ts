@@ -1,0 +1,302 @@
+// Durable log (CRC, fsync policy), snapshots, crash recovery, fault injection (D37-D41).
+
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { DurableExchange } from "../../src/exchange/durableExchange.js";
+import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
+import { crc32 } from "../../src/log/crc32.js";
+import { encodeEvent, encodeEventV2, FileLogWriter, parseEventLine, scanLog } from "../../src/log/eventLog.js";
+import { stateHash } from "../../src/replay/replay.js";
+import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { MemoryFileSystem } from "../../src/storage/fs.js";
+import { LOG_NAME, recover } from "../../src/storage/recovery.js";
+import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
+import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
+import { checkCommands, engineCommandsArb, propParams } from "../gen/commands.js";
+import { amend, buy, cancel, postSell, sell } from "../support/builders.js";
+
+const DIR = "data";
+const LOG = `${DIR}/${LOG_NAME}`;
+
+/** Run commands on a durable exchange; return the FS and the state hash after every event (index = seq). */
+function runDurable(cmds: readonly EngineCommand[], opts: { snapshotEvery?: number; durability?: "none" | "per-event" | number } = {}) {
+  const fs = new MemoryFileSystem();
+  const d = opts.durability ?? "per-event";
+  const durability = d === "none" ? ({ kind: "none" } as const) : d === "per-event" ? ({ kind: "per-event" } as const) : ({ kind: "batch", every: d } as const);
+  const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability, ...(opts.snapshotEvery === undefined ? {} : { snapshotEvery: opts.snapshotEvery }) });
+  const hashes = [stateHash(ex.current())];
+  for (const c of cmds) {
+    ex.submit(c);
+    hashes.push(stateHash(ex.current()));
+  }
+  return { fs, ex, hashes };
+}
+
+/** Recovery must give exactly the state after some prefix k of the events, and say k. */
+function expectPrefix(fs: MemoryFileSystem, hashes: readonly string[]): number {
+  const r = recover(fs, DIR); // must not throw
+  const k = r.state.lastSeq;
+  if (k > hashes.length - 1) throw new Error(`recovered seq ${k} but only ${hashes.length - 1} events were ever written`);
+  if (stateHash(r.state) !== hashes[k]) throw new Error(`recovered state at seq ${k} has the wrong hash (from ${r.from})`);
+  if (r.events.length !== k) throw new Error(`log prefix ${r.events.length} != state seq ${k}`);
+  return k;
+}
+
+const params = <T>(runs: number) => ({ ...propParams<T>(runs) });
+
+describe("log v3: CRC-32 per record (D38)", () => {
+  it("crc32 matches the standard check value", () => {
+    expect(crc32("123456789")).toBe("cbf43926");
+    expect(crc32("")).toBe("00000000");
+  });
+
+  it("any changed character is caught by the checksum or the parser", () => {
+    const line = encodeEvent({ seq: 1 as SeqNo, ts: 5, command: buy(1, 100, 2, "alice") });
+    expect(parseEventLine(line).ok).toBe(true);
+    for (let i = 0; i < line.length; i++) {
+      const bad = line.slice(0, i) + (line[i] === "1" ? "2" : "1") + line.slice(i + 1);
+      expect(parseEventLine(bad).ok, `char ${i}`).toBe(false);
+    }
+  });
+
+  it("v3 needs its crc, older versions must not have one", () => {
+    const v2 = encodeEventV2({ seq: 1 as SeqNo, ts: 0, command: cancel(1) });
+    expect(parseEventLine(v2.replace('"v":2', '"v":3')).ok).toBe(false);
+    expect(parseEventLine(`${v2.slice(0, -1)},"crc":"${crc32(v2)}"}`)).toEqual({ ok: false, error: 'v2 records have no "crc" field' });
+  });
+});
+
+describe("scanLog: the longest valid prefix", () => {
+  const l1 = encodeEvent({ seq: 1 as SeqNo, ts: 0, command: buy(1, 100, 1) });
+  const l2 = encodeEvent({ seq: 2 as SeqNo, ts: 0, command: sell(2, 101, 1) });
+  const l3 = encodeEvent({ seq: 3 as SeqNo, ts: 0, command: cancel(1) });
+
+  it("stops at a torn (partial) record, a corrupt record or a seq gap", () => {
+    expect(scanLog(`${l1}\n${l2}\n${l3.slice(0, 10)}`)).toMatchObject({ validLength: l1.length + l2.length + 2, stop: `partial record at char ${l1.length + l2.length + 2}` });
+    expect(scanLog(`${l1}\n${l2.replace("101", "102")}\n${l3}\n`).events).toHaveLength(1);
+    expect(scanLog(`${l1}\n${l3}\n`)).toMatchObject({ validLength: l1.length + 1, stop: "record 2: seq 3" });
+    expect(scanLog(`${l1}\n${l2}\n${l3}\n`)).toMatchObject({ validLength: l1.length + l2.length + l3.length + 3, stop: undefined });
+  });
+
+  it("v1, v2 and v3 records can follow each other (an old log continued by the new writer)", () => {
+    const v1 = '{"seq":1,"ts":0,"command":{"type":"NewLimit","orderId":1,"side":"Buy","price":100,"qty":1}}';
+    const v2 = encodeEventV2({ seq: 2 as SeqNo, ts: 0, command: sell(2, 100, 1) });
+    expect(scanLog(`${v1}\n${v2}\n${l3}\n`).events.map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("durability policy (D39)", () => {
+  const ev = (seq: number) => ({ seq: seq as SeqNo, ts: 0, command: buy(seq, 100, 1) });
+  const synced = (fs: MemoryFileSystem) => {
+    const c = fs.copy();
+    c.crash();
+    return (c.read("x.log") ?? "").split("\n").filter(Boolean).length;
+  };
+  const make = () => {
+    const fs = new MemoryFileSystem();
+    fs.create("x.log");
+    fs.fsyncDir("");
+    return fs;
+  };
+
+  it("none: nothing is durable until a flush", () => {
+    const fs = make();
+    const w = new FileLogWriter("x.log", fs, { kind: "none" });
+    for (let i = 1; i <= 3; i++) w.append(ev(i));
+    expect(synced(fs)).toBe(0);
+  });
+
+  it("per-event: every append is durable before it returns", () => {
+    const fs = make();
+    const w = new FileLogWriter("x.log", fs, { kind: "per-event" });
+    for (let i = 1; i <= 3; i++) {
+      w.append(ev(i));
+      expect(synced(fs)).toBe(i);
+    }
+  });
+
+  it("batch(3): every 3rd append, and flush(), make the log durable", () => {
+    const fs = make();
+    const w = new FileLogWriter("x.log", fs, { kind: "batch", every: 3 });
+    const seen = [1, 2, 3, 4, 5].map((i) => (w.append(ev(i)), synced(fs)));
+    expect(seen).toEqual([0, 0, 3, 3, 3]);
+    w.flush();
+    expect(synced(fs)).toBe(5);
+  });
+
+  it("an fsync error is thrown (fatal), not retried", () => {
+    const fs = make();
+    const w = new FileLogWriter("x.log", fs, { kind: "per-event" });
+    fs.failNextFsync = true;
+    expect(() => w.append(ev(1))).toThrow("injected fsync failure: fsync x.log");
+    expect(() => new FileLogWriter("x.log", fs, { kind: "batch", every: 0 })).toThrow("batch size must be a positive integer, got 0");
+  });
+});
+
+describe("snapshots (D40)", () => {
+  it("round trip: a decoded snapshot has the same hash, owners and lifecycle", () => {
+    checkCommands(
+      engineCommandsArb(40),
+      (cmds) => {
+        let s: EngineState = initialState();
+        cmds.forEach((c, i) => (s = stepInPlace(s, { seq: (i + 1) as SeqNo, ts: 0, command: c }).state));
+        const back = decodeSnapshot(encodeSnapshot(s));
+        if (!back.ok) throw new Error(back.error);
+        expect(stateHash(back.value)).toBe(stateHash(s));
+        expect(back.value.book.ownerList()).toEqual(s.book.ownerList());
+        expect(back.value.book.filledList()).toEqual(s.book.filledList());
+        expect(back.value.risk).toEqual(s.risk);
+      },
+      params(100),
+    );
+  });
+
+  it("a snapshot whose state was changed is rejected", () => {
+    const { ex } = runDurable([buy(1, 100, 2), sell(2, 101, 1)]);
+    const text = encodeSnapshot(ex.current()).replace("[[1,2,", "[[1,3,");
+    expect(decodeSnapshot(text)).toEqual({ ok: false, error: "hash does not match the state" });
+    expect(decodeSnapshot("{oops").ok).toBe(false);
+  });
+
+  it("is written as temp -> fsync -> rename -> fsync dir; temp files are never used", () => {
+    const { fs, ex } = runDurable([buy(1, 100, 2)]);
+    expect(writeSnapshot(fs, DIR, ex.current())).toBe(snapshotName(1));
+    fs.create(`${DIR}/${snapshotName(9)}.tmp`);
+    expect(listSnapshots(fs, DIR)).toEqual([snapshotName(1)]);
+    const c = fs.copy();
+    c.crash();
+    expect(listSnapshots(c, DIR)).toEqual([snapshotName(1)]); // rename + fsyncDir made it durable
+  });
+});
+
+describe("recovery (D41)", () => {
+  const cmds: EngineCommand[] = [buy(1, 100, 5, "alice"), sell(2, 101, 3, "bob"), postSell(3, 102, 1, "bob"), amend(1, { qty: 2 }), sell(4, 100, 1, "carol"), { type: "ConfigSet", config: { maxOrderQty: 4 } }, buy(5, 99, 9)];
+
+  it("an intact directory recovers the full state, from the latest snapshot plus the log suffix", () => {
+    const { fs, hashes } = runDurable(cmds, { snapshotEvery: 3 });
+    const r = recover(fs, DIR);
+    expect([r.from, r.replayed, r.truncatedChars, r.state.lastSeq]).toEqual([snapshotName(6), 1, 0, 7]);
+    expect(stateHash(r.state)).toBe(hashes[7]);
+  });
+
+  it("a bad newest snapshot is skipped for an older one", () => {
+    const { fs, hashes } = runDurable(cmds, { snapshotEvery: 3 });
+    fs.corrupt(`${DIR}/${snapshotName(6)}`, 40, "#");
+    const r = recover(fs, DIR);
+    expect(r.from).toBe(snapshotName(3));
+    expect(r.skippedSnapshots[0]).toMatch(/^snap-000000000006\.json: /);
+    expect(stateHash(r.state)).toBe(hashes[7]);
+  });
+
+  it("a torn last record is cut off and the exchange continues after it", () => {
+    const { fs, hashes } = runDurable(cmds);
+    fs.truncate(LOG, (fs.read(LOG) as string).length - 5);
+    const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "per-event" } });
+    expect(ex.recovered.state.lastSeq).toBe(6);
+    expect(ex.recovered.truncatedChars).toBeGreaterThan(0);
+    expect(stateHash(ex.current())).toBe(hashes[6]);
+    expect(ex.submit(cancel(5)).event.seq).toBe(7);
+    expect(scanLog(fs.read(LOG) as string)).toMatchObject({ stop: undefined });
+    expect(scanLog(fs.read(LOG) as string).events).toHaveLength(7);
+  });
+
+  it("crash between append and apply: the logged event is applied on recovery", () => {
+    const { fs, hashes } = runDurable(cmds.slice(0, 4));
+    const event = { seq: 5 as SeqNo, ts: 0, command: cmds[4] as EngineCommand };
+    new FileLogWriter(LOG, fs, { kind: "per-event" }).append(event); // logged, then the process died
+    fs.crash();
+    const r = recover(fs, DIR);
+    const expected = stepInPlace(recover(runDurable(cmds.slice(0, 4)).fs, DIR).state, event).state;
+    expect(r.state.lastSeq).toBe(5);
+    expect(stateHash(r.state)).toBe(stateHash(expected));
+    expect(hashes).toHaveLength(5);
+  });
+
+  it("crash in the middle of a snapshot write: the half-written temp file is ignored", () => {
+    const { fs, ex, hashes } = runDurable(cmds);
+    const tmp = `${DIR}/${snapshotName(7)}.tmp`;
+    fs.create(tmp);
+    fs.append(tmp, encodeSnapshot(ex.current()).slice(0, 30)); // died before fsync + rename
+    fs.fsyncDir(DIR);
+    fs.crash();
+    const r = recover(fs, DIR);
+    expect(r.from).toBe("empty");
+    expect(stateHash(r.state)).toBe(hashes[7]);
+  });
+
+  it("a snapshot ahead of the (cut) log is not trusted", () => {
+    const { fs, hashes } = runDurable(cmds, { snapshotEvery: 6 });
+    const text = fs.read(LOG) as string;
+    fs.truncate(LOG, text.indexOf('"seq":5') - 6); // keep records 1..4
+    const r = recover(fs, DIR);
+    expect(r.state.lastSeq).toBe(4);
+    expect(r.skippedSnapshots).toEqual([`${snapshotName(6)}: lastSeq 6 is beyond the log (4 events)`]);
+    expect(stateHash(r.state)).toBe(hashes[4]);
+  });
+});
+
+describe("fault injection (properties, D41)", { timeout: 600_000 }, () => {
+  it("truncating the log at every offset recovers exactly the state of a prefix", () => {
+    checkCommands(
+      engineCommandsArb(25, true),
+      (cmds) => {
+        const { fs, hashes } = runDurable(cmds, { snapshotEvery: 7 });
+        const len = (fs.read(LOG) as string).length;
+        for (let at = 0; at <= len; at++) {
+          const c = fs.copy();
+          c.truncate(LOG, at);
+          expectPrefix(c, hashes);
+        }
+      },
+      params(15),
+    );
+  });
+
+  it("corrupting one character of the log or of a snapshot (seeded offsets) recovers a prefix", () => {
+    fc.assert(
+      fc.property(engineCommandsArb(40, true), fc.array(fc.nat(), { minLength: 20, maxLength: 20 }), fc.boolean(), (cmds, offsets, inSnapshot) => {
+        const { fs, hashes } = runDurable(cmds, { snapshotEvery: 5 });
+        const snaps = listSnapshots(fs, DIR);
+        const target = inSnapshot && snaps.length > 0 ? `${DIR}/${snaps[0]}` : LOG;
+        const len = (fs.read(target) as string).length;
+        for (const o of offsets) {
+          const c = fs.copy();
+          c.corrupt(target, o % Math.max(1, len), "\u0007");
+          expectPrefix(c, hashes);
+        }
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 40) },
+    );
+  });
+
+  it("a crash loses at most what the durability policy allows", () => {
+    fc.assert(
+      fc.property(engineCommandsArb(30), fc.constantFrom<"none" | "per-event" | number>("none", "per-event", 2, 5), fc.nat(), (cmds, policy, cut) => {
+        const { fs, hashes } = runDurable(cmds, { durability: policy, snapshotEvery: 4 });
+        fs.crash((_path, unsynced) => cut % (unsynced + 1)); // a torn tail of random length survives
+        const k = expectPrefix(fs, hashes);
+        const n = cmds.length;
+        // per-event: nothing acknowledged is lost. batch(N): at most the last N-1. Snapshots flush the log too.
+        const lastSnapshot = Math.floor(n / 4) * 4;
+        if (policy === "per-event") expect(k).toBe(n);
+        // (a snapshot flush resets the batch count, so sync points are not multiples of N; the bound is "at most N-1 unsynced")
+        if (typeof policy === "number") expect(k).toBeGreaterThanOrEqual(Math.max(n - (policy - 1), lastSnapshot));
+        if (policy === "none") expect(k).toBeGreaterThanOrEqual(lastSnapshot);
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 100) },
+    );
+  });
+
+  it("recovery never throws, whatever bytes the log holds", () => {
+    fc.assert(
+      fc.property(fc.string({ maxLength: 300 }), (junk) => {
+        const fs = new MemoryFileSystem();
+        fs.create(LOG);
+        fs.append(LOG, junk);
+        const r = recover(fs, DIR);
+        expect(r.state.lastSeq).toBe(r.events.length);
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 200) },
+    );
+  });
+});
