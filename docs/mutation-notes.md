@@ -167,3 +167,30 @@ Remaining, **equivalent** (or not observable in the in-memory model):
 | snapshot | temp name, `.json` regex anchor, `sort()` of the list | `list` is already sorted; names never clash |
 | snapshot | `"Sell"` -> `""` side when restoring asks | the book treats anything but "Buy" as the sell side |
 | crc32 | `n < 256` -> `<=`; `>>> 0` -> `>> 0` | entry 256 is never read; a `Uint32Array` stores the value mod 2^32 anyway |
+
+## Auction: `phase.ts`, `uncross.ts`, `engine.ts`, `aggressor.ts`
+
+**Gaps** found and fixed:
+- **The reference shared the tie-break function with the real uncross**, so the differential test
+  could not catch a tie-break bug (e.g. `every` -> `some` for market pressure survived). The
+  reference now has its own tie-break code (`pick()` in `src/reference/referenceAuction.ts`).
+- The random close: the RNG and `closeAt` arithmetic were not pinned (story A5's seed gave a
+  remainder of 0, so `+` -> `-` survived). Values are now pinned against an independent mulberry32,
+  and story B1 uses a seed whose close falls two events later.
+- The transition table, the canonical form of each phase, PreOpen/Closed restore, NoCancel's
+  fallback band, amends outside the band (both ends), band boundaries, risk checks inside the
+  auction (at-auction qty limit, other participants' at-auction orders), cancelling one of several
+  at-auction orders.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| uncross `tieBreak` | `left.length === 1` shortcut removed | the general rules return the only element too |
+| uncross `tieBreak` | equidistant -> `Math.max` | unreachable: the reference price is a candidate and wins that tie (D43) |
+| uncross | `sort()` of bid/ask limits removed or reversed | the inputs are already in priority order (best price first), which is the contract |
+| uncross | loop start `length + 1`; eligibility filter removed; `"Sell"` -> `""` | reads an `undefined` price (no effect); greedy allocation never reaches ineligible orders (they come after all eligible ones and the volume runs out first); anything but "Buy" is the sell side |
+| phase | `>>> 0` -> `>> 0` at two places | the values stay below 2^31 at those points for every input, so the shift gives the same bits |
+| phase canonical | `closeAt` for a non-RandomClose stage | it is `undefined`, which JSON writes as `null` too |
+| engine | continuous Cancel branch removed | the risk gate never rejects a cancel and a cancel has no fills, so the order branch gives the same result |
+| engine | RandomClose trigger guards, `phase.kind === "ClosingAuction"` before an early close, clearing `atAuction` after the uncross | `closeAt` is `undefined` outside RandomClose; `runUncross` returns at once outside the auction; the phase becomes Closed right after |
+| engine/aggressor | "unreachable" guards and `find` predicates | as in the sections above |

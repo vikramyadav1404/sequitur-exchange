@@ -344,3 +344,51 @@ file there (so new appends start from a clean end). Use the newest snapshot that
 beyond that prefix; replay the rest. The guarantee, checked by fault-injection properties: the
 result is exactly the state after some prefix of the log (matching hash), recovery never throws on
 bad data, and no event is invented. `npm run recover -- <dir>` prints what it did.
+
+## D42 - Trading phases as a union, changed by a logged PhaseChange
+`TradingPhase = PreOpen | Continuous | ClosingAuction(Input | NoCancel | RandomClose) | Closed`
+(`src/auction/phase.ts`). `PhaseChange { to, ... }` goes through the sequencer and the log, so a
+replay changes phase at the same seq. A change that the table does not allow is answered with
+`PhaseChangeRejected` and changes nothing. The market **starts in Continuous**, so every older log
+(none has a PhaseChange) replays exactly as before. Accepted commands per phase:
+- PreOpen, Closed: Cancel only. Continuous: everything (the normal book).
+- Auction Input: at-auction (market) orders; at-auction limit orders within the stage-1 band
+  `[ceil(ref x (100-X)/100), floor(ref x (100+X)/100)]` (never below 1); cancels; amends of limit
+  orders within the band. NoCancel and RandomClose: at-auction orders and limit orders within
+  [min, max] of the lowest ask and the highest bid recorded at the end of Input (the stage-1 band if
+  a side was empty); no cancels or amends. IOC, FOK and post-only are refused in the auction.
+- The reference price and X come in the AuctionInput change (the operator decides them; HKEX
+  derives the reference from recent prices - not modelled).
+- **Random close**: the AuctionRandomClose change carries `seed` and `window`; the close falls at
+  `closeAt = changeSeq + 1 + (mulberry32(seed) mod window)`. Before handling the first event whose
+  seq reaches closeAt, the engine uncrosses and moves to Closed; that event is then handled as Closed.
+  The engine has no clock (D12), so "time" is the event count; the seed is in the log, so replay is exact.
+  An explicit change to Closed during the auction uncrosses at once.
+Modelled on HKEX's Closing Auction Session, not an exact copy.
+
+## D43 - The uncross: one price, maximum volume, fixed tie-breaks
+Limit orders entered in the auction rest in the book **without matching** (the book may be crossed
+until the uncross); at-auction orders wait in a list in the phase state (they have no price), and
+their ids are burned in the book (`reserveId`). At the uncross (`src/auction/uncross.ts`):
+candidates are every limit price plus the reference price; pick (1) maximum volume,
+(2) minimum |surplus|, (3) market pressure - all buy surplus: highest price, all sell surplus: lowest,
+(4) the price closest to the reference (equidistant: the lower one; this last rule cannot actually
+decide anything, because the reference price is itself a candidate and wins any such tie).
+Allocation: at-auction orders first (arrival order), then limits by price and FIFO; buys and sells are
+paired greedily, so at most one order per side is partly filled, and every fill is at the one price.
+After maximum-volume allocation the remaining book is not crossed (a property checks it).
+Fills carry `auction: true`, with makerId = the sell order and takerId = the buy order (there is no
+aggressor; the feed shows `aggressorSide: "Auction"`; risk and positions treat the buy as the taker).
+Unfilled at-auction orders are cancelled. Outputs: `Uncrossed {price, volume}`, the fills, the
+cancels, then `PhaseChanged Closed`. During the call the L2 feed publishes `Indicative` (price,
+volume, imbalance and its side) after every event. Self-match prevention does not run in the
+uncross (known limitation). The reference (`src/reference/referenceAuction.ts`) counts demand and
+supply at every candidate by scanning every order and has its own tie-break code, and the real
+uncross is tested against it.
+
+## D44 - Hash format v4 includes the trading phase
+The phase (and the auction's reference price, band, NoCancel range, close event and waiting
+at-auction orders) changes future results, so it is state:
+`"phase":["Continuous"] | ... | ["ClosingAuction",stage,ref,[lo,hi],[lo,hi]|null,closeAt|null,[[id,participant,side,qty],...]]`.
+As in D23/D34, `examples/sample.checkpoints.ndjson` became `examples/sample.checkpoints.v3.ndjson`
+and was regenerated with the CLI; all older files are kept. Snapshots (D40) save and restore it.

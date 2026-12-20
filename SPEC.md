@@ -116,6 +116,33 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D11 | A crash loses at most what the durability policy allows (property) | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
 | D12 | Recovery never throws, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
 
+## Trading phase and closing auction rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| A1 | Each phase accepts only its commands; others are Rejected "wrong phase"; illegal phase changes are rejected (D42) | `test/auction/auction.test.ts` > "A1. phases accept only their commands; an illegal phase change is rejected" |
+| A2 | The allowed phase transitions (D42) | `test/auction/rules.test.ts` > "the whole transition table" |
+| A3 | In the auction, limit orders rest without matching; IOC, FOK and post-only are refused (D42) | `test/auction/auction.test.ts` > "A2. auction input: limit orders inside the band rest WITHOUT matching (the book may cross); IOC, FOK and post-only are refused" |
+| A4 | Stage-1 band = reference +/- X %, inclusive, rounded inwards (D42) | `test/auction/rules.test.ts` > "B2. the band is inclusive at both ends; amends outside the band are refused" |
+| A5 | NoCancel: no cancel/amend; new limits within [lowest ask, highest bid] from the end of Input (D42) | `test/auction/auction.test.ts` > "A3. cancel and amend are allowed in Input; in NoCancel new limits must lie between the lowest ask and the highest bid" |
+| A6 | NoCancel keeps the stage-1 band if a side was empty (D42) | `test/auction/rules.test.ts` > "B3. if one side is empty at the end of Input, NoCancel keeps the stage-1 band" |
+| A7 | The random close falls at a seeded event; the uncross happens before that event (D42) | `test/auction/rules.test.ts` > "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later" |
+| A8 | Uncross: maximum executable volume (D43) | `test/auction/uncross.test.ts` > "U1. maximum executable volume wins" |
+| A9 | Uncross tie -> minimum surplus (D43) | `test/auction/uncross.test.ts` > "U2. tie on volume -> minimum surplus" |
+| A10 | Uncross tie -> market pressure: all buy surplus -> highest, all sell surplus -> lowest (D43) | `test/auction/uncross.test.ts` > "U3. tie on volume and surplus, all buy surplus -> the highest price (market pressure)" |
+| A11 | Uncross tie -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U5. no surplus at the tied prices -> the price closest to the reference" |
+| A12 | At-auction orders fill before limit orders at the same price (D43) | `test/auction/uncross.test.ts` > "U7. at-auction orders fill before limit orders at the same price" |
+| A13 | Unfilled at-auction orders are cancelled at the uncross (D43) | `test/auction/auction.test.ts` > "A6. an auction with nothing to match uncrosses with no trades; the waiting at-auction order is cancelled" |
+| A14 | The real uncross equals the brute-force reference (differential) (D43) | `test/auction/uncross.test.ts` > "the real uncross equals the brute-force reference (differential)" |
+| A15 | No buy fills above / sell fills below the clearing price; all fills at that price | `test/auction/uncross.test.ts` > "every fill is at the clearing price; no buy fills above its limit, no sell below; volume = sum of fills" |
+| A16 | The matched volume is the maximum over all prices | `test/auction/uncross.test.ts` > "the matched volume is the maximum over ALL prices (every integer from 1 to 200)" |
+| A17 | At most one partially filled order per side; priority is respected | `test/auction/uncross.test.ts` > "at most one partially filled order per side, and higher-priority orders fill completely first" |
+| A18 | After the close the book is not crossed; replay is exact; positions sum to zero (property) | `test/auction/auction.test.ts` > "replay of the log gives the same outputs and hash; after the close the book is not crossed; positions sum to zero" |
+| A19 | The feed publishes the indicative price and imbalance during the call (D43) | `test/auction/auction.test.ts` > "A7. the feed publishes the indicative price and imbalance during the call" |
+| A20 | Risk limits apply in the auction, counting waiting at-auction orders (D32, D43) | `test/auction/rules.test.ts` > "B4. risk limits apply in the auction too, counting waiting at-auction orders" |
+| A21 | Auction book methods: real book = reference book (differential) | `test/auction/auction.test.ts` > "auctionRest, auctionAmend, auctionFill and cancel leave both books identical" |
+| A22 | Snapshots restore the auction state, at-auction orders included (D40, D44) | `test/auction/auction.test.ts` > "a snapshot taken at any point of an auction restores the same state, at-auction orders included" |
+
 ## Log rules
 
 | ID | Rule | Checked by |
@@ -142,7 +169,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | R4 | stepInPlace gives exactly the same results as step (D12) | `test/engine/engine.prop.test.ts` > "stepInPlace gives exactly the same results as step" |
 | R5 | Live run and replay of its log reach the same hash and checkpoints (D15) | `test/replay/replay.prop.test.ts` > "live run -> log -> replay (3 times) gives the same final hash and every checkpoint" |
 | R6 | replay --until k equals the live state after event k | `test/replay/replay.prop.test.ts` > "replay --until k equals the live state right after event k" |
-| R7 | The state hash covers lastSeq, book (with participant), used ids and risk state (D15, D23, D34) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
+| R7 | The state hash covers lastSeq, book (with participant), used ids, risk state and trading phase (D15, D23, D34, D44) | `test/replay/replay.prop.test.ts` > "canonical form is stable and readable" |
 | R8 | The v1 sample log replays to the committed checkpoints (D22, D23) | `test/log/logVersions.test.ts` > "examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints" |
 | R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
 | R10 | Replay gives the same outputs as the live run, event by event | `test/replay/replay.prop.test.ts` > "replay outputs equal the live outputs, event by event (property)" |
