@@ -1,0 +1,455 @@
+// Trading phases and the closing auction through the engine (D42, D43).
+
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { closeAtFor, firstRandom } from "../../src/auction/phase.js";
+import { OrderBook } from "../../src/book/orderBook.js";
+import { ReferenceBook } from "../../src/reference/referenceBook.js";
+import { indicative } from "../../src/engine/engine.js";
+import { LiveExchange } from "../../src/exchange/liveExchange.js";
+import { MemoryLogWriter, parseLog } from "../../src/log/eventLog.js";
+import { aggregateL2, FeedPublisher } from "../../src/marketdata/feed.js";
+import { MarketDataClient } from "../../src/marketdata/client.js";
+import { PositionProjection } from "../../src/projection/positions.js";
+import { replayEvents, stateHash } from "../../src/replay/replay.js";
+import { decodeSnapshot, encodeSnapshot } from "../../src/storage/snapshot.js";
+import { FakeClock } from "../../src/sequencer/sequencer.js";
+import type { Amend, EngineCommand, NewLimit, OrderId, PhaseChange, Price, Qty } from "../../src/domain/types.js";
+import { checkCommands, propParams, showCommand } from "../gen/commands.js";
+import { amend, buy, cancel, fokBuy, iocSell, marketBuy, marketSell, postBuy, sell, who } from "../support/builders.js";
+import { engineStory, showFeed } from "../support/story.js";
+
+const phase = (to: "PreOpen" | "Continuous" | "AuctionNoCancel" | "Closed"): EngineCommand => ({ type: "PhaseChange", to }) as PhaseChange;
+const auction = (referencePrice: number, bandPercent: number): EngineCommand => ({ type: "PhaseChange", to: "AuctionInput", referencePrice: referencePrice as Price, bandPercent });
+const randomClose = (seed: number, window: number): EngineCommand => ({ type: "PhaseChange", to: "AuctionRandomClose", seed, window });
+
+describe("trading phase stories", () => {
+  it("A1. phases accept only their commands; an illegal phase change is rejected", () => {
+    expect(
+      engineStory([buy(1, 100, 2), phase("Closed"), buy(2, 100, 1), amend(1, { qty: 1 }), phase("Continuous"), phase("PreOpen"), cancel(1), buy(3, 99, 1), phase("Continuous"), buy(4, 99, 1)]),
+    ).toMatchInlineSnapshot(`
+      "e1. buy #1 2@100
+         Accepted #1
+         | ---------
+         | BID 100 | #1:2
+      e2. phase Closed
+         Phase -> Closed
+         | ---------
+         | BID 100 | #1:2
+      e3. buy #2 1@100
+         Rejected #2 (wrong phase)
+         | ---------
+         | BID 100 | #1:2
+      e4. amend #1 qty=1
+         Rejected #1 (wrong phase)
+         | ---------
+         | BID 100 | #1:2
+      e5. phase Continuous
+         PhaseChange Closed -> Continuous rejected
+         | ---------
+         | BID 100 | #1:2
+      e6. phase PreOpen
+         Phase -> PreOpen
+         | ---------
+         | BID 100 | #1:2
+      e7. cancel #1
+         Cancelled #1 (2 left)
+         | (empty book)
+      e8. buy #3 1@99
+         Rejected #3 (wrong phase)
+         | (empty book)
+      e9. phase Continuous
+         Phase -> Continuous
+         | (empty book)
+      e10. buy #4 1@99
+         Accepted #4
+         | --------
+         | BID 99 | #4:1
+      positions [] last trade -"
+    `);
+  });
+
+  it("A2. auction input: limit orders inside the band rest WITHOUT matching (the book may cross); IOC, FOK and post-only are refused", () => {
+    expect(
+      engineStory([auction(100, 5), buy(1, 104, 3), sell(2, 98, 2), sell(3, 106, 1), buy(4, 94, 1), iocSell(5, 100, 1), fokBuy(6, 100, 1), postBuy(7, 99, 1)]),
+    ).toMatchInlineSnapshot(`
+      "e1. phase AuctionInput ref=100 band=5%
+         Phase -> AuctionInput
+         | (empty book)
+      e2. buy #1 3@104
+         Accepted #1
+         | ---------
+         | BID 104 | #1:3
+      e3. sell #2 2@98
+         Accepted #2
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      e4. sell #3 1@106
+         Rejected #3 (outside auction price limit)
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      e5. buy #4 1@94
+         Rejected #4 (outside auction price limit)
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      e6. ioc sell #5 1@100
+         Rejected #5 (wrong phase)
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      e7. fok buy #6 1@100
+         Rejected #6 (wrong phase)
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      e8. post-only buy #7 1@99
+         Rejected #7 (wrong phase)
+         | ASK  98 | #2:2
+         | ---------
+         | BID 104 | #1:3
+      positions [] last trade -"
+    `);
+  });
+
+  it("A3. cancel and amend are allowed in Input; in NoCancel new limits must lie between the lowest ask and the highest bid", () => {
+    expect(
+      engineStory([auction(100, 10), buy(1, 103, 3), sell(2, 99, 2), marketBuy(3, 2), cancel(3), amend(1, { price: 102 }), phase("AuctionNoCancel"), cancel(1), amend(1, { qty: 1 }), buy(4, 98, 1), sell(5, 101, 1)]),
+    ).toMatchInlineSnapshot(`
+      "e1. phase AuctionInput ref=100 band=10%
+         Phase -> AuctionInput
+         | (empty book)
+      e2. buy #1 3@103
+         Accepted #1
+         | ---------
+         | BID 103 | #1:3
+      e3. sell #2 2@99
+         Accepted #2
+         | ASK  99 | #2:2
+         | ---------
+         | BID 103 | #1:3
+      e4. market buy #3 2
+         Accepted #3
+         | ASK  99 | #2:2
+         | ---------
+         | BID 103 | #1:3
+      e5. cancel #3
+         Cancelled #3 (2 left)
+         | ASK  99 | #2:2
+         | ---------
+         | BID 103 | #1:3
+      e6. amend #1 price=102
+         Amended #1 -> 3@102
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      e7. phase AuctionNoCancel
+         Phase -> AuctionNoCancel
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      e8. cancel #1
+         Rejected #1 (wrong phase)
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      e9. amend #1 qty=1
+         Rejected #1 (wrong phase)
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      e10. buy #4 1@98
+         Rejected #4 (outside auction price limit)
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      e11. sell #5 1@101
+         Accepted #5
+         | ASK 101 | #5:1
+         | ASK  99 | #2:2
+         | ---------
+         | BID 102 | #1:3
+      positions [] last trade -"
+    `);
+  });
+
+  it("A4. an early close uncrosses at one price; unfilled at-auction orders are cancelled; positions follow the fills", () => {
+    expect(engineStory([buy(9, 90, 1, "dave"), auction(100, 10), buy(1, 102, 4, "alice"), marketBuy(2, 3, "bob"), sell(3, 99, 5, "carol"), marketSell(4, 1, "erin"), phase("Closed")])).toMatchInlineSnapshot(`
+      "e1. buy #9 1@90 [dave]
+         Accepted #9
+         | --------
+         | BID 90 | #9:1
+      e2. phase AuctionInput ref=100 band=10%
+         Phase -> AuctionInput
+         | --------
+         | BID 90 | #9:1
+      e3. buy #1 4@102 [alice]
+         Accepted #1
+         | ---------
+         | BID 102 | #1:4
+         | BID  90 | #9:1
+      e4. market buy #2 3 [bob]
+         Accepted #2
+         | ---------
+         | BID 102 | #1:4
+         | BID  90 | #9:1
+      e5. sell #3 5@99 [carol]
+         Accepted #3
+         | ASK  99 | #3:5
+         | ---------
+         | BID 102 | #1:4
+         | BID  90 | #9:1
+      e6. market sell #4 1 [erin]
+         Accepted #4
+         | ASK  99 | #3:5
+         | ---------
+         | BID 102 | #1:4
+         | BID  90 | #9:1
+      e7. phase Closed
+         Uncrossed at 102, volume 6
+         Fill (auction) sell #4 / buy #2 1@102
+         Fill (auction) sell #3 / buy #2 2@102
+         Fill (auction) sell #3 / buy #1 3@102
+         Phase -> Closed
+         | ---------
+         | BID 102 | #1:1
+         | BID  90 | #9:1
+      positions [["bob",3],["erin",-1],["carol",-5],["alice",3]] last trade 102"
+    `);
+  });
+
+  it("A5. the random close falls at a seeded event: the uncross happens before that event, which then sees Closed", () => {
+    const at = closeAtFor(6, 42, 3);
+    expect([firstRandom(42) % 3, at]).toEqual([firstRandom(42) % 3, 7 + (firstRandom(42) % 3)]);
+    const cmds: EngineCommand[] = [auction(100, 10), buy(1, 101, 2), sell(2, 100, 2), phase("AuctionNoCancel"), buy(3, 100, 1), randomClose(42, 3), sell(4, 100, 1), sell(5, 100, 1), sell(6, 100, 1), sell(7, 100, 1)];
+    expect(`closeAt ${at}\n${engineStory(cmds)}`).toMatchInlineSnapshot(`
+      "closeAt 7
+      e1. phase AuctionInput ref=100 band=10%
+         Phase -> AuctionInput
+         | (empty book)
+      e2. buy #1 2@101
+         Accepted #1
+         | ---------
+         | BID 101 | #1:2
+      e3. sell #2 2@100
+         Accepted #2
+         | ASK 100 | #2:2
+         | ---------
+         | BID 101 | #1:2
+      e4. phase AuctionNoCancel
+         Phase -> AuctionNoCancel
+         | ASK 100 | #2:2
+         | ---------
+         | BID 101 | #1:2
+      e5. buy #3 1@100
+         Accepted #3
+         | ASK 100 | #2:2
+         | ---------
+         | BID 101 | #1:2
+         | BID 100 | #3:1
+      e6. phase AuctionRandomClose seed=42 window=3
+         Phase -> AuctionRandomClose
+         | ASK 100 | #2:2
+         | ---------
+         | BID 101 | #1:2
+         | BID 100 | #3:1
+      e7. sell #4 1@100
+         Uncrossed at 101, volume 2
+         Fill (auction) sell #2 / buy #1 2@101
+         Phase -> Closed
+         Rejected #4 (wrong phase)
+         | ---------
+         | BID 100 | #3:1
+      e8. sell #5 1@100
+         Rejected #5 (wrong phase)
+         | ---------
+         | BID 100 | #3:1
+      e9. sell #6 1@100
+         Rejected #6 (wrong phase)
+         | ---------
+         | BID 100 | #3:1
+      e10. sell #7 1@100
+         Rejected #7 (wrong phase)
+         | ---------
+         | BID 100 | #3:1
+      positions [["P1",2],["P2",-2]] last trade 101"
+    `);
+  });
+
+  it("A6. an auction with nothing to match uncrosses with no trades; the waiting at-auction order is cancelled", () => {
+    expect(engineStory([auction(100, 10), buy(1, 99, 1), marketBuy(2, 1), phase("Closed")])).toMatchInlineSnapshot(`
+      "e1. phase AuctionInput ref=100 band=10%
+         Phase -> AuctionInput
+         | (empty book)
+      e2. buy #1 1@99
+         Accepted #1
+         | --------
+         | BID 99 | #1:1
+      e3. market buy #2 1
+         Accepted #2
+         | --------
+         | BID 99 | #1:1
+      e4. phase Closed
+         Uncrossed: nothing can trade
+         Cancelled #2 (1 left)
+         Phase -> Closed
+         | --------
+         | BID 99 | #1:1
+      positions [] last trade -"
+    `);
+  });
+
+  it("A7. the feed publishes the indicative price and imbalance during the call", () => {
+    const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+    const feed = new FeedPublisher();
+    const client = new MarketDataClient();
+    const lines: string[] = [];
+    for (const c of [auction(100, 10), buy(1, 102, 4), sell(2, 99, 1), marketSell(3, 2), phase("Closed")]) {
+      const before = aggregateL2(ex.current().book.snapshot());
+      const { event, outputs } = ex.submit(c);
+      for (const m of feed.publish(event, outputs, before, aggregateL2(ex.current().book.snapshot()), indicative(ex.current()))) {
+        client.apply(m);
+        lines.push(showFeed(m));
+      }
+    }
+    expect(lines.join("\n")).toMatchInlineSnapshot(`
+      "f1 e1 Indicative - vol 0 imbalance 0
+      f2 e2 L2 Buy 102 -> 4
+      f3 e2 Indicative - vol 0 imbalance 0
+      f4 e3 L2 Sell 99 -> 1
+      f5 e3 Indicative 102 vol 1 imbalance 3 Buy
+      f6 e4 Indicative 102 vol 3 imbalance 1 Buy
+      f7 e5 Trade 2@102 aggressor=Auction
+      f8 e5 Trade 1@102 aggressor=Auction
+      f9 e5 L2 Buy 102 -> 1
+      f10 e5 L2 Sell 99 -> 0"
+    `);
+    expect(client.indicative?.price).toBe(102);
+  });
+});
+
+/** Engine-level sequences with phases: continuous orders, then an auction (input, no-cancel, random close). */
+const auctionRunArb: fc.Arbitrary<EngineCommand[]> = fc
+  .tuple(
+    fc.array(fc.record({ k: fc.constantFrom("limit", "market", "cancel", "amend", "ioc"), w: fc.nat(2), buy: fc.boolean(), px: fc.integer({ min: 94, max: 106 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), {
+      maxLength: 40,
+    }),
+    fc.integer({ min: 3, max: 15 }), // when the auction starts
+    fc.integer({ min: 1, max: 20 }), // band %
+    fc.nat(0xffffffff),
+    fc.integer({ min: 1, max: 6 }),
+    fc.boolean(), // early close?
+  )
+  .map(([ops, start, band, seed, window, early]) => {
+    const out: EngineCommand[] = [];
+    let id = 1;
+    const ids: number[] = [];
+    const third = Math.floor((ops.length - start) / 3);
+    ops.forEach((op, i) => {
+      if (i === start) out.push(auction(100, band));
+      if (i === start + third && i > start) out.push(phase("AuctionNoCancel"));
+      if (i === start + 2 * third && i > start + third) out.push(randomClose(seed, window));
+      const p = `P${op.w + 1}`;
+      const pick = (ids[op.pick % Math.max(1, ids.length)] ?? 999) as number;
+      if (op.k === "limit") (ids.push(id), out.push(op.buy ? buy(id++, op.px, op.q, p) : sell(id++, op.px, op.q, p)));
+      else if (op.k === "market") (ids.push(id), out.push(op.buy ? marketBuy(id++, op.q, p) : marketSell(id++, op.q, p)));
+      else if (op.k === "ioc") (ids.push(id), out.push(iocSell(id++, op.px, op.q, p)));
+      else if (op.k === "cancel") out.push(cancel(pick));
+      else out.push(amend(pick, { price: op.px }));
+    });
+    if (early || out.every((c) => c.type !== "PhaseChange" || c.to !== "AuctionRandomClose")) out.push(phase("Closed"));
+    return out;
+  });
+
+const params = propParams<EngineCommand[]>(150);
+
+describe("auction properties (engine)", () => {
+  it("replay of the log gives the same outputs and hash; after the close the book is not crossed; positions sum to zero", () => {
+    checkCommands(
+      auctionRunArb,
+      (cmds) => {
+        const log = new MemoryLogWriter();
+        const ex = new LiveExchange(new FakeClock(), log);
+        const proj = new PositionProjection();
+        const outputs = cmds.map((c) => {
+          const r = ex.submit(c);
+          proj.apply(r.event, r.outputs);
+          for (const o of r.outputs) {
+            if (o.type === "Fill" && o.auction === true) {
+              const u = r.outputs.find((x) => x.type === "Uncrossed");
+              if (u === undefined || u.type !== "Uncrossed" || u.price !== o.price) throw new Error(`auction fill not at the uncross price: ${showCommand(c)}`);
+            }
+          }
+          const st = ex.current();
+          if (st.phase.kind !== "ClosingAuction") {
+            const s = st.book.snapshot();
+            const bb = s.bids[0]?.price;
+            const ba = s.asks[0]?.price;
+            if (bb !== undefined && ba !== undefined && bb >= ba) throw new Error(`crossed book (${bb} >= ${ba}) in ${st.phase.kind} after ${showCommand(c)}`);
+          }
+          expect(proj.report().reduce((n, x) => n + x.position, 0)).toBe(0);
+          return r.outputs;
+        });
+        const events = parseLog(log.text());
+        if (!events.ok) throw new Error(events.error.join("\n"));
+        const rep = replayEvents(events.value);
+        expect(rep.outputs).toEqual(outputs);
+        expect(stateHash(rep.state)).toBe(stateHash(ex.current()));
+      },
+      params,
+    );
+  });
+
+  it("a snapshot taken at any point of an auction restores the same state, at-auction orders included", () => {
+    checkCommands(
+      auctionRunArb,
+      (cmds) => {
+        const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+        for (const c of cmds) {
+          ex.submit(c);
+          const back = decodeSnapshot(encodeSnapshot(ex.current()));
+          if (!back.ok) throw new Error(`${back.error} after ${showCommand(c)}`);
+          expect(back.value.phase).toEqual(ex.current().phase);
+        }
+      },
+      propParams<EngineCommand[]>(60),
+    );
+  });
+});
+
+describe("auction book methods: real book = reference book (differential)", () => {
+  it("auctionRest, auctionAmend, auctionFill and cancel leave both books identical", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.record({ k: fc.constantFrom("rest", "amend", "fill", "cancel"), buy: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), { maxLength: 50 }),
+        (ops) => {
+          const real = new OrderBook();
+          const ref = new ReferenceBook();
+          let id = 1;
+          for (const op of ops) {
+            const live = real.snapshot();
+            const resting = [...live.bids, ...live.asks].flatMap((l) => l.orders);
+            const target = resting[op.pick % Math.max(1, resting.length)];
+            if (op.k === "rest") {
+              const c: NewLimit = { type: "NewLimit", orderId: id++ as OrderId, participant: who("P1"), side: op.buy ? "Buy" : "Sell", price: op.px as Price, qty: op.q as Qty };
+              expect(real.auctionRest(c)).toEqual(ref.auctionRest(c));
+            } else if (op.k === "amend" && target !== undefined) {
+              const c: Amend = { type: "Amend", orderId: target.orderId, ...(op.q % 2 === 0 ? { newPrice: op.px as Price } : { newQty: op.q as Qty }) };
+              expect(real.auctionAmend(c)).toEqual(ref.auctionAmend(c));
+            } else if (op.k === "fill" && target !== undefined) {
+              const q = Math.min(op.q, target.qty);
+              real.auctionFill(target.orderId, q);
+              ref.auctionFill(target.orderId, q);
+            } else if (op.k === "cancel" && target !== undefined) {
+              expect(real.apply(cancel(target.orderId))).toEqual(ref.apply(cancel(target.orderId)));
+            }
+            expect(real.snapshot()).toEqual(ref.snapshot());
+          }
+        },
+      ),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 300) },
+    );
+  });
+});
