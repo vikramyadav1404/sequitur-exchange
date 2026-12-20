@@ -1,14 +1,34 @@
 // PURE ENGINE: step(state, event) -> { state, outputs }.
 // No clock, no randomness, no I/O. The same state + event always gives the same result.
+// The trading phase (D42) decides which commands are accepted; the closing auction (D43) collects
+// orders without matching and uncrosses them at one price.
 
+import { canonicalPhase, closeAtFor, bandFor, initialPhase, phaseName, transitionAllowed, type AtAuctionOrder, type TradingPhase } from "../auction/phase.js";
+import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import { OrderBook } from "../book/orderBook.js";
 import { afterOutputs, checkOrder, initialRisk, type RiskState } from "../risk/riskGate.js";
-import { assertNever, seqNo, type Output, type SeqNo, type SequencedEvent, type Side } from "../domain/types.js";
+import {
+  assertNever,
+  RejectReason,
+  seqNo,
+  type Amend,
+  type Cancel,
+  type NewOrder,
+  type OrderId,
+  type Output,
+  type PhaseChange,
+  type Price,
+  type Qty,
+  type SeqNo,
+  type SequencedEvent,
+  type Side,
+} from "../domain/types.js";
 
 export type EngineState = {
   readonly book: OrderBook;
   readonly lastSeq: SeqNo; // 0 = nothing processed yet
   readonly risk: RiskState; // pre-trade risk config, positions and last trade price (D32); never mutated
+  readonly phase: TradingPhase; // D42; never mutated (replaced)
 };
 
 export type StepResult = { readonly state: EngineState; readonly outputs: Output[] };
@@ -25,7 +45,7 @@ export class SequenceError extends Error {
 }
 
 export function initialState(): EngineState {
-  return { book: new OrderBook(), lastSeq: 0 as SeqNo, risk: initialRisk() };
+  return { book: new OrderBook(), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase() };
 }
 
 /**
@@ -33,54 +53,221 @@ export function initialState(): EngineState {
  * Use it when you need the old state afterwards (tests, what-if checks).
  */
 export function step(state: EngineState, event: SequencedEvent): StepResult {
-  return stepInPlace({ book: state.book.clone(), lastSeq: state.lastSeq, risk: state.risk }, event);
+  return stepInPlace({ ...state, book: state.book.clone() }, event);
 }
 
 /**
  * Same result as `step`, but takes ownership of `state` and updates its book in place
- * (no copy). The caller must not use the old `state` again. Used by the live exchange and replay.
+ * (no copy). The caller must not use the old `state` afterwards. Replay uses this.
  */
 export function stepInPlace(state: EngineState, event: SequencedEvent): StepResult {
   const expected = state.lastSeq + 1;
   if (event.seq !== expected) throw new SequenceError(expected, event.seq);
   const next = seqNo(event.seq);
   if (!next.ok) throw new Error(next.error); // unreachable: event.seq is a valid SeqNo
+  const m: Mutable = { book: state.book, risk: state.risk, phase: state.phase, outputs: [] };
+
+  // D42: the random close happens before the first event whose seq reaches closeAt.
+  if (m.phase.kind === "ClosingAuction" && m.phase.stage.kind === "RandomClose" && event.seq >= m.phase.stage.closeAt) {
+    runUncross(m);
+    m.phase = { kind: "Closed" };
+    m.outputs.push({ type: "PhaseChanged", phase: "Closed" });
+  }
+
   const cmd = event.command;
-  let risk = state.risk;
-  let outputs: Output[];
   switch (cmd.type) {
     case "ConfigSet":
       // D33: a config change produces no outputs; it only changes what later orders are checked against.
-      risk = { ...risk, config: cmd.config };
-      outputs = [];
+      m.risk = { ...m.risk, config: cmd.config };
+      break;
+    case "PhaseChange":
+      changePhase(m, cmd, event.seq);
       break;
     case "Cancel":
-      outputs = state.book.apply(cmd); // cancels are never blocked by risk
-      break;
+    case "Amend":
     case "NewLimit":
     case "NewMarket":
     case "NewIOC":
     case "NewFOK":
-    case "Amend": {
-      // D32: the gate runs in front of the book; a rejected order never reaches it (and burns no id).
-      const reason = checkOrder(risk, cmd, state.book);
-      if (reason !== undefined) {
-        outputs = [{ type: "Rejected", orderId: cmd.orderId, reason }];
-        break;
-      }
-      outputs = state.book.apply(cmd);
-      risk = afterOutputs(risk, outputs, takerSide(cmd, outputs), state.book);
+      orderCommand(m, cmd);
       break;
+    default:
+      return assertNever(cmd);
+  }
+  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase }, outputs: m.outputs };
+}
+
+type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; outputs: Output[] };
+
+const reject = (m: Mutable, orderId: OrderId, reason: RejectReason): void => {
+  m.outputs.push({ type: "Rejected", orderId, reason });
+};
+
+function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
+  const phase = m.phase;
+  switch (phase.kind) {
+    case "Continuous": {
+      if (cmd.type === "Cancel") {
+        m.outputs.push(...m.book.apply(cmd)); // cancels are never blocked by risk
+        return;
+      }
+      // D32: the gate runs in front of the book; a rejected order never reaches it (and burns no id).
+      const reason = checkOrder(m.risk, cmd, m.book);
+      if (reason !== undefined) return reject(m, cmd.orderId, reason);
+      const outputs = m.book.apply(cmd);
+      m.risk = afterOutputs(m.risk, outputs, takerSide(cmd, outputs), m.book);
+      m.outputs.push(...outputs);
+      return;
+    }
+    case "PreOpen":
+    case "Closed":
+      if (cmd.type === "Cancel") m.outputs.push(...m.book.apply(cmd));
+      else reject(m, cmd.orderId, RejectReason.WrongPhase);
+      return;
+    case "ClosingAuction":
+      auctionCommand(m, phase, cmd);
+      return;
+    default:
+      return assertNever(phase);
+  }
+}
+
+/** D42/D43: what the closing auction accepts. Nothing matches here; the uncross does that. */
+function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "ClosingAuction" }>, cmd: NewOrder | Cancel | Amend): void {
+  const input = phase.stage.kind === "Input";
+  const [lo, hi] = phase.stage.kind === "Input" ? phase.band : [phase.stage.lo, phase.stage.hi];
+  const extraOpen = (p: string, side: Side) => phase.atAuction.filter((o) => o.participant === p && o.side === side).reduce((n, o) => n + o.qty, 0);
+  switch (cmd.type) {
+    case "NewIOC":
+    case "NewFOK":
+      return reject(m, cmd.orderId, RejectReason.WrongPhase);
+    case "Cancel": {
+      if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
+      const at = phase.atAuction.find((o) => o.orderId === cmd.orderId);
+      if (at === undefined) {
+        m.outputs.push(...m.book.apply(cmd)); // a cancel never matches
+        return;
+      }
+      m.phase = { ...phase, atAuction: phase.atAuction.filter((o) => o !== at) };
+      m.outputs.push({ type: "Cancelled", orderId: at.orderId, remainingQty: at.qty as Qty });
+      return;
+    }
+    case "Amend": {
+      if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
+      if (cmd.newPrice !== undefined && (cmd.newPrice < lo || cmd.newPrice > hi)) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
+      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      if (reason !== undefined) return reject(m, cmd.orderId, reason);
+      m.outputs.push(...m.book.auctionAmend(cmd)); // at-auction orders are not in the book: "unknown orderId"
+      return;
+    }
+    case "NewLimit": {
+      if (cmd.postOnly === true) return reject(m, cmd.orderId, RejectReason.WrongPhase);
+      if (cmd.price < lo || cmd.price > hi) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
+      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      if (reason !== undefined) return reject(m, cmd.orderId, reason);
+      m.outputs.push(...m.book.auctionRest(cmd));
+      return;
+    }
+    case "NewMarket": {
+      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      if (reason !== undefined) return reject(m, cmd.orderId, reason);
+      if (!m.book.reserveId(cmd.orderId, cmd.participant)) return reject(m, cmd.orderId, RejectReason.DuplicateOrderId);
+      const order: AtAuctionOrder = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, qty: cmd.qty };
+      m.phase = { ...phase, atAuction: [...phase.atAuction, order] };
+      m.outputs.push({ type: "Accepted", orderId: cmd.orderId });
+      return;
     }
     default:
       return assertNever(cmd);
   }
-  return { state: { book: state.book, lastSeq: next.value, risk }, outputs };
+}
+
+function changePhase(m: Mutable, cmd: PhaseChange, seq: number): void {
+  const from = phaseName(m.phase);
+  if (!transitionAllowed(from, cmd.to)) {
+    m.outputs.push({ type: "PhaseChangeRejected", from, to: cmd.to });
+    return;
+  }
+  const phase = m.phase;
+  switch (cmd.to) {
+    case "PreOpen":
+    case "Continuous":
+      m.phase = { kind: cmd.to };
+      break;
+    case "AuctionInput":
+      m.phase = { kind: "ClosingAuction", stage: { kind: "Input" }, referencePrice: cmd.referencePrice, band: bandFor(cmd.referencePrice, cmd.bandPercent), atAuction: [] };
+      break;
+    case "AuctionNoCancel": {
+      if (phase.kind !== "ClosingAuction") throw new Error("unreachable: transition table"); // checked above
+      // New limits must lie between the lowest ask and the highest bid at the end of Input (D42).
+      const snap = m.book.snapshot();
+      const lowAsk = snap.asks[0]?.price;
+      const highBid = snap.bids[0]?.price;
+      const [lo, hi] = lowAsk === undefined || highBid === undefined ? phase.band : [Math.min(lowAsk, highBid) as Price, Math.max(lowAsk, highBid) as Price];
+      m.phase = { ...phase, stage: { kind: "NoCancel", lo, hi } };
+      break;
+    }
+    case "AuctionRandomClose": {
+      if (phase.kind !== "ClosingAuction" || phase.stage.kind !== "NoCancel") throw new Error("unreachable: transition table");
+      m.phase = { ...phase, stage: { kind: "RandomClose", lo: phase.stage.lo, hi: phase.stage.hi, closeAt: closeAtFor(seq, cmd.seed, cmd.window) } };
+      break;
+    }
+    case "Closed":
+      if (phase.kind === "ClosingAuction") runUncross(m); // an early close uncrosses now
+      m.phase = { kind: "Closed" };
+      break;
+    default:
+      return assertNever(cmd);
+  }
+  m.outputs.push({ type: "PhaseChanged", phase: cmd.to });
+}
+
+/** The orders taking part in the auction, each side in priority order: at-auction first, then the book (best price, FIFO). */
+export function auctionQueues(book: OrderBook, atAuction: readonly AtAuctionOrder[]): { buys: AuctionOrder[]; sells: AuctionOrder[] } {
+  const snap = book.snapshot();
+  const fromBook = (levels: typeof snap.bids) => levels.flatMap((l) => l.orders.map((o) => ({ orderId: o.orderId, price: l.price, qty: o.qty as number })));
+  const market = (side: Side) => atAuction.filter((o) => o.side === side).map((o) => ({ orderId: o.orderId, price: undefined, qty: o.qty }));
+  return { buys: [...market("Buy"), ...fromBook(snap.bids)], sells: [...market("Sell"), ...fromBook(snap.asks)] };
+}
+
+/** What the auction would do right now (for the indicative price on the feed); undefined outside the auction. */
+export function indicative(state: EngineState): UncrossResult | undefined {
+  const p = state.phase;
+  if (p.kind !== "ClosingAuction") return undefined;
+  const { buys, sells } = auctionQueues(state.book, p.atAuction);
+  return uncross(buys, sells, p.referencePrice);
+}
+
+/** D43: uncross at one price, fill, cancel what is left of the at-auction orders. */
+function runUncross(m: Mutable): void {
+  const phase = m.phase;
+  if (phase.kind !== "ClosingAuction") return;
+  const { buys, sells } = auctionQueues(m.book, phase.atAuction);
+  const r = uncross(buys, sells, phase.referencePrice);
+  const outputs: Output[] = [{ type: "Uncrossed", price: r.price, volume: r.volume }];
+  const atAuctionLeft = new Map(phase.atAuction.map((o) => [o.orderId, o.qty]));
+  for (const f of r.fills) {
+    outputs.push({ type: "Fill", makerId: f.sellId, takerId: f.buyId, price: r.price as Price, qty: f.qty, auction: true });
+    for (const id of [f.sellId, f.buyId]) {
+      const left = atAuctionLeft.get(id);
+      if (left === undefined) m.book.auctionFill(id, f.qty);
+      else atAuctionLeft.set(id, left - f.qty);
+    }
+  }
+  for (const o of phase.atAuction) {
+    const left = atAuctionLeft.get(o.orderId) as number;
+    if (left > 0) outputs.push({ type: "Cancelled", orderId: o.orderId, remainingQty: left as Qty });
+  }
+  m.risk = afterOutputs(m.risk, outputs, undefined, m.book);
+  m.phase = { ...phase, atAuction: [] };
+  m.outputs.push(...outputs);
 }
 
 /** Side of the aggressing order: the new order's side, or the amended order's side (from Amended). */
-function takerSide(cmd: SequencedEvent["command"], outputs: readonly Output[]): Side | undefined {
+function takerSide(cmd: NewOrder | Amend, outputs: readonly Output[]): Side | undefined {
   if (cmd.type === "Amend") return outputs.find((o) => o.type === "Amended")?.side;
-  if (cmd.type === "Cancel" || cmd.type === "ConfigSet") return undefined;
   return cmd.side;
 }
+
+/** Canonical form of the phase for the state hash (re-exported for replay). */
+export { canonicalPhase };

@@ -159,7 +159,26 @@ export type RiskConfig = RiskLimits & {
 export type ConfigSet = { readonly type: "ConfigSet"; readonly config: RiskConfig };
 
 /** Everything the sequencer can put in the log: order commands and control commands. */
-export type EngineCommand = Command | ConfigSet;
+// ---------- Trading phases (D42) ----------
+
+/**
+ * Move the market to another trading phase. Logged like any command, so replay is exact.
+ * - AuctionInput carries the auction's reference price and the stage-1 band in whole percent.
+ * - AuctionRandomClose carries the seed of the random close and the window (in events) it falls in.
+ */
+export type PhaseChange =
+  | { readonly type: "PhaseChange"; readonly to: "PreOpen" }
+  | { readonly type: "PhaseChange"; readonly to: "Continuous" }
+  | { readonly type: "PhaseChange"; readonly to: "AuctionInput"; readonly referencePrice: Price; readonly bandPercent: number }
+  | { readonly type: "PhaseChange"; readonly to: "AuctionNoCancel" }
+  | { readonly type: "PhaseChange"; readonly to: "AuctionRandomClose"; readonly seed: number; readonly window: number }
+  | { readonly type: "PhaseChange"; readonly to: "Closed" };
+
+export type PhaseName = PhaseChange["to"];
+export const PHASE_NAMES: readonly PhaseName[] = ["PreOpen", "Continuous", "AuctionInput", "AuctionNoCancel", "AuctionRandomClose", "Closed"];
+
+/** Everything the sequencer can put in the log: order commands and control commands. */
+export type EngineCommand = Command | ConfigSet | PhaseChange;
 
 /** Commands that create a new order (everything except Cancel). */
 export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
@@ -177,6 +196,8 @@ export const RejectReason = {
   RiskMaxOrderQty: "risk: order qty above limit",
   RiskPriceCollar: "risk: price outside collar",
   RiskPosition: "risk: position limit",
+  WrongPhase: "wrong phase",
+  OutsideAuctionLimit: "outside auction price limit",
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
 
@@ -193,6 +214,8 @@ export type Fill = {
   readonly takerId: OrderId;
   readonly price: Price;
   readonly qty: Qty;
+  /** An auction fill (D43): there is no aggressor; makerId is the sell order, takerId the buy order. */
+  readonly auction?: true;
 };
 
 export type Cancelled = {
@@ -220,7 +243,14 @@ export type Reduced = {
   readonly remainingQty: Qty;
 };
 
-export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced;
+/** The market moved to another phase (D42). */
+export type PhaseChanged = { readonly type: "PhaseChanged"; readonly phase: PhaseName };
+/** A PhaseChange that is not allowed from the current phase; nothing changed. */
+export type PhaseChangeRejected = { readonly type: "PhaseChangeRejected"; readonly from: PhaseName; readonly to: PhaseName };
+/** The closing auction uncrossed at `price` with `volume` lots (price null and volume 0: nothing could trade) (D43). */
+export type Uncrossed = { readonly type: "Uncrossed"; readonly price: Price | null; readonly volume: number };
+
+export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced | PhaseChanged | PhaseChangeRejected | Uncrossed;
 
 // ---------- Sequenced events (what the log stores and the engine consumes) ----------
 

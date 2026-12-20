@@ -22,6 +22,7 @@ import {
   RejectReason,
   type Amend,
   type Cancel,
+  type NewLimit,
   type Command,
   type NewOrder,
   type OrderId,
@@ -265,6 +266,51 @@ export class OrderBook implements Book {
     const r = this.sweep({ orderId, participant, side, limit: price, stp: DEFAULT_STP }, qty, outputs);
     if (r.remaining > 0) this.addResting(orderId, participant, side, price, resize(state, r.remaining, r.filled), postOnly);
     return outputs;
+  }
+
+  // ---------- closing auction (D43): orders rest without matching; the engine uncrosses ----------
+
+  /** Burn an id for an order that does not rest in the book (an at-auction order). False if already used. */
+  reserveId(id: OrderId, participant: ParticipantId): boolean {
+    if (this.usedIds.has(id)) return false;
+    this.usedIds.set(id, participant);
+    return true;
+  }
+
+  /** Add an auction limit order at the tail of its level WITHOUT matching (the book may become crossed). */
+  auctionRest(cmd: NewLimit): Output[] {
+    if (!this.reserveId(cmd.orderId, cmd.participant)) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
+    this.addResting(cmd.orderId, cmd.participant, cmd.side, cmd.price, resting(cmd.qty), undefined);
+    return [{ type: "Accepted", orderId: cmd.orderId }];
+  }
+
+  /** Amend during the auction: same rules as D29 for the queue place, but never matches. */
+  auctionAmend(cmd: Amend): Output[] {
+    const node = this.byId.get(cmd.orderId);
+    if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const oldQty = node.state.remaining;
+    const price = cmd.newPrice ?? node.price;
+    const qty: number = cmd.newQty ?? oldQty;
+    if (price === node.price && qty <= oldQty) {
+      node.level.totalQty -= oldQty - qty;
+      node.state = resize(node.state, qty);
+    } else {
+      const { orderId, participant, side, state, postOnly } = node;
+      node.level.totalQty -= oldQty;
+      this.removeNode(node);
+      this.addResting(orderId, participant, side, price, resize(state, qty), postOnly);
+    }
+    return [{ type: "Amended", orderId: cmd.orderId, side: node.side, price, qty: qty as Qty }];
+  }
+
+  /** Take `qty` lots off a resting order in an uncross (it must be resting and have that much). */
+  auctionFill(id: OrderId, qty: number): void {
+    const node = this.byId.get(id);
+    if (node === undefined) throw new Error(`auction fill of #${id}, which is not resting`);
+    node.level.totalQty -= qty;
+    const next = fillState(node.state, qty);
+    if (next.kind === "Filled") this.removeNode(node);
+    else node.state = next;
   }
 
   // ---------- structure helpers ----------

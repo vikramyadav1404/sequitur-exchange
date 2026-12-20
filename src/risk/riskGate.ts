@@ -49,8 +49,16 @@ function openQty(book: OrderBook, participant: ParticipantId, side: Side, except
   return sum;
 }
 
-/** Returns the reject reason, or undefined if the order may go to the book. */
-export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook): RejectReason | undefined {
+/**
+ * Returns the reject reason, or undefined if the order may go to the book. `extraOpen` adds open qty the
+ * book does not hold (at-auction orders waiting for the uncross, D43).
+ */
+export function checkOrder(
+  risk: RiskState,
+  cmd: NewOrder | Amend,
+  book: OrderBook,
+  extraOpen: (participant: ParticipantId, side: Side) => number = () => 0,
+): RejectReason | undefined {
   let participant: ParticipantId;
   let side: Side;
   let qty: number;
@@ -81,7 +89,7 @@ export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBo
 
   if (limits.maxAbsPosition !== undefined) {
     const pos = risk.positions.get(participant) ?? 0;
-    const open = openQty(book, participant, side, except);
+    const open = openQty(book, participant, side, except) + extraOpen(participant, side);
     const worst = side === "Buy" ? pos + open + qty : pos - open - qty;
     if (Math.abs(worst) > limits.maxAbsPosition) return RejectReason.RiskPosition;
   }
@@ -97,12 +105,14 @@ export function afterOutputs(risk: RiskState, outputs: readonly Output[], takerS
   let last = risk.lastTradePrice;
   for (const o of outputs) {
     if (o.type !== "Fill") continue;
-    if (takerSide === undefined) throw new Error("a Fill without a taker side"); // impossible by construction
+    // An auction fill has no aggressor; by convention takerId is the buy order (D43).
+    const side = o.auction === true ? "Buy" : takerSide;
+    if (side === undefined) throw new Error("a Fill without a taker side"); // impossible by construction
     const taker = book.ownerOf(o.takerId);
     const maker = book.ownerOf(o.makerId);
     if (taker === undefined || maker === undefined) throw new Error(`unknown owner for fill ${o.makerId}/${o.takerId}`);
     positions ??= new Map(risk.positions);
-    const signed = takerSide === "Buy" ? o.qty : -o.qty;
+    const signed = side === "Buy" ? o.qty : -o.qty;
     bump(positions, taker, signed);
     bump(positions, maker, -signed);
     last = o.price;

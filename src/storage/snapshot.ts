@@ -9,6 +9,7 @@
 // Written as: temp file -> fsync -> rename -> fsync the directory, so a crash leaves either the old
 // set of snapshots or the new complete one, never a half-written snapshot under the real name.
 
+import { phaseFromCanonical } from "../auction/phase.js";
 import { OrderBook } from "../book/orderBook.js";
 import type { EngineState } from "../engine/engine.js";
 import { canonicalState, stateHash } from "../replay/replay.js";
@@ -70,6 +71,7 @@ type Canonical = {
   asks: [number, (string | number)[][]][];
   usedIds: number[];
   risk: { config: [number | null, number | null, number | null, [string, number | null, number | null][]]; positions: [string, number][]; lastTradePrice: number | null };
+  phase: unknown;
 };
 
 /** Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. */
@@ -109,7 +111,7 @@ export function decodeSnapshot(text: string): Result<EngineState> {
       positions: new Map(c.risk.positions.map(([p, n]) => [p as ParticipantId, n])),
       lastTradePrice: c.risk.lastTradePrice === null ? undefined : (c.risk.lastTradePrice as Price),
     };
-    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk };
+    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase) };
     // The rebuilt state must hash to the same value, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");
     return ok(state);

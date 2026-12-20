@@ -214,7 +214,7 @@ describe("risk properties", () => {
         const owner = c.type === "Amend" ? ex.current().book.restingOrder(c.orderId)?.participant : undefined;
         const { outputs } = ex.submit(c);
         const first = outputs[0];
-        if (c.type !== "ConfigSet" && c.type !== "Cancel" && (first?.type === "Accepted" || first?.type === "Amended")) {
+        if (c.type !== "ConfigSet" && c.type !== "PhaseChange" && c.type !== "Cancel" && (first?.type === "Accepted" || first?.type === "Amended")) {
           const participant = c.type === "Amend" ? (owner as ParticipantId) : c.participant;
           const limits = limitsFor(cfg, participant);
           const qty = c.type === "Amend" ? first.type === "Amended" ? first.qty : 0 : c.qty;

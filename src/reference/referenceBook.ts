@@ -14,6 +14,7 @@ import {
   RejectReason,
   type Amend,
   type Cancel,
+  type NewLimit,
   type Command,
   type NewOrder,
   type OrderId,
@@ -199,6 +200,40 @@ export class ReferenceBook implements Book {
       this.resting.push({ ...order, price, remaining, arrival: this.nextArrival++ });
     }
     return outputs;
+  }
+
+  // ---------- closing auction (D43), written out plainly ----------
+
+  reserveId(id: OrderId): boolean {
+    if (this.usedIds.has(id)) return false;
+    this.usedIds.add(id);
+    return true;
+  }
+
+  auctionRest(cmd: NewLimit): Output[] {
+    if (!this.reserveId(cmd.orderId)) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
+    this.resting.push({ orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, price: cmd.price, remaining: cmd.qty, arrival: this.nextArrival++, postOnly: undefined });
+    return [{ type: "Accepted", orderId: cmd.orderId }];
+  }
+
+  auctionAmend(cmd: Amend): Output[] {
+    const order = this.resting.find((o) => o.orderId === cmd.orderId);
+    if (order === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const price = cmd.newPrice ?? order.price;
+    const qty = cmd.newQty ?? order.remaining;
+    if (price === order.price && qty <= order.remaining) order.remaining = qty;
+    else {
+      this.resting = this.resting.filter((o) => o !== order);
+      this.resting.push({ ...order, price, remaining: qty, arrival: this.nextArrival++ });
+    }
+    return [{ type: "Amended", orderId: cmd.orderId, side: order.side, price, qty: qty as Qty }];
+  }
+
+  auctionFill(id: OrderId, qty: number): void {
+    const order = this.resting.find((o) => o.orderId === id);
+    if (order === undefined) throw new Error(`auction fill of #${id}, which is not resting`);
+    order.remaining -= qty;
+    if (order.remaining === 0) this.resting = this.resting.filter((o) => o !== order);
   }
 
   /** Best order on the other side: best price first, then earliest arrival (D6). */

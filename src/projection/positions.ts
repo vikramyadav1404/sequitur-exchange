@@ -9,6 +9,7 @@
 //                    (p1 - p0) x q for a long lot and (p0 - p1) x q for a short lot.
 // FIFO keeps realised PnL an integer; average-cost accounting would make it a fraction.
 
+import { commandSide } from "../domain/aggressor.js";
 import type { OrderId, Output, ParticipantId, SequencedEvent, Side } from "../domain/types.js";
 
 type Lot = { readonly price: number; qty: number }; // qty > 0; the direction is the position's sign
@@ -31,15 +32,14 @@ export class PositionProjection {
   /** Fold in one event and the outputs the engine gave for it. */
   apply(event: SequencedEvent, outputs: readonly Output[]): void {
     const cmd = event.command;
-    if (cmd.type !== "Cancel" && cmd.type !== "Amend" && cmd.type !== "ConfigSet" && outputs[0]?.type === "Accepted") {
-      this.owners.set(cmd.orderId, cmd.participant);
-    }
-    const takerSide: Side | undefined =
-      cmd.type === "Amend" ? outputs.find((o) => o.type === "Amended")?.side : cmd.type === "Cancel" || cmd.type === "ConfigSet" ? undefined : cmd.side;
+    if ("participant" in cmd && outputs[0]?.type === "Accepted") this.owners.set(cmd.orderId, cmd.participant);
+    const cmdSide = commandSide(cmd, outputs);
     for (const o of outputs) {
       if (o.type !== "Fill") continue;
       const taker = this.owners.get(o.takerId);
       const maker = this.owners.get(o.makerId);
+      // An auction fill has no aggressor; by convention takerId is the buy order (D43).
+      const takerSide: Side | undefined = o.auction === true ? "Buy" : cmdSide;
       if (taker === undefined || maker === undefined || takerSide === undefined) throw new Error(`fill ${o.makerId}/${o.takerId} with unknown owner or side`);
       const q = takerSide === "Buy" ? o.qty : -o.qty;
       this.trade(taker, q, o.price);

@@ -1,0 +1,108 @@
+// CLOSING-AUCTION UNCROSS (D43), modelled on HKEX's Closing Auction Session (not an exact copy). Pure.
+//
+// Candidates: every limit price in the book, plus the reference price.
+// Clearing price, chosen in this order:
+//   1. maximum executable volume, where volume(p) = min(demand(p), supply(p)),
+//      demand(p) = at-auction buys + buy limits >= p, supply(p) = at-auction sells + sell limits <= p;
+//   2. tie -> minimum |surplus| (surplus = demand - supply);
+//   3. tie -> market pressure: if every tied price has buy surplus, the highest price; if every one has
+//      sell surplus, the lowest price;
+//   4. otherwise -> the price closest to the reference price (equidistant: the lower one).
+// Volume 0 everywhere: no uncross.
+// Allocation at the clearing price: at-auction orders first (arrival order), then limit orders by price
+// (best first) and arrival (FIFO). Buys and sells are paired greedily, so at most one order per side is
+// partially filled. Every fill is at the clearing price.
+
+import type { OrderId, Price, Qty, Side } from "../domain/types.js";
+
+/** One order taking part in the auction. `price` undefined = at-auction (market) order. Lists are in priority order. */
+export type AuctionOrder = { readonly orderId: OrderId; readonly price: Price | undefined; readonly qty: number };
+
+export type UncrossResult = {
+  readonly price: Price | null;
+  readonly volume: number;
+  readonly surplus: number; // demand - supply at the price (0 when no uncross)
+  readonly fills: readonly { readonly sellId: OrderId; readonly buyId: OrderId; readonly qty: Qty }[];
+};
+
+const sumQty = (os: readonly AuctionOrder[]) => os.reduce((n, o) => n + o.qty, 0);
+
+/** Which candidate wins (rules 2-4), given the candidates with the maximum volume. Shared with the reference. */
+export function tieBreak(tied: readonly { price: number; surplus: number }[], referencePrice: number): number {
+  const minAbs = Math.min(...tied.map((c) => Math.abs(c.surplus)));
+  const left = tied.filter((c) => Math.abs(c.surplus) === minAbs);
+  if (left.length === 1) return (left[0] as { price: number }).price;
+  if (left.every((c) => c.surplus > 0)) return Math.max(...left.map((c) => c.price));
+  if (left.every((c) => c.surplus < 0)) return Math.min(...left.map((c) => c.price));
+  const dist = Math.min(...left.map((c) => Math.abs(c.price - referencePrice)));
+  return Math.min(...left.filter((c) => Math.abs(c.price - referencePrice) === dist).map((c) => c.price));
+}
+
+/** `buys`/`sells` are each in priority order: at-auction orders first, then limits best price first, FIFO. */
+export function uncross(buys: readonly AuctionOrder[], sells: readonly AuctionOrder[], referencePrice: Price): UncrossResult {
+  const mktBuy = sumQty(buys.filter((o) => o.price === undefined));
+  const mktSell = sumQty(sells.filter((o) => o.price === undefined));
+  const bidLimits = buys.filter((o) => o.price !== undefined) as { orderId: OrderId; price: Price; qty: number }[];
+  const askLimits = sells.filter((o) => o.price !== undefined) as { orderId: OrderId; price: Price; qty: number }[];
+  const candidates = [...new Set<number>([referencePrice, ...bidLimits.map((o) => o.price), ...askLimits.map((o) => o.price)])].sort((a, b) => a - b);
+
+  // demand(p): walk candidates from high to low, adding bids whose price is >= p (bids sorted high->low).
+  const demand = new Map<number, number>();
+  const bidsDesc = [...bidLimits].sort((a, b) => b.price - a.price);
+  let d = mktBuy;
+  let i = 0;
+  for (let k = candidates.length - 1; k >= 0; k--) {
+    const p = candidates[k] as number;
+    while (i < bidsDesc.length && (bidsDesc[i] as { price: number }).price >= p) d += (bidsDesc[i++] as { qty: number }).qty;
+    demand.set(p, d);
+  }
+  // supply(p): walk candidates from low to high, adding asks whose price is <= p (asks sorted low->high).
+  const supply = new Map<number, number>();
+  const asksAsc = [...askLimits].sort((a, b) => a.price - b.price);
+  let s = mktSell;
+  let j = 0;
+  for (const p of candidates) {
+    while (j < asksAsc.length && (asksAsc[j] as { price: number }).price <= p) s += (asksAsc[j++] as { qty: number }).qty;
+    supply.set(p, s);
+  }
+
+  const scored = candidates.map((p) => {
+    const dp = demand.get(p) as number;
+    const sp = supply.get(p) as number;
+    return { price: p, volume: Math.min(dp, sp), surplus: dp - sp };
+  });
+  const maxVol = Math.max(...scored.map((c) => c.volume));
+  if (maxVol === 0) return { price: null, volume: 0, surplus: 0, fills: [] };
+  const price = tieBreak(scored.filter((c) => c.volume === maxVol), referencePrice) as Price;
+  const surplus = (scored.find((c) => c.price === price) as { surplus: number }).surplus;
+  return { price, volume: maxVol, surplus, fills: allocate(buys, sells, price, maxVol) };
+}
+
+/** Pair eligible buys and sells in priority order until `volume` lots are matched. */
+export function allocate(
+  buys: readonly AuctionOrder[],
+  sells: readonly AuctionOrder[],
+  price: Price,
+  volume: number,
+): { sellId: OrderId; buyId: OrderId; qty: Qty }[] {
+  const eligible = (os: readonly AuctionOrder[], side: Side) =>
+    os.filter((o) => o.price === undefined || (side === "Buy" ? o.price >= price : o.price <= price)).map((o) => ({ ...o, left: o.qty }));
+  const b = eligible(buys, "Buy");
+  const s = eligible(sells, "Sell");
+  const fills: { sellId: OrderId; buyId: OrderId; qty: Qty }[] = [];
+  let left = volume;
+  let x = 0;
+  let y = 0;
+  while (left > 0) {
+    const bo = b[x] as { orderId: OrderId; left: number };
+    const so = s[y] as { orderId: OrderId; left: number };
+    const q = Math.min(left, bo.left, so.left);
+    fills.push({ sellId: so.orderId, buyId: bo.orderId, qty: q as Qty });
+    bo.left -= q;
+    so.left -= q;
+    left -= q;
+    if (bo.left === 0) x++;
+    if (so.left === 0) y++;
+  }
+  return fills;
+}

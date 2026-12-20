@@ -3,7 +3,7 @@
 // messages and reports the gap (a real client would then request a snapshot to resync).
 
 import { err, ok, type Price, type Result } from "../domain/types.js";
-import type { FeedMessage, L2Book, Trade } from "./feed.js";
+import type { FeedMessage, Indicative, L2Book, Trade } from "./feed.js";
 
 export class MarketDataClient {
   private readonly bids = new Map<Price, number>();
@@ -11,6 +11,8 @@ export class MarketDataClient {
   private lastSeq = 0;
   private gap: string | undefined;
   readonly trades: Trade[] = [];
+  /** The latest indicative auction price, if the closing auction published one (D43). */
+  indicative: Indicative | undefined;
 
   apply(msg: FeedMessage): Result<void> {
     if (this.gap !== undefined) return err(`stale: ${this.gap}`);
@@ -29,6 +31,9 @@ export class MarketDataClient {
         else side.set(msg.price, msg.newTotalQty);
         break;
       }
+      case "Indicative":
+        this.indicative = msg;
+        break;
     }
     return ok(undefined);
   }

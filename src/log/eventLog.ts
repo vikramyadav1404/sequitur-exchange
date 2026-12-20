@@ -8,6 +8,8 @@
 // Optional fields (written only when set, so older v2 lines keep their exact bytes):
 //   NewLimit "postOnly":true (D28); "stp" on any new order (D30). NewFOK has the same fields as NewIOC (D27).
 //   Amend (D29): {"type":"Amend","orderId":1,"newPrice":101,"newQty":3} with at least one of the two.
+//   PhaseChange (D42): {"type":"PhaseChange","to":"AuctionInput","referencePrice":100,"bandPercent":10},
+//     {"type":"PhaseChange","to":"AuctionRandomClose","seed":7,"window":5}, or just "to" for the other phases.
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 // Keys are always written in the same order, so the same events always give the same bytes.
@@ -25,6 +27,7 @@ import {
   price,
   qty,
   seqNo,
+  PHASE_NAMES,
   STP_MODES,
   type Command,
   type EngineCommand,
@@ -89,6 +92,11 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
       break;
     case "ConfigSet":
       command = { type: c.type, config: encodeConfig(c.config) };
+      break;
+    case "PhaseChange":
+      command = { type: c.type, to: c.to };
+      if (c.to === "AuctionInput") Object.assign(command, { referencePrice: c.referencePrice, bandPercent: c.bandPercent });
+      if (c.to === "AuctionRandomClose") Object.assign(command, { seed: c.seed, window: c.window });
       break;
     default:
       return assertNever(c);
@@ -258,6 +266,7 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
   if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);
+  if (type === "PhaseChange" && version !== 1) return parsePhaseChange(raw);
   const who = version === 1 ? [] : ["participant"];
   const allowed: Record<string, readonly string[]> = {
     NewLimit: ["type", "orderId", ...who, "side", "price", "qty"],
@@ -312,6 +321,32 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
     return ok({ type: "NewLimit", ...base, postOnly: true, ...stp });
   }
   return ok({ type: type as "NewLimit" | "NewIOC" | "NewFOK", ...base, ...stp });
+}
+
+/** D42: {"type":"PhaseChange","to":...} plus referencePrice+bandPercent (AuctionInput) or seed+window (AuctionRandomClose). */
+function parsePhaseChange(raw: Record<string, unknown>): Result<EngineCommand> {
+  const to = raw["to"];
+  if (typeof to !== "string" || !(PHASE_NAMES as readonly string[]).includes(to)) return err(`to must be one of ${PHASE_NAMES.join(", ")}`);
+  const fields = ["type", "to", ...(to === "AuctionInput" ? ["referencePrice", "bandPercent"] : to === "AuctionRandomClose" ? ["seed", "window"] : [])];
+  const extra = Object.keys(raw).filter((k) => !fields.includes(k));
+  if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const missing = fields.filter((k) => !(k in raw));
+  if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
+  if (to === "AuctionInput") {
+    const p = num(raw["referencePrice"], price);
+    if (!p.ok) return p;
+    const b = raw["bandPercent"];
+    if (typeof b !== "number" || !Number.isSafeInteger(b) || b < 1 || b > 100) return err("bandPercent must be an integer from 1 to 100");
+    return ok({ type: "PhaseChange", to, referencePrice: p.value, bandPercent: b });
+  }
+  if (to === "AuctionRandomClose") {
+    const seed = raw["seed"];
+    if (typeof seed !== "number" || !Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) return err("seed must be an integer from 0 to 4294967295");
+    const w = positive(raw["window"], "window");
+    if (!w.ok) return w;
+    return ok({ type: "PhaseChange", to, seed, window: w.value });
+  }
+  return ok({ type: "PhaseChange", to } as EngineCommand);
 }
 
 function parseConfigSet(raw: Record<string, unknown>): Result<EngineCommand> {

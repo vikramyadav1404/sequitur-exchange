@@ -42,13 +42,19 @@ export function showOut(o: Output): string {
     case "Rejected":
       return `Rejected #${o.orderId} (${o.reason})`;
     case "Fill":
-      return `Fill #${o.makerId} <- #${o.takerId} ${o.qty}@${o.price}`;
+      return o.auction === true ? `Fill (auction) sell #${o.makerId} / buy #${o.takerId} ${o.qty}@${o.price}` : `Fill #${o.makerId} <- #${o.takerId} ${o.qty}@${o.price}`;
     case "Cancelled":
       return `Cancelled #${o.orderId} (${o.remainingQty} left)${o.selfMatch === true ? " [self-match]" : ""}`;
     case "Amended":
       return `Amended #${o.orderId} -> ${o.qty}@${o.price}`;
     case "Reduced":
       return `Reduced #${o.orderId} by ${o.by} (${o.remainingQty} left) [self-match]`;
+    case "PhaseChanged":
+      return `Phase -> ${o.phase}`;
+    case "PhaseChangeRejected":
+      return `PhaseChange ${o.from} -> ${o.to} rejected`;
+    case "Uncrossed":
+      return o.price === null ? "Uncrossed: nothing can trade" : `Uncrossed at ${o.price}, volume ${o.volume}`;
     default:
       return assertNever(o);
   }
@@ -56,9 +62,9 @@ export function showOut(o: Output): string {
 
 /** Feed message in one line, without noise fields. */
 export function showFeed(m: FeedMessage): string {
-  return m.type === "Trade"
-    ? `f${m.seq} e${m.eventSeq} Trade ${m.qty}@${m.price} aggressor=${m.aggressorSide}`
-    : `f${m.seq} e${m.eventSeq} L2 ${m.side} ${m.price} -> ${m.newTotalQty}`;
+  if (m.type === "Trade") return `f${m.seq} e${m.eventSeq} Trade ${m.qty}@${m.price} aggressor=${m.aggressorSide}`;
+  if (m.type === "Indicative") return `f${m.seq} e${m.eventSeq} Indicative ${m.price ?? "-"} vol ${m.volume} imbalance ${m.imbalance}${m.imbalanceSide === null ? "" : ` ${m.imbalanceSide}`}`;
+  return `f${m.seq} e${m.eventSeq} L2 ${m.side} ${m.price} -> ${m.newTotalQty}`;
 }
 
 const indent = (text: string, pad: string) => text.split("\n").map((l) => pad + l).join("\n");
@@ -75,7 +81,12 @@ export function story(book: Book, cmds: readonly Command[]): string {
 
 /** One line for any engine command (order commands as in showCmd, plus control commands). */
 export function showEngineCmd(c: EngineCommand): string {
-  return c.type === "ConfigSet" ? `config ${JSON.stringify(c.config)}` : showCmd(c);
+  if (c.type === "ConfigSet") return `config ${JSON.stringify(c.config)}`;
+  if (c.type === "PhaseChange") {
+    const extra = c.to === "AuctionInput" ? ` ref=${c.referencePrice} band=${c.bandPercent}%` : c.to === "AuctionRandomClose" ? ` seed=${c.seed} window=${c.window}` : "";
+    return `phase ${c.to}${extra}`;
+  }
+  return showCmd(c);
 }
 
 /**

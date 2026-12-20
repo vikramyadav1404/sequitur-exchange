@@ -48,11 +48,17 @@ describe("v1 records are still read", () => {
   it("examples/sample.ndjson (v1) still loads and replays to the regenerated checkpoints", () => {
     const events = readLog("examples/sample.ndjson");
     expect(events.ok && events.value.length).toBe(200);
-    if (events.ok) expect(events.value.every((e) => e.command.type === "Cancel" || e.command.type === "Amend" || e.command.type === "ConfigSet" || e.command.participant === LEGACY_PARTICIPANT)).toBe(true);
+    if (events.ok) expect(events.value.every((e) => !("participant" in e.command) || e.command.participant === LEGACY_PARTICIPANT)).toBe(true);
     const r = replay("examples/sample.ndjson", { checkpointEvery: 25 });
     const expected = readCheckpoints("examples/sample.checkpoints.ndjson");
     expect(expected).toHaveLength(8);
     expect(firstMismatch(expected, r.checkpoints)).toBeUndefined();
+  });
+
+  it("the v3-hash checkpoint file is kept too, and the current hash format differs from it", () => {
+    const old = readCheckpoints("examples/sample.checkpoints.v3.ndjson");
+    expect(old).toHaveLength(8);
+    expect(firstMismatch(old, replay("examples/sample.ndjson", { checkpointEvery: 25 }).checkpoints)).toContain("hash mismatch");
   });
 
   it("the v2-hash checkpoint file is kept too, and the current hash format differs from it", () => {

@@ -9,6 +9,7 @@
 // (amend to a new price, or more qty) is Removed then Added, because it lost its place.
 // Built from the book before and after each event, by order id - simple and obviously right.
 
+import { commandSide, fillAggressor } from "../domain/aggressor.js";
 import type { BookSnapshot } from "../domain/book.js";
 import type { OrderId, Output, Price, Qty, SeqNo, SequencedEvent, Side } from "../domain/types.js";
 import type { L2Book } from "./feed.js";
@@ -16,7 +17,7 @@ import type { L2Book } from "./feed.js";
 export type OrderAdded = { readonly type: "OrderAdded"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId; readonly side: Side; readonly price: Price; readonly qty: Qty };
 export type OrderReduced = { readonly type: "OrderReduced"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId; readonly qty: Qty };
 export type OrderRemoved = { readonly type: "OrderRemoved"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId };
-export type L3Trade = { readonly type: "Trade"; readonly seq: number; readonly eventSeq: SeqNo; readonly makerId: OrderId; readonly price: Price; readonly qty: Qty; readonly aggressorSide: Side };
+export type L3Trade = { readonly type: "Trade"; readonly seq: number; readonly eventSeq: SeqNo; readonly makerId: OrderId; readonly price: Price; readonly qty: Qty; readonly aggressorSide: Side | "Auction" };
 export type L3Message = OrderAdded | OrderReduced | OrderRemoved | L3Trade;
 
 type Where = { readonly side: Side; readonly price: Price; readonly qty: number };
@@ -36,12 +37,10 @@ export class L3Publisher {
     const msgs: L3Message[] = [];
     const eventSeq = event.seq;
     const cmd = event.command;
-    const amended = outputs.find((o) => o.type === "Amended");
-    const aggressorSide = cmd.type === "Cancel" || cmd.type === "ConfigSet" ? undefined : cmd.type === "Amend" ? amended?.side : cmd.side;
+    const side = commandSide(cmd, outputs);
     for (const o of outputs) {
       if (o.type !== "Fill") continue;
-      if (aggressorSide === undefined) throw new Error(`a ${cmd.type} produced a Fill without an aggressor`); // impossible by construction
-      msgs.push({ type: "Trade", seq: this.nextSeq++, eventSeq, makerId: o.makerId, price: o.price, qty: o.qty, aggressorSide });
+      msgs.push({ type: "Trade", seq: this.nextSeq++, eventSeq, makerId: o.makerId, price: o.price, qty: o.qty, aggressorSide: fillAggressor(o, side, cmd.type) });
     }
     const was = byId(before);
     const now = byId(after);

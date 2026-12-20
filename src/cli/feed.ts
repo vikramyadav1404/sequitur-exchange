@@ -2,7 +2,7 @@
 // Runs the log through the engine and prints the public market-data feed, one JSON message per line.
 // --level 2 (default): Trade + L2Update (price levels). --level 3: order-level messages (D36).
 
-import { initialState, stepInPlace } from "../engine/engine.js";
+import { indicative, initialState, stepInPlace } from "../engine/engine.js";
 import { readLog } from "../log/eventLog.js";
 import { aggregateL2, FeedPublisher } from "../marketdata/feed.js";
 import { L3Publisher } from "../marketdata/l3.js";
@@ -25,6 +25,6 @@ for (const event of events.value) {
   const r = stepInPlace(state, event);
   state = r.state;
   const after = state.book.snapshot();
-  const msgs = level === 2 ? l2.publish(event, r.outputs, aggregateL2(before), aggregateL2(after)) : l3.publish(event, r.outputs, before, after);
+  const msgs = level === 2 ? l2.publish(event, r.outputs, aggregateL2(before), aggregateL2(after), indicative(state)) : l3.publish(event, r.outputs, before, after);
   for (const m of msgs) console.log(JSON.stringify(m));
 }

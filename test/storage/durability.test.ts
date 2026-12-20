@@ -181,7 +181,7 @@ describe("snapshots (D40)", () => {
     expect(decodeSnapshot(with_({ lastSeq: 9 }))).toEqual({ ok: false, error: "lastSeq does not match the state" });
     // A state whose hash matches its text but whose bids are listed worst-first: the rebuilt book sorts
     // them, so it hashes differently and is not trusted.
-    const state = '{"lastSeq":2,"bids":[[99,[[2,1,"P1"]]],[100,[[1,2,"P1"]]]],"asks":[],"usedIds":[1,2],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null}}';
+    const state = '{"lastSeq":2,"bids":[[99,[[2,1,"P1"]]],[100,[[1,2,"P1"]]]],"asks":[],"usedIds":[1,2],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null},"phase":["Continuous"]}';
     expect(decodeSnapshot(with_({ state, hash: sha(state), owners: [], filled: [] }))).toEqual({ ok: false, error: "restored state hashes differently" });
     expect(decodeSnapshot(with_({ owners: 7 }))).toMatchObject({ ok: false, error: expect.stringMatching(/^unreadable snapshot: /) });
   });
