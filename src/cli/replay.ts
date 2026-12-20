@@ -4,11 +4,11 @@
 //   node dist/cli/replay.js <log> --every <n> --checkpoints-out <f> also write checkpoints (NDJSON)
 //   node dist/cli/replay.js <log> --verify <checkpoints> [--every <n>]   compare hashes, report first mismatch
 
-import { readFileSync, writeFileSync } from "node:fs";
 import { renderBook } from "../book/render.js";
 import { projectPositions, showPosition } from "../projection/positions.js";
 import { readLog } from "../log/eventLog.js";
 import { firstMismatch, replay, stateHash, type Checkpoint } from "../replay/replay.js";
+import { nodeFs } from "../storage/nodeFs.js";
 import { fail, intFlag, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["until", "every", "checkpoints-out", "verify"]);
@@ -39,7 +39,8 @@ if (events.ok) {
 
 const out = args.flags.get("checkpoints-out");
 if (out !== undefined) {
-  writeFileSync(out, result.checkpoints.map((c) => JSON.stringify(c) + "\n").join(""), "utf8");
+  nodeFs.create(out);
+  nodeFs.append(out, result.checkpoints.map((c) => JSON.stringify(c) + "\n").join(""));
   console.log(`wrote ${result.checkpoints.length} checkpoint(s) to ${out}`);
 }
 
@@ -55,7 +56,7 @@ if (verifyPath !== undefined) {
 }
 
 function readCheckpoints(path: string): Checkpoint[] {
-  return readFileSync(path, "utf8")
+  return (nodeFs.read(path) ?? fail(`no such file: ${path}`))
     .split("\n")
     .filter((l) => l.trim() !== "")
     .map((line, i) => {
