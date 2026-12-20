@@ -4,7 +4,8 @@
 // "your orders" straight from the engine's snapshot.
 
 import { LiveExchange } from "../../../src/exchange/liveExchange.js";
-import { MemoryLogWriter, parseLog } from "../../../src/log/eventLog.js";
+import { FileLogWriter, parseLog } from "../../../src/log/eventLog.js";
+import { MemoryFileSystem } from "../../../src/storage/fs.js";
 import { aggregateL2, FeedPublisher, type FeedMessage, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
 import { MarketDataClient } from "../../../src/marketdata/client.js";
 import { firstMismatch, replayEvents, stateHash, type Checkpoint, type ReplayResult } from "../../../src/replay/replay.js";
@@ -81,7 +82,13 @@ export function loadSampleCheckpoints(): Checkpoint[] {
 // ---------- live trading ----------
 
 export class LiveSession {
-  private readonly exchange = new LiveExchange(systemClock, new MemoryLogWriter(), CHECKPOINT_EVERY);
+  // The browser has no disk: the log goes to the in-memory file system (D37), with no fsync.
+  private readonly fs = (() => {
+    const fs = new MemoryFileSystem();
+    fs.create("session.ndjson");
+    return fs;
+  })();
+  private readonly exchange = new LiveExchange(systemClock, new FileLogWriter("session.ndjson", this.fs, { kind: "none" }), CHECKPOINT_EVERY);
   private readonly publisher = new FeedPublisher();
   private readonly client = new MarketDataClient();
   readonly history: HistoryEntry[] = [];

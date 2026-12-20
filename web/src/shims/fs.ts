@@ -1,6 +1,6 @@
-// The browser has no file system. The engine only touches node:fs inside the log
-// file helpers (FileLogWriter, readLog, createEmptyLog), which the web app never calls.
-// If one is called by mistake, fail loudly instead of doing something silent.
+// The browser has no file system. The engine reaches node:fs only through src/storage/nodeFs.ts
+// (D37), which the web app never calls: it uses MemoryFileSystem instead. If a node:fs function is
+// called by mistake, fail loudly instead of doing something silent.
 
 const noFs = (name: string) => (): never => {
   throw new Error(`${name} is not available in the browser`);
@@ -9,3 +9,12 @@ const noFs = (name: string) => (): never => {
 export const appendFileSync: (...args: unknown[]) => void = noFs("appendFileSync");
 export const readFileSync: (...args: unknown[]) => string = noFs("readFileSync");
 export const writeFileSync: (...args: unknown[]) => void = noFs("writeFileSync");
+export const closeSync: (...args: unknown[]) => void = noFs("closeSync");
+export const existsSync: (...args: unknown[]) => boolean = noFs("existsSync");
+export const fsyncSync: (...args: unknown[]) => void = noFs("fsyncSync");
+export const mkdirSync: (...args: unknown[]) => void = noFs("mkdirSync");
+export const openSync: (...args: unknown[]) => number = noFs("openSync");
+export const readdirSync: (...args: unknown[]) => string[] = noFs("readdirSync");
+export const renameSync: (...args: unknown[]) => void = noFs("renameSync");
+export const rmSync: (...args: unknown[]) => void = noFs("rmSync");
+export const truncateSync: (...args: unknown[]) => void = noFs("truncateSync");
