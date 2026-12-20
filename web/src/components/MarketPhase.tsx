@@ -8,12 +8,12 @@ import type { Indicative } from "../../../src/marketdata/feed.js";
 import { PHASE_LABELS, type PhaseForm } from "../exchange/session.js";
 
 const HELP: Record<PhaseName, string> = {
-  PreOpen: "Orders can be cancelled; new orders wait for continuous trading.",
+  PreOpen: "Only cancels are accepted; new orders are rejected until continuous trading.",
   Continuous: "Orders match as they arrive.",
   AuctionInput: "Orders rest without matching. Limits must be inside the band; market orders become at-auction orders. Cancel and amend allowed.",
   AuctionNoCancel: "Still no matching. No cancels or amends; new limits only between the lowest ask and the highest bid.",
   AuctionRandomClose: "Like no-cancel, but the auction closes by itself at a seeded event.",
-  Closed: "Nothing trades. The auction has uncrossed at one price.",
+  Closed: "Only cancels are accepted. If a closing auction ran, it uncrossed at one price.",
 };
 
 type Props = {
