@@ -45,6 +45,24 @@ Why an array and not a balanced tree: far less code, easy to check, and activity
 near the best price, where matching and removing the best level are O(1). The tree would only win for many new/emptied
 levels far from the touch.
 
+### Price-level index (`src/book/levelIndex.ts`, D45)
+
+The book talks to its levels only through `LevelIndex` (`get`, `add`, `delete`, `best`, `walk`, `size`),
+so the structure can be swapped. `SortedLevels` is the array above (default). `TickLadder` is an
+array of slots indexed by `price - lo` over a band chosen at construction, plus the index of the best
+occupied slot; prices outside the band live in a `SortedLevels` overflow.
+
+| Operation (tick ladder, price inside the band) | Cost | Why |
+|---|---|---|
+| Find / add / remove a level | O(1) | slot index = price - lo |
+| Best level | O(1) | tracked best slot (overflow above the band checked first) |
+| Remove the best level | O(gap) | scan slots towards worse prices to the next occupied one |
+| Memory | O(hi - lo) | one slot per tick in the band, used or not |
+
+`test/book/ladder.prop.test.ts` checks that both structures give identical outputs, snapshots and
+engine state hashes, and every BOOKS-driven test also runs on a ladder with a narrow band (98..102)
+so the overflow path is exercised too.
+
 ## 2. Determinism argument
 
 Same log in => same state out, because:

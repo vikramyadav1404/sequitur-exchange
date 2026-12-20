@@ -287,6 +287,33 @@ Minimal command sequence:
 Cause: invariant broken at step 3: cancel(#1)
 ```
 
+## How to measure
+
+`npm run bench` measures the matching core (`OrderBook.apply`) one command at a time:
+
+```bash
+npm run bench                                   # defaults: 200000 commands, depth 50, 5 runs, sorted array
+npm run bench -- --levels both                  # sorted array and tick ladder, same workload
+npm run bench -- --n 500000 --depth 200 --cancel-ratio 0.5 --cross-ratio 0.2 --seed 3 --runs 10 --warmup 3
+```
+
+How it works (`src/bench/workload.ts`, `src/cli/bench.ts`):
+
+- A seeded generator (mulberry32) builds the workload: a prefill that puts orders on every level of
+  both sides (`--depth` levels per side), then a measured stream of new limit orders and cancels.
+  `--cancel-ratio` is the share of cancels; `--cross-ratio` is the share of new orders priced to
+  trade on arrival. Same flags, same commands.
+- Every run starts from a fresh book with the same prefill. `--warmup` runs are not recorded, so
+  the JIT has compiled the hot paths before measuring.
+- Each command is timed with `process.hrtime.bigint()` and recorded in an HDR histogram
+  (`hdr-histogram-js`, 3 significant digits). The CLI prints p50, p99 and max per run and over all
+  runs, plus the CPU model, core count, OS and Node version.
+- Only the book is timed: no sequencer, log, feed or risk gate.
+
+The numbers depend on the machine, the Node version and whatever else is running, so this README
+lists none: run it and compare results from the same machine only. Timer overhead is part of
+every sample, and the max is usually a garbage-collection pause.
+
 ## Web app
 
 `web/` is a browser front end (Vite + React) for the same engine. It imports the code in `src/`
@@ -329,6 +356,13 @@ incoming order, U = order ids accepted so far.
   becomes the best, O(L) in the worst case. Removing an emptied best level is O(1); removing any
   other emptied level is O(L) in the worst case. A balanced tree would make adding and removing
   levels O(log L), at the cost of more code. (D11)
+- **Tick ladder as a second level structure**: `new OrderBook({ kind: "ladder", lo, hi })` keeps
+  levels in an array indexed by price over the band [lo, hi] and tracks the best occupied slot.
+  Finding, adding and removing a level is O(1); when the best level empties, the next one is found
+  by scanning towards worse prices, which costs the gap to it. Prices outside the band go to a
+  sorted-array overflow, so every price still works. The cost is memory for the whole band and a
+  band chosen up front. The sorted array stays the default; both sit behind one `LevelIndex`
+  interface and a differential test keeps their outputs and hashes identical. (D45)
 - **Result values vs exceptions**: bad input becomes a `Rejected` output or a `Result` error;
   exceptions are only for broken system assumptions (sequence gaps). (D2, D13)
 - **Pure `step` vs in-place**: `step` copies the book so it never mutates its input;
@@ -343,12 +377,13 @@ incoming order, U = order ids accepted so far.
 
 - Single process, single symbol. No networking, no auth, no risk checks.
 - The log is not fsync'd; a crash could lose the last lines.
-- Adding or removing a non-best price level is O(L) in the worst case (array insert/remove shifts entries).
+- With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
+  (array insert/remove shifts entries). The tick ladder avoids that inside its band.
 - The state hash sorts every order id ever accepted: O(R + U log U). U only grows, so checkpoints
   get slower as the log gets longer.
 - The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.
 - Used order ids are kept forever (to reject reuse), so that set only grows.
-- No performance measurements are included; speed was not a goal of this version.
+- No performance numbers are published; `npm run bench` measures on your machine (see How to measure).
 
 ## Layout
 
