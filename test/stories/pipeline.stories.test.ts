@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { initialState, SequenceError, stepInPlace } from "../../src/engine/engine.js";
 import { LiveExchange } from "../../src/exchange/liveExchange.js";
-import { encodeEvent, MemoryLogWriter, parseEventLine, parseLog } from "../../src/log/eventLog.js";
+import { encodeEventV2, MemoryLogWriter, parseEventLine, parseLog } from "../../src/log/eventLog.js";
 import { MarketDataClient } from "../../src/marketdata/client.js";
 import { aggregateL2, FeedPublisher } from "../../src/marketdata/feed.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
@@ -140,7 +140,7 @@ describe("log and engine stories", () => {
     const line = '{"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"side":"Buy","price":104,"qty":7}}';
     const r = parseEventLine(line);
     if (!r.ok) throw new Error(r.error);
-    expect([`read:    ${JSON.stringify(r.value)}`, `written: ${encodeEvent(r.value)}`].join("\n")).toMatchInlineSnapshot(`
+    expect([`read:    ${JSON.stringify(r.value)}`, `written: ${encodeEventV2(r.value)}`].join("\n")).toMatchInlineSnapshot(`
       "read:    {"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"legacy","side":"Buy","price":104,"qty":7}}
       written: {"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"legacy","side":"Buy","price":104,"qty":7}}"
     `);

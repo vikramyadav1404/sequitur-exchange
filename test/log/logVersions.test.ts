@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { encodeEvent, LEGACY_PARTICIPANT, parseEventLine, parseLog, readLog } from "../../src/log/eventLog.js";
+import { encodeEvent, encodeEventV2, LEGACY_PARTICIPANT, parseEventLine, parseLog, readLog } from "../../src/log/eventLog.js";
 import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.js";
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
@@ -68,13 +68,13 @@ describe("v1 records are still read", () => {
   });
 });
 
-describe("v2 is what the writer writes", () => {
-  it("every record starts with v:2 and round-trips (property)", () => {
+describe("v2 encoding (the body of every v3 record)", () => {
+  it("every record the writer writes is v3 with a checksum, and round-trips (property)", () => {
     checkCommands(commandsArb(), (cmds) => {
       const log = new MemoryLogWriter();
       const seq = new Sequencer(new FakeClock(0, 2), log);
       const written = cmds.map((c) => seq.sequence(c));
-      expect(log.lines.every((l) => l.startsWith('{"v":2,'))).toBe(true);
+      expect(log.lines.every((l) => l.startsWith('{"v":3,') && /,"crc":"[0-9a-f]{8}"\}$/.test(l))).toBe(true);
       const back = parseLog(log.text());
       if (!back.ok) throw new Error(back.error.join("\n"));
       expect(back.value).toEqual(written);
@@ -84,8 +84,8 @@ describe("v2 is what the writer writes", () => {
   it("a v1 event re-encoded is written as v2 with the legacy participant", () => {
     const r = parseEventLine('{"seq":3,"ts":1,"command":{"type":"NewMarket","orderId":4,"side":"Sell","qty":2}}');
     if (!r.ok) throw new Error(r.error);
-    expect(encodeEvent(r.value)).toBe('{"v":2,"seq":3,"ts":1,"command":{"type":"NewMarket","orderId":4,"participant":"legacy","side":"Sell","qty":2}}');
-    expect(encodeEvent({ seq: 1 as never, ts: 0, command: buy(1, 100, 1, "alice") })).toContain('"participant":"alice"');
+    expect(encodeEventV2(r.value)).toBe('{"v":2,"seq":3,"ts":1,"command":{"type":"NewMarket","orderId":4,"participant":"legacy","side":"Sell","qty":2}}');
+    expect(encodeEventV2({ seq: 1 as never, ts: 0, command: buy(1, 100, 1, "alice") })).toContain('"participant":"alice"');
     expect(encodeEvent({ seq: 1 as never, ts: 0, command: marketSell(2, 1, "bob") })).toContain('"participant":"bob"');
   });
 });
@@ -93,7 +93,7 @@ describe("v2 is what the writer writes", () => {
 describe("FOK and post-only in the log (D27, D28)", () => {
   it("postOnly is written only when set; NewFOK has the IOC fields", () => {
     const lines = [postBuy(1, 100, 2, "alice"), buy(2, 100, 2, "alice"), fokSell(3, 99, 4, "bob")].map((c, i) =>
-      encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }),
+      encodeEventV2({ seq: (i + 1) as never, ts: 0, command: c }),
     );
     expect(lines).toMatchInlineSnapshot(`
       [
@@ -131,7 +131,7 @@ describe("FOK and post-only in the log (D27, D28)", () => {
 describe("Amend and stp in the log (D29, D30)", () => {
   it("Amend writes only the fields it has; stp is written only when set", () => {
     const cmds = [amend(1, { price: 101 }), amend(2, { qty: 3 }), amend(3, { price: 99, qty: 1 }), withStp(buy(4, 100, 1, "alice"), "DecrementAndCancel")];
-    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    const lines = cmds.map((c, i) => encodeEventV2({ seq: (i + 1) as never, ts: 0, command: c }));
     expect(lines).toMatchInlineSnapshot(`
       [
         "{"v":2,"seq":1,"ts":0,"command":{"type":"Amend","orderId":1,"newPrice":101}}",
@@ -176,7 +176,7 @@ describe("ConfigSet in the log (D33)", () => {
       { type: "ConfigSet", config: {} },
       { type: "ConfigSet", config: { maxAbsPosition: 9, collarTicks: 2, overrides: [{ participant: who("bob"), maxAbsPosition: 1 }] } },
     ];
-    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    const lines = cmds.map((c, i) => encodeEventV2({ seq: (i + 1) as never, ts: 0, command: c }));
     expect(lines).toMatchInlineSnapshot(`
       [
         "{"v":2,"seq":1,"ts":0,"command":{"type":"ConfigSet","config":{}}}",

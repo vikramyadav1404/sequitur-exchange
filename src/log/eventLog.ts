@@ -1,7 +1,9 @@
 // APPEND-ONLY EVENT LOG (NDJSON: one JSON record per line).
-// Record format v2 (contract, D22) - the writer always writes this:
-//   {"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"P1","side":"Buy","price":100,"qty":5}}
-// Record format v1 (still read, never written): no "v" field and no "participant";
+// Record format v3 (contract, D38) - the writer always writes this: the v2 record plus a checksum,
+//   {"v":3,"seq":1,"ts":1000,"command":{...},"crc":"8 hex digits"}
+//   where crc = CRC-32 of the record body, i.e. of the exact line text with `,"crc":"..."` removed.
+// Record format v2 (D22; still read): {"v":2,"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"participant":"P1","side":"Buy","price":100,"qty":5}}
+// Record format v1 (still read): no "v" field and no "participant";
 //   new orders from a v1 record get the participant LEGACY_PARTICIPANT.
 // Optional fields (written only when set, so older v2 lines keep their exact bytes):
 //   NewLimit "postOnly":true (D28); "stp" on any new order (D30). NewFOK has the same fields as NewIOC (D27).
@@ -10,7 +12,9 @@
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 // Keys are always written in the same order, so the same events always give the same bytes.
 
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import type { FileSystem } from "../storage/fs.js";
+import { nodeFs } from "../storage/nodeFs.js";
+import { crc32 } from "./crc32.js";
 import {
   assertNever,
   err,
@@ -37,7 +41,7 @@ import {
 } from "../domain/types.js";
 
 /** Version the writer puts on every record. */
-export const LOG_VERSION = 2;
+export const LOG_VERSION = 3;
 
 /** Participant given to new orders read from a v1 record (they had no participant field) (D22). */
 export { LEGACY_PARTICIPANT };
@@ -46,8 +50,18 @@ export interface LogWriter {
   append(event: SequencedEvent): void;
 }
 
-/** Encode one event as one line (without the trailing newline). */
+/** Encode one event as one v3 line (without the trailing newline): the v2-style body plus its CRC-32. */
 export function encodeEvent(e: SequencedEvent): string {
+  const body = encodeBody(e, 3);
+  return `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
+}
+
+/** Encode one event as a v2 line (no checksum). Still readable; kept for compatibility tests and tools. */
+export function encodeEventV2(e: SequencedEvent): string {
+  return encodeBody(e, 2);
+}
+
+function encodeBody(e: SequencedEvent, v: 2 | 3): string {
   const c = e.command;
   let command: Record<string, unknown>;
   switch (c.type) {
@@ -79,14 +93,38 @@ export function encodeEvent(e: SequencedEvent): string {
     default:
       return assertNever(c);
   }
-  return JSON.stringify({ v: LOG_VERSION, seq: e.seq, ts: e.ts, command });
+  return JSON.stringify({ v, seq: e.seq, ts: e.ts, command });
 }
 
-/** Appends each event to a file. Never rewrites existing lines. */
+/** When the log file is fsync'ed (D39). Any fsync error is fatal: it is thrown, never retried. */
+export type Durability = { readonly kind: "none" } | { readonly kind: "per-event" } | { readonly kind: "batch"; readonly every: number };
+
+/**
+ * Appends each event to a file through a FileSystem. Never rewrites existing lines.
+ * With "per-event", an event is durable before `append` returns (so before the engine applies it).
+ * With "batch", every `every`-th append (and `flush()`) fsyncs; a crash can lose the unsynced tail.
+ */
 export class FileLogWriter implements LogWriter {
-  constructor(private readonly path: string) {}
+  private sinceSync = 0;
+  constructor(
+    private readonly path: string,
+    private readonly fs: FileSystem = nodeFs,
+    private readonly durability: Durability = { kind: "none" },
+  ) {
+    if (durability.kind === "batch" && (!Number.isSafeInteger(durability.every) || durability.every <= 0)) {
+      throw new Error(`batch size must be a positive integer, got ${durability.every}`);
+    }
+  }
   append(event: SequencedEvent): void {
-    appendFileSync(this.path, encodeEvent(event) + "\n", { encoding: "utf8", flag: "a" });
+    this.fs.append(this.path, encodeEvent(event) + "\n");
+    this.sinceSync++;
+    if (this.durability.kind === "per-event" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
+  }
+  /** fsync now if anything was appended since the last fsync. */
+  flush(): void {
+    if (this.sinceSync === 0) return;
+    this.fs.fsync(this.path);
+    this.sinceSync = 0;
   }
 }
 
@@ -102,8 +140,8 @@ export class MemoryLogWriter implements LogWriter {
 }
 
 /** Start a new empty log file (truncates). Only for tools that create a fresh log, e.g. the sample generator. */
-export function createEmptyLog(path: string): void {
-  writeFileSync(path, "", "utf8");
+export function createEmptyLog(path: string, fs: FileSystem = nodeFs): void {
+  fs.create(path);
 }
 
 // ---------- reading ----------
@@ -126,20 +164,61 @@ export function parseLog(text: string): Result<SequencedEvent[], string[]> {
   return errors.length > 0 ? err(errors) : ok(events);
 }
 
-export function readLog(path: string): Result<SequencedEvent[], string[]> {
-  return parseLog(readFileSync(path, "utf8"));
+export function readLog(path: string, fs: FileSystem = nodeFs): Result<SequencedEvent[], string[]> {
+  const text = fs.read(path);
+  return text === undefined ? err([`no such file: ${path}`]) : parseLog(text);
 }
 
+/** Result of scanning a log for recovery: the longest valid prefix (D39). */
+export type ScanResult = {
+  readonly events: SequencedEvent[]; // seq 1..n, in order
+  readonly validLength: number; // characters of the text that hold those events (each with its newline)
+  readonly stop: string | undefined; // why the scan stopped early (undefined = the whole text is valid)
+};
+
+/**
+ * Read records until the first one that is partial (no newline: a torn write), invalid (bad JSON,
+ * bad checksum, bad field) or out of sequence. Everything before it is the valid prefix.
+ * Never throws.
+ */
+export function scanLog(text: string): ScanResult {
+  const events: SequencedEvent[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    if (nl === -1) return { events, validLength: pos, stop: `partial record at char ${pos}` };
+    const r = parseEventLine(text.slice(pos, nl));
+    if (!r.ok) return { events, validLength: pos, stop: `record ${events.length + 1}: ${r.error}` };
+    if (r.value.seq !== events.length + 1) return { events, validLength: pos, stop: `record ${events.length + 1}: seq ${r.value.seq}` };
+    events.push(r.value);
+    pos = nl + 1;
+  }
+  return { events, validLength: pos, stop: undefined };
+}
+
+const CRC_SUFFIX = /,"crc":"([0-9a-f]{8})"\}$/;
+
 export function parseEventLine(line: string): Result<SequencedEvent> {
+  // v3: check the checksum on the exact text first, then read the body like a v2 record.
+  let text = line;
+  let checked = false;
+  const m = CRC_SUFFIX.exec(line);
+  if (m !== null) {
+    text = `${line.slice(0, m.index)}}`;
+    if (crc32(text) !== m[1]) return err("checksum mismatch");
+    checked = true;
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(line);
+    raw = JSON.parse(text);
   } catch {
     return err("not valid JSON");
   }
   if (!isObject(raw)) return err("record is not an object");
   const version = raw["v"] === undefined ? 1 : raw["v"];
-  if (version !== 1 && version !== 2) return err(`unsupported log version ${JSON.stringify(raw["v"])}`);
+  if (version !== 1 && version !== 2 && version !== 3) return err(`unsupported log version ${JSON.stringify(raw["v"])}`);
+  if (version === 3 && !checked) return err('v3 records end with a "crc" field');
+  if (version !== 3 && checked) return err(`v${version} records have no "crc" field`);
   if (version === 1 && "v" in raw) return err("v1 records have no \"v\" field");
   const keys = version === 1 ? ["seq", "ts", "command"] : ["v", "seq", "ts", "command"];
   const extra = Object.keys(raw).filter((k) => !keys.includes(k));
@@ -152,7 +231,7 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
   if (seq.value === 0) return err("seq must start at 1");
   const ts = raw["ts"];
   if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return err("ts must be an integer");
-  const command = parseCommand(raw["command"], version);
+  const command = parseCommand(raw["command"], version === 1 ? 1 : 2); // v3 commands are the same as v2
   if (!command.ok) return err(`command: ${command.error}`);
   return ok({ seq: seq.value, ts, command: command.value });
 }
@@ -175,7 +254,7 @@ function encodeConfig(c: RiskConfig): Record<string, unknown> {
 }
 
 /** Parse one command object. `version` decides whether new orders carry a participant (v2) or not (v1). */
-export function parseCommand(raw: unknown, version: 1 | 2 = LOG_VERSION): Result<EngineCommand> {
+export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCommand> {
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
   if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);

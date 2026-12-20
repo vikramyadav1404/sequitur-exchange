@@ -103,7 +103,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 
 | ID | Rule | Checked by |
 |---|---|---|
-| G1 | The writer writes v2 records with keys in a fixed order (D22) | `test/log/logVersions.test.ts` > "every record starts with v:2 and round-trips (property)" |
+| G1 | The writer writes v3 records (v2 body with fixed key order + CRC-32) (D22, D38) | `test/log/logVersions.test.ts` > "every record the writer writes is v3 with a checksum, and round-trips (property)" |
 | G2 | commands -> log -> reader gives identical commands (D14) | `test/log/eventLog.prop.test.ts` > "commands -> sequencer -> file -> reader -> identical commands" |
 | G3 | Appending never rewrites earlier lines (D14) | `test/log/eventLog.prop.test.ts` > "appending never rewrites earlier lines" |
 | G4 | Bad lines are rejected with their line number (D14) | `test/log/eventLog.prop.test.ts` > "reports every bad line" |
