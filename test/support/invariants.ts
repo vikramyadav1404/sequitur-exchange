@@ -153,6 +153,9 @@ export class Ledger {
         if (!ok) problems.push(`${sideName} prices not sorted best-last: ${s.prices.join(",")}`);
       }
       if (s.levels.length !== s.prices.length) problems.push(`${sideName}: ${s.levels.length} levels but ${s.prices.length} prices`);
+      // --- level index: its best level is the first one walked and its size counts every level ---
+      if (s.indexBest !== s.prices[s.prices.length - 1]) problems.push(`${sideName}: index best ${s.indexBest} but best walked level ${s.prices[s.prices.length - 1]}`);
+      if (s.indexSize !== s.prices.length) problems.push(`${sideName}: index size ${s.indexSize} but ${s.prices.length} levels walked`);
       for (const l of s.levels) {
         if (!s.prices.includes(l.price)) problems.push(`${sideName} level ${l.price} missing from prices`);
         if (l.forward.length === 0) problems.push(`${sideName} empty level ${l.price} in map`);

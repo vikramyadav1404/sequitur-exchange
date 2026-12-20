@@ -74,6 +74,9 @@ export type BookInternals = {
     Side,
     {
       readonly prices: readonly Price[];
+      /** What the level index itself reports (D45): its best level's price and its level count. */
+      readonly indexBest: Price | undefined;
+      readonly indexSize: number;
       readonly levels: readonly {
         readonly price: Price;
         readonly totalQty: number;
@@ -448,6 +451,8 @@ export class OrderBook implements Book {
   internals(): BookInternals {
     const view = (sb: SideBook) => ({
       prices: pricesBestFirst(sb.levels).reverse(), // best LAST, as the invariant checker expects
+      indexBest: sb.levels.best()?.price,
+      indexSize: sb.levels.size,
       levels: pricesBestFirst(sb.levels).map((p) => {
         const l = sb.levels.get(p) as Level;
         const forward: { orderId: OrderId; remaining: number; kind: LiveState["kind"]; filled: number }[] = [];

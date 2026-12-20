@@ -71,6 +71,18 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V11 | no Fill has maker and taker of the same participant | `test/book/book.prop.test.ts` > "hold after every command" |
 | V12 | an amend that keeps the price and does not add qty keeps the exact queue place | `test/book/book.prop.test.ts` > "hold after every command" |
 | V13 | an amend that loses priority rests at the tail of its level | `test/book/book.prop.test.ts` > "hold after every command" |
+| V15 | level index: its best level is the first one walked and its size counts every level | `test/book/ladder.prop.test.ts` > "identical outputs and snapshots after every command; invariants hold on the ladder book" |
+
+## Price-level structure rules (D45)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| L1 | The tick ladder gives the same outputs and snapshots as the sorted array after every command, and the book invariants hold on it | `test/book/ladder.prop.test.ts` > "identical outputs and snapshots after every command; invariants hold on the ladder book" |
+| L2 | The engine reaches the same state hash with either structure | `test/book/ladder.prop.test.ts` > "the engine reaches the same state hash with either structure (risk config included)" |
+| L3 | Prices outside the ladder band go to an overflow index and are walked in price order with the band | `test/book/ladder.prop.test.ts` > "ladder: best-first walk merges overflow above the band, the band, and overflow below" |
+| L4 | When the best ladder level empties, the next best is found across empty slots; an empty band falls back to the overflow | `test/book/ladder.prop.test.ts` > "ladder: when the best level empties, the next one is found across a gap; empty band falls back to overflow" |
+| L5 | Every story and differential test in BOOKS also runs on the real book with a narrow tick ladder | `test/support/builders.ts` > "real (tick ladder)" |
+| L6 | The benchmark workload is reproducible from its seed and gives identical outputs on all three books | `test/bench/workload.test.ts` > "the measured stream gives identical outputs on the sorted array, the tick ladder and the reference book" |
 
 ## Risk rules (pre-trade gate in front of the book)
 
