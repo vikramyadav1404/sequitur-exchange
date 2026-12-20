@@ -443,4 +443,28 @@ describe.each(BOOKS)("%s book - self-match prevention stories", (_name, makeBook
          | BID 101 | #3:1"
     `);
   });
+
+  it("T12. FOK with CancelAggressing whose own order sits behind others in the best level is killed, even if a worse level has enough", () => {
+    expect(story(makeBook(), [sell(1, 100, 1, "bob"), sell(2, 100, 5, "alice"), sell(3, 101, 9, "bob"), withStp(fokBuy(4, 101, 3, "alice"), "CancelAggressing")])).toMatchInlineSnapshot(`
+      "1. sell #1 1@100 [bob]
+         Accepted #1
+         | ASK 100 | #1:1
+         | ---------
+      2. sell #2 5@100 [alice]
+         Accepted #2
+         | ASK 100 | #1:1 #2:5
+         | ---------
+      3. sell #3 9@101 [bob]
+         Accepted #3
+         | ASK 101 | #3:9
+         | ASK 100 | #1:1 #2:5
+         | ---------
+      4. fok buy #4 3@101 [alice] stp=CancelAggressing
+         Accepted #4
+         Cancelled #4 (3 left)
+         | ASK 101 | #3:9
+         | ASK 100 | #1:1 #2:5
+         | ---------"
+    `);
+  });
 });

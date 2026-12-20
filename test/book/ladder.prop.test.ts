@@ -2,7 +2,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { SortedLevels, TickLadder, type LevelIndex } from "../../src/book/levelIndex.js";
+import { makeLevelIndex, SortedLevels, TickLadder, type LevelIndex } from "../../src/book/levelIndex.js";
 import { OrderBook } from "../../src/book/orderBook.js";
 import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
 import { stateHash } from "../../src/replay/replay.js";
@@ -102,6 +102,26 @@ describe("LevelIndex implementations (unit)", () => {
     expect(() => new SortedLevels<string>("Buy").delete(p(4))).toThrow("price level 4 missing from sorted prices");
     expect(() => new TickLadder<string>("Buy", p(5), p(4))).toThrow("bad ladder band [5, 4]");
     expect(() => new TickLadder<string>("Buy", p(0), p(4))).toThrow("bad ladder band [0, 4]");
+  });
+
+  it("the structure option picks the implementation; the band is validated; out-of-band prices never grow the slots", () => {
+    expect(makeLevelIndex("Buy", { kind: "sorted" })).toBeInstanceOf(SortedLevels);
+    expect(makeLevelIndex("Buy", { kind: "ladder", lo: p(1), hi: p(5) })).toBeInstanceOf(TickLadder);
+    expect(new TickLadder<string>("Buy", p(1), p(1)).slotCount).toBe(1); // lo = 1 and lo = hi are fine
+    expect(() => new TickLadder<string>("Buy", p(1.5), p(4))).toThrow("bad ladder band [1.5, 4]");
+    expect(() => new TickLadder<string>("Buy", p(1), p(Number.NaN))).toThrow("bad ladder band [1, NaN]");
+    const l = new TickLadder<string>("Sell", p(10), p(20));
+    expect(l.slotCount).toBe(11);
+    for (const n of [1, 9, 21, 500]) l.add(p(n), `L${n}`);
+    expect([l.slotCount, l.size]).toEqual([11, 4]);
+  });
+
+  it("walk stops inside the overflow above the band without visiting the band", () => {
+    const l = new TickLadder<string>("Buy", p(10), p(20));
+    for (const n of [25, 15]) l.add(p(n), `L${n}`);
+    const seen: number[] = [];
+    l.walk((x) => (seen.push(x), false));
+    expect(seen).toEqual([25]);
   });
 
   it("random add/delete sequences: the ladder walks like the sorted array (property)", () => {

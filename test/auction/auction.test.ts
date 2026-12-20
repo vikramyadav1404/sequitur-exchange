@@ -14,7 +14,7 @@ import { PositionProjection } from "../../src/projection/positions.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
 import { decodeSnapshot, encodeSnapshot } from "../../src/storage/snapshot.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import type { Amend, EngineCommand, NewLimit, OrderId, PhaseChange, Price, Qty } from "../../src/domain/types.js";
+import { RejectReason, type Amend, type EngineCommand, type NewLimit, type OrderId, type PhaseChange, type Price, type Qty } from "../../src/domain/types.js";
 import { checkCommands, propParams, showCommand } from "../gen/commands.js";
 import { amend, buy, cancel, fokBuy, iocSell, marketBuy, marketSell, postBuy, sell, who } from "../support/builders.js";
 import { engineStory, showFeed } from "../support/story.js";
@@ -419,11 +419,94 @@ describe("auction properties (engine)", () => {
   });
 });
 
+/** Structure checks on the real book that a snapshot cannot see (level totals, links, id map). */
+function structureProblems(book: OrderBook): string[] {
+  const problems: string[] = [];
+  const internals = book.internals();
+  const resting = new Set<number>();
+  for (const side of ["Buy", "Sell"] as const) {
+    for (const l of internals.sides[side].levels) {
+      const sum = l.forward.reduce((acc, o) => acc + o.remaining, 0);
+      if (sum !== l.totalQty) problems.push(`${side} ${l.price}: totalQty ${l.totalQty} != sum ${sum}`);
+      if ([...l.backward].reverse().join(",") !== l.forward.map((o) => o.orderId).join(",")) problems.push(`${side} ${l.price}: links disagree`);
+      for (const o of l.forward) resting.add(o.orderId);
+    }
+  }
+  for (const e of internals.byId) if (!e.linked || !resting.has(e.orderId)) problems.push(`id map entry #${e.orderId} is not linked/resting`);
+  if (internals.byId.length !== resting.size) problems.push(`id map has ${internals.byId.length} entries, book has ${resting.size} orders`);
+  return problems;
+}
+
+type AuctionBook = OrderBook | ReferenceBook;
+const AUCTION_BOOKS: [string, () => AuctionBook][] = [
+  ["reference", () => new ReferenceBook()],
+  ["real", () => new OrderBook()],
+  ["real (tick ladder)", () => new OrderBook({ kind: "ladder", lo: 98 as Price, hi: 102 as Price })],
+];
+const lim = (id: number, side: "Buy" | "Sell", px: number, q: number): NewLimit => ({ type: "NewLimit", orderId: id as OrderId, participant: who("P1"), side, price: px as Price, qty: q as Qty });
+const ids = (b: AuctionBook, side: "bids" | "asks") => b.snapshot()[side].map((l) => `${l.price}:${l.orders.map((o) => `#${o.orderId}x${o.qty}`).join(" ")}`);
+
+describe.each(AUCTION_BOOKS)("%s book - auction book methods (examples)", (_name, make) => {
+  it("an id is reserved once: a second reserve or auction rest with that id is refused", () => {
+    const b = make();
+    expect(b.reserveId(1 as OrderId, who("P1"))).toBe(true);
+    expect(b.reserveId(1 as OrderId, who("P1"))).toBe(false);
+    expect(b.auctionRest(lim(1, "Buy", 100, 2))).toEqual([{ type: "Rejected", orderId: 1, reason: RejectReason.DuplicateOrderId }]);
+    expect(b.auctionRest(lim(2, "Buy", 100, 2))).toEqual([{ type: "Accepted", orderId: 2 }]);
+    expect(b.auctionRest(lim(2, "Sell", 101, 2))).toEqual([{ type: "Rejected", orderId: 2, reason: RejectReason.DuplicateOrderId }]);
+    expect(ids(b, "bids")).toEqual(["100:#2x2"]);
+  });
+
+  it("auction amend: smaller qty keeps the queue place, more qty or a new price goes to the tail; unknown id is rejected", () => {
+    const b = make();
+    for (const c of [lim(1, "Buy", 100, 5), lim(2, "Buy", 100, 5), lim(3, "Buy", 100, 5)]) b.auctionRest(c);
+    expect(b.auctionAmend({ type: "Amend", orderId: 1 as OrderId, newQty: 2 as Qty })).toEqual([{ type: "Amended", orderId: 1, side: "Buy", price: 100, qty: 2 }]);
+    expect(b.auctionAmend({ type: "Amend", orderId: 2 as OrderId, newQty: 5 as Qty })).toEqual([{ type: "Amended", orderId: 2, side: "Buy", price: 100, qty: 5 }]);
+    expect(ids(b, "bids")).toEqual(["100:#1x2 #2x5 #3x5"]);
+    b.auctionAmend({ type: "Amend", orderId: 1 as OrderId, newQty: 3 as Qty });
+    expect(ids(b, "bids")).toEqual(["100:#2x5 #3x5 #1x3"]);
+    b.auctionAmend({ type: "Amend", orderId: 2 as OrderId, newPrice: 99 as Price });
+    expect(ids(b, "bids")).toEqual(["100:#3x5 #1x3", "99:#2x5"]);
+    expect(b.auctionAmend({ type: "Amend", orderId: 9 as OrderId, newQty: 1 as Qty })).toEqual([{ type: "Rejected", orderId: 9, reason: RejectReason.UnknownOrderId }]);
+    if (b instanceof OrderBook) expect(structureProblems(b)).toEqual([]);
+  });
+
+  it("auction fill takes lots off a resting order and removes it when done; a fill of a non-resting order is an error", () => {
+    const b = make();
+    for (const c of [lim(1, "Sell", 101, 4), lim(2, "Sell", 101, 1)]) b.auctionRest(c);
+    b.auctionFill(1 as OrderId, 3);
+    expect(ids(b, "asks")).toEqual(["101:#1x1 #2x1"]);
+    b.auctionFill(1 as OrderId, 1);
+    expect(ids(b, "asks")).toEqual(["101:#2x1"]);
+    if (b instanceof OrderBook) expect(structureProblems(b)).toEqual([]);
+    expect(() => b.auctionFill(1 as OrderId, 1)).toThrow("#1");
+  });
+});
+
+describe("snapshot helper lists are sorted by id", () => {
+  it("ownerList and filledList are sorted by id even when ids arrive out of order", () => {
+    const b = new OrderBook();
+    const p2 = (id: number, side: "Buy" | "Sell", px: number, q: number): NewLimit => ({ ...lim(id, side, px, q), participant: who("P2") });
+    for (const c of [lim(9, "Sell", 101, 5), lim(3, "Buy", 99, 5), p2(7, "Buy", 101, 2), p2(4, "Sell", 99, 2)]) b.apply(c);
+    // #9 and #3 are both partly filled (3 left each); #7 and #4 traded fully
+    expect(b.ownerList()).toEqual([[3, "P1"], [4, "P2"], [7, "P2"], [9, "P1"]]);
+    expect(b.filledList()).toEqual([[3, 2], [9, 2]]);
+  });
+
+  it("restingOrder reports side, price, remaining qty and participant", () => {
+    const b = new OrderBook();
+    b.apply(lim(1, "Sell", 101, 5));
+    b.apply({ type: "NewLimit", orderId: 2 as OrderId, participant: who("P2"), side: "Buy", price: 101 as Price, qty: 2 as Qty });
+    expect(b.restingOrder(1 as OrderId)).toEqual({ side: "Sell", price: 101, qty: 3, participant: "P1" });
+    expect(b.restingOrder(2 as OrderId)).toBeUndefined();
+  });
+});
+
 describe("auction book methods: real book = reference book (differential)", () => {
   it("auctionRest, auctionAmend, auctionFill and cancel leave both books identical", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.record({ k: fc.constantFrom("rest", "amend", "fill", "cancel"), buy: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), { maxLength: 50 }),
+        fc.array(fc.record({ k: fc.constantFrom("rest", "amend", "fill", "cancel"), buy: fc.boolean(), px: fc.integer({ min: 98, max: 102 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), { maxLength: 50 }),
         (ops) => {
           const real = new OrderBook();
           const ref = new ReferenceBook();
@@ -446,6 +529,7 @@ describe("auction book methods: real book = reference book (differential)", () =
               expect(real.apply(cancel(target.orderId))).toEqual(ref.apply(cancel(target.orderId)));
             }
             expect(real.snapshot()).toEqual(ref.snapshot());
+            expect(structureProblems(real)).toEqual([]);
           }
         },
       ),

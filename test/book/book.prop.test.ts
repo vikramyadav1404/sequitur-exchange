@@ -50,7 +50,7 @@ describe("real book invariants", () => {
 
   it("hold on fixed amend and self-match sequences (deterministic, so rare cases are always checked)", () => {
     const sequences: Command[][] = [
-      [sell(1, 100, 2, "alice"), sell(2, 100, 2, "bob"), buy(3, 100, 3, "alice")], // STP cancels a maker; its level keeps an order
+      [sell(1, 100, 2, "alice"), sell(2, 100, 5, "bob"), buy(3, 100, 3, "alice")], // STP cancels a maker; its level keeps a partly filled order
       [sell(1, 100, 5, "alice"), sell(2, 100, 1, "bob"), withStp(buy(3, 100, 2, "alice"), "DecrementAndCancel")], // maker reduced in place
       [sell(1, 100, 2, "alice"), sell(2, 100, 3, "bob"), withStp(buy(3, 101, 5, "alice"), "DecrementAndCancel")], // taker reduced
       [buy(1, 100, 5), buy(2, 100, 5), amend(1, { qty: 2 }), amend(2, { qty: 9 }), amend(1, { price: 101 })], // amend in place and to the tail

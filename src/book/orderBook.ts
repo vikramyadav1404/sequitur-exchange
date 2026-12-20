@@ -64,7 +64,6 @@ type Level = {
 };
 
 type SideBook = {
-  readonly side: Side;
   readonly levels: LevelIndex<Level>;
 };
 
@@ -93,8 +92,8 @@ export class OrderBook implements Book {
   private readonly asks: SideBook;
   /** `levels` picks the price-level structure (D45); every structure gives the same results. */
   constructor(private readonly structure: LevelStructure = { kind: "sorted" }) {
-    this.bids = { side: "Buy", levels: makeLevelIndex<Level>("Buy", structure) };
-    this.asks = { side: "Sell", levels: makeLevelIndex<Level>("Sell", structure) };
+    this.bids = { levels: makeLevelIndex<Level>("Buy", structure) };
+    this.asks = { levels: makeLevelIndex<Level>("Sell", structure) };
   }
   private readonly byId = new Map<OrderId, OrderNode>();
   private readonly usedIds = new Map<OrderId, ParticipantId>(); // every id ever accepted (D8) -> its participant

@@ -112,6 +112,10 @@ export class TickLadder<L> implements LevelIndex<L> {
   get size(): number {
     return this.inBand + this.overflow.size;
   }
+  /** Slots allocated for the band (memory check: always hi - lo + 1, whatever prices arrive). */
+  get slotCount(): number {
+    return this.slots.length;
+  }
   private has(price: number): boolean {
     return price >= this.lo && price <= this.hi;
   }
