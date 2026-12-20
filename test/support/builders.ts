@@ -14,6 +14,7 @@ import {
   type Command,
   type Output,
   type ParticipantId,
+  type Price,
   type Result,
   type StpMode,
 } from "../../src/domain/types.js";
@@ -97,7 +98,11 @@ export const render = (book: Book): string => renderBook(book.snapshot());
 
 export type BookFactory = () => Book;
 
+/** Narrow ladder band, so tests hit both the ladder and its overflow (most test prices are 95..105). */
+export const LADDER_BAND = { kind: "ladder", lo: 98 as Price, hi: 102 as Price } as const;
+
 export const BOOKS: readonly (readonly [string, BookFactory])[] = [
   ["reference", () => new ReferenceBook()],
   ["real", () => new OrderBook()],
+  ["real (tick ladder)", () => new OrderBook(LADDER_BAND)],
 ];

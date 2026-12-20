@@ -2,8 +2,8 @@
 // Same Book interface, same outputs and same snapshots as src/reference/referenceBook.ts.
 //
 // Structure (D11):
-//   per side:  `prices` = sorted array of active prices, BEST PRICE LAST
-//              (bids ascending, asks descending), so the best level is prices[prices.length - 1]
+//   per side:  a LevelIndex (src/book/levelIndex.ts, D45) maps price -> level and knows the best
+//              level. Default: sorted array of prices (best LAST) + Map; option: a tick ladder.
 //              and removing it is a pop().
 //              `levels` = Map price -> Level, so finding a level by price is O(1).
 //   per level: doubly linked FIFO queue of order nodes (head = oldest).
@@ -13,6 +13,7 @@
 
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
 import { cancel as cancelState, fill as fillState, resize, resting, type LiveState } from "./lifecycle.js";
+import { makeLevelIndex, pricesBestFirst, type LevelIndex, type LevelStructure } from "./levelIndex.js";
 import {
   assertNever,
   crosses,
@@ -64,8 +65,7 @@ type Level = {
 
 type SideBook = {
   readonly side: Side;
-  readonly prices: Price[]; // best price LAST
-  readonly levels: Map<Price, Level>;
+  readonly levels: LevelIndex<Level>;
 };
 
 /** Plain-data view of the internals, used only by invariant tests. */
@@ -86,8 +86,13 @@ export type BookInternals = {
 };
 
 export class OrderBook implements Book {
-  private readonly bids: SideBook = { side: "Buy", prices: [], levels: new Map() };
-  private readonly asks: SideBook = { side: "Sell", prices: [], levels: new Map() };
+  private readonly bids: SideBook;
+  private readonly asks: SideBook;
+  /** `levels` picks the price-level structure (D45); every structure gives the same results. */
+  constructor(private readonly structure: LevelStructure = { kind: "sorted" }) {
+    this.bids = { side: "Buy", levels: makeLevelIndex<Level>("Buy", structure) };
+    this.asks = { side: "Sell", levels: makeLevelIndex<Level>("Sell", structure) };
+  }
   private readonly byId = new Map<OrderId, OrderNode>();
   private readonly usedIds = new Map<OrderId, ParticipantId>(); // every id ever accepted (D8) -> its participant
 
@@ -332,8 +337,7 @@ export class OrderBook implements Book {
     let level = sb.levels.get(price);
     if (level === undefined) {
       level = { price, head: null, tail: null, totalQty: 0 };
-      sb.levels.set(price, level);
-      sb.prices.splice(insertIndex(sb, price), 0, price);
+      sb.levels.add(price, level);
     }
     const node: OrderNode = { orderId, participant, side, price, postOnly, state, prev: level.tail, next: null, level };
     if (level.tail === null) level.head = node;
@@ -354,13 +358,7 @@ export class OrderBook implements Book {
     node.next = null;
     this.byId.delete(node.orderId);
 
-    if (level.head === null) {
-      const sb = this.sideBook(node.side);
-      sb.levels.delete(level.price);
-      const last = sb.prices.length - 1;
-      if (sb.prices[last] === level.price) sb.prices.pop(); // usual case: best level emptied
-      else sb.prices.splice(findIndex(sb, level.price), 1);
-    }
+    if (level.head === null) this.sideBook(node.side).levels.delete(level.price);
   }
 
   // ---------- views ----------
@@ -371,8 +369,7 @@ export class OrderBook implements Book {
 
   private levelSnapshots(sb: SideBook): LevelSnapshot[] {
     const out: LevelSnapshot[] = [];
-    for (let i = sb.prices.length - 1; i >= 0; i--) {
-      const level = sb.levels.get(sb.prices[i] as Price) as Level;
+    sb.levels.walk((_price, level) => {
       const orders: RestingOrder[] = [];
       for (let n = level.head; n !== null; n = n.next) {
         orders.push(
@@ -382,7 +379,8 @@ export class OrderBook implements Book {
         );
       }
       out.push({ price: level.price, orders });
-    }
+      return true;
+    });
     return out;
   }
 
@@ -436,21 +434,22 @@ export class OrderBook implements Book {
 
   /** Deep copy. Same resting orders in the same FIFO order, same used ids. */
   clone(): OrderBook {
-    const copy = new OrderBook();
+    const copy = new OrderBook(this.structure);
     for (const [id, who] of this.usedIds) copy.usedIds.set(id, who);
     for (const sb of [this.bids, this.asks]) {
-      for (let i = sb.prices.length - 1; i >= 0; i--) {
-        const level = sb.levels.get(sb.prices[i] as Price) as Level;
+      sb.levels.walk((_price, level) => {
         for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.participant, n.side, n.price, n.state, n.postOnly);
-      }
+        return true;
+      });
     }
     return copy;
   }
 
   internals(): BookInternals {
     const view = (sb: SideBook) => ({
-      prices: [...sb.prices],
-      levels: [...sb.levels.values()].map((l) => {
+      prices: pricesBestFirst(sb.levels).reverse(), // best LAST, as the invariant checker expects
+      levels: pricesBestFirst(sb.levels).map((p) => {
+        const l = sb.levels.get(p) as Level;
         const forward: { orderId: OrderId; remaining: number; kind: LiveState["kind"]; filled: number }[] = [];
         for (let n = l.head; n !== null; n = n.next) {
           const filled = n.state.kind === "Resting" ? 0 : n.state.filled;
@@ -473,7 +472,7 @@ export class OrderBook implements Book {
   }
 }
 
-// ---------- sorted-price helpers (best price LAST) ----------
+// ---------- helpers ----------
 
 /**
  * D27 + D30: can a FOK taker fill `qty` completely? Walks the other side in priority order without
@@ -483,45 +482,25 @@ export class OrderBook implements Book {
  */
 function canFillCompletely(makers: SideBook, t: Taker, qty: number): boolean {
   let sum = 0;
-  for (let i = makers.prices.length - 1; i >= 0; i--) {
-    const p = makers.prices[i] as Price;
+  let enough = false;
+  makers.levels.walk((p, level) => {
     if (!crosses(t.side, t.limit, p)) return false;
-    for (let n = (makers.levels.get(p) as Level).head; n !== null; n = n.next) {
+    for (let n = level.head; n !== null; n = n.next) {
       if (isSelfMatch(t.participant, n.participant)) {
         if (t.stp === "CancelResting") continue;
-        return false;
+        return false; // the taker would be cut short here
       }
       sum += n.state.remaining;
-      if (sum >= qty) return true;
+      if (sum >= qty) {
+        enough = true;
+        return false;
+      }
     }
-  }
-  return false;
+    return true;
+  });
+  return enough;
 }
 
 function bestLevel(sb: SideBook): Level | undefined {
-  const p = sb.prices[sb.prices.length - 1];
-  return p === undefined ? undefined : sb.levels.get(p);
-}
-
-/** true if price `a` should come before price `b` in `sb.prices` (i.e. `a` is worse). */
-function before(sb: SideBook, a: number, b: number): boolean {
-  return sb.side === "Buy" ? a < b : a > b;
-}
-
-/** Binary search: first index whose price is not `before` the given price. */
-function insertIndex(sb: SideBook, price: number): number {
-  let lo = 0;
-  let hi = sb.prices.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (before(sb, sb.prices[mid] as number, price)) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function findIndex(sb: SideBook, price: number): number {
-  const i = insertIndex(sb, price);
-  if (sb.prices[i] !== price) throw new Error(`price level ${price} missing from sorted prices`);
-  return i;
+  return sb.levels.best();
 }

@@ -1,0 +1,125 @@
+// The tick ladder (D45) gives byte-identical results to the sorted array.
+
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { SortedLevels, TickLadder, type LevelIndex } from "../../src/book/levelIndex.js";
+import { OrderBook } from "../../src/book/orderBook.js";
+import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
+import { stateHash } from "../../src/replay/replay.js";
+import type { Price, SeqNo } from "../../src/domain/types.js";
+import { checkCommands, commandsArb, engineCommandsArb, propParams, showCommand } from "../gen/commands.js";
+import { Ledger } from "../support/invariants.js";
+import { LADDER_BAND } from "../support/builders.js";
+
+describe("tick ladder vs sorted array (property)", () => {
+  it("identical outputs and snapshots after every command; invariants hold on the ladder book", () => {
+    checkCommands(commandsArb({}, 80), (cmds) => {
+      const sorted = new OrderBook();
+      const ladder = new OrderBook(LADDER_BAND);
+      const ledger = new Ledger();
+      cmds.forEach((cmd, i) => {
+        const before = ladder.snapshot();
+        const a = sorted.apply(cmd);
+        const b = ladder.apply(cmd);
+        if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`step ${i + 1} ${showCommand(cmd)}: outputs differ`);
+        ledger.record(cmd, b, before);
+        const problems = [...ledger.checkStep(cmd, b, before, ladder.snapshot()), ...ledger.check(ladder)];
+        if (problems.length > 0) throw new Error(`step ${i + 1} ${showCommand(cmd)}: ${problems.join("; ")}`);
+        expect(ladder.snapshot()).toEqual(sorted.snapshot());
+      });
+      expect(ladder.clone().snapshot()).toEqual(sorted.snapshot());
+    });
+  });
+
+  it("the engine reaches the same state hash with either structure (risk config included)", () => {
+    checkCommands(
+      engineCommandsArb(60, true),
+      (cmds) => {
+        let a: EngineState = initialState();
+        let b: EngineState = initialState({ kind: "ladder", lo: 99 as Price, hi: 101 as Price });
+        cmds.forEach((c, i) => {
+          const e = { seq: (i + 1) as SeqNo, ts: 0, command: c };
+          const ra = stepInPlace(a, e);
+          const rb = stepInPlace(b, e);
+          expect(rb.outputs).toEqual(ra.outputs);
+          a = ra.state;
+          b = rb.state;
+        });
+        expect(stateHash(b)).toBe(stateHash(a));
+      },
+      propParams(150),
+    );
+  });
+});
+
+describe("LevelIndex implementations (unit)", () => {
+  const walk = (ix: LevelIndex<string>) => {
+    const out: number[] = [];
+    ix.walk((p) => (out.push(p), true));
+    return out;
+  };
+  const p = (n: number) => n as Price;
+
+  it("ladder: best-first walk merges overflow above the band, the band, and overflow below", () => {
+    for (const side of ["Buy", "Sell"] as const) {
+      const ladder = new TickLadder<string>(side, p(10), p(20));
+      const sorted = new SortedLevels<string>(side);
+      for (const n of [15, 3, 25, 10, 20, 12, 30, 1]) {
+        ladder.add(p(n), `L${n}`);
+        sorted.add(p(n), `L${n}`);
+      }
+      expect(walk(ladder)).toEqual(walk(sorted));
+      expect(ladder.size).toBe(8);
+      expect(ladder.best()).toBe(side === "Buy" ? "L30" : "L1");
+    }
+  });
+
+  it("ladder: when the best level empties, the next one is found across a gap; empty band falls back to overflow", () => {
+    const l = new TickLadder<string>("Buy", p(10), p(20));
+    for (const n of [19, 12, 5]) l.add(p(n), `L${n}`);
+    expect(l.best()).toBe("L19");
+    l.delete(p(19));
+    expect(l.best()).toBe("L12");
+    l.delete(p(12));
+    expect([l.best(), l.size]).toEqual(["L5", 1]);
+    l.delete(p(5));
+    expect([l.best(), l.size, walk(l)]).toEqual([undefined, 0, []]);
+    const a = new TickLadder<string>("Sell", p(10), p(20));
+    for (const n of [11, 18]) a.add(p(n), `L${n}`);
+    a.delete(p(11));
+    expect(a.best()).toBe("L18");
+    a.add(p(14), "L14");
+    expect(a.best()).toBe("L14");
+  });
+
+  it("walk stops when the visitor says so; bad bands and missing levels are errors", () => {
+    const l = new TickLadder<string>("Sell", p(10), p(20));
+    for (const n of [5, 12, 15, 25]) l.add(p(n), `L${n}`);
+    const seen: number[] = [];
+    l.walk((x) => (seen.push(x), seen.length < 3));
+    expect(seen).toEqual([5, 12, 15]);
+    expect(() => l.delete(p(13))).toThrow("price level 13 missing from the ladder");
+    expect(() => new SortedLevels<string>("Buy").delete(p(4))).toThrow("price level 4 missing from sorted prices");
+    expect(() => new TickLadder<string>("Buy", p(5), p(4))).toThrow("bad ladder band [5, 4]");
+    expect(() => new TickLadder<string>("Buy", p(0), p(4))).toThrow("bad ladder band [0, 4]");
+  });
+
+  it("random add/delete sequences: the ladder walks like the sorted array (property)", () => {
+    fc.assert(
+      fc.property(fc.array(fc.tuple(fc.boolean(), fc.integer({ min: 1, max: 40 })), { maxLength: 80 }), fc.boolean(), (ops, buy) => {
+        const side = buy ? "Buy" : "Sell";
+        const ladder = new TickLadder<string>(side, p(10), p(30));
+        const sorted = new SortedLevels<string>(side);
+        for (const [add, n] of ops) {
+          const exists = sorted.get(p(n)) !== undefined;
+          if (add && !exists) (ladder.add(p(n), `L${n}`), sorted.add(p(n), `L${n}`));
+          if (!add && exists) (ladder.delete(p(n)), sorted.delete(p(n)));
+          expect(walk(ladder)).toEqual(walk(sorted));
+          expect(ladder.best()).toBe(sorted.best());
+          expect(ladder.get(p(n))).toBe(sorted.get(p(n)));
+        }
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 300) },
+    );
+  });
+});

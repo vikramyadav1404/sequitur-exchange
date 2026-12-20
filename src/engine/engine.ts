@@ -5,6 +5,7 @@
 
 import { canonicalPhase, closeAtFor, bandFor, initialPhase, phaseName, transitionAllowed, type AtAuctionOrder, type TradingPhase } from "../auction/phase.js";
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
+import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
 import { afterOutputs, checkOrder, initialRisk, type RiskState } from "../risk/riskGate.js";
 import {
@@ -44,8 +45,9 @@ export class SequenceError extends Error {
   }
 }
 
-export function initialState(): EngineState {
-  return { book: new OrderBook(), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase() };
+/** `levels` picks the book's price-level structure (D45); results are identical for every choice. */
+export function initialState(levels: LevelStructure = { kind: "sorted" }): EngineState {
+  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase() };
 }
 
 /**
