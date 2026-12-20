@@ -11,7 +11,8 @@
     "replay": "npm run build --silent && node dist/cli/replay.js",
     "feed": "npm run build --silent && node dist/cli/feed.js",
     "test:mutation": "stryker run",
-    "recover": "npm run build --silent && node dist/cli/recover.js"
+    "recover": "npm run build --silent && node dist/cli/recover.js",
+    "bench": "npm run build --silent && node dist/cli/bench.js"
   },
   "license": "MIT",
   "devDependencies": {
