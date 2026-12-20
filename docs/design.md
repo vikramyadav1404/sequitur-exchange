@@ -3,10 +3,13 @@
 ## 1. Data structures and complexity
 
 ### Domain
-- `Price`, `Qty`, `OrderId`, `SeqNo` are numbers at runtime but distinct types at compile time
+- `Price`, `Qty`, `OrderId`, `SeqNo` are numbers at runtime (`ParticipantId` is a validated string) but distinct types at compile time
   (branded with a `unique symbol`). The only way to make one is a validating constructor that
   returns a `Result`, so a float, zero or negative quantity can't get into the domain.
-- `Command = NewLimit | NewMarket | NewIOC | Cancel`, `Output = Accepted | Rejected | Fill | Cancelled`.
+- `Command = NewLimit (optionally postOnly) | NewMarket | NewIOC | NewFOK | Cancel | Amend`, and the
+  engine also takes the control commands `ConfigSet` (risk config) and `PhaseChange`.
+  `Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced | PhaseChanged |
+  PhaseChangeRejected | Uncrossed`.
   New-order commands carry a `participant` (D19); `Accepted` and `Rejected` carry the `orderId` of
   their command (D20). A resting order's lifecycle is a type: `Resting | PartiallyFilled` while it is
   in the book, `Filled | Cancelled` after; only the live states have transitions (D21).
@@ -21,13 +24,14 @@ because its job is to be obviously right.
 ### Real book (`src/book/orderBook.ts`)
 ```
 side (bids or asks)
- ├─ prices: Price[]           sorted, BEST PRICE LAST  (bids ascending, asks descending)
- └─ levels: Map<Price, Level>
+ +- levels: LevelIndex<Level>   default SortedLevels:
+       prices: Price[]           sorted, BEST PRICE LAST  (bids ascending, asks descending)
+       Map<Price, Level>
        Level { price, head, tail, totalQty }
           head <-> node <-> node <-> tail     doubly linked FIFO (head = oldest)
 book
- ├─ byId: Map<OrderId, node>  (node knows its level)
- └─ usedIds: Set<OrderId>     every id ever accepted
+ +- byId: Map<OrderId, node>               node knows its level, participant, lifecycle state
+ +- usedIds: Map<OrderId, ParticipantId>   every id ever accepted (or reserved by the auction)
 ```
 L = price levels on one side, R = resting orders, U = order ids accepted so far.
 
@@ -69,7 +73,8 @@ Same log in => same state out, because:
 1. **Total order**: the sequencer gives every command a unique, gap-free `seq` before it is
    processed, and writes it to the log first. The engine refuses any event that is not
    `lastSeq + 1`, so there is exactly one order of processing.
-2. **Pure core**: `src/book`, `src/engine`, `src/reference` use no clock, no randomness and no I/O
+2. **Pure core**: `src/book`, `src/engine`, `src/reference`, `src/risk`, `src/projection` use no
+   clock, no randomness and no I/O
    (a test scans these folders for `Date.now`, `Math.random`, `node:` imports, `process.`).
    Time (`ts`) is injected by the sequencer and stored in the log, but matching never reads it.
 3. **No hidden ordering**: matching order depends only on price and arrival; maps are only used
@@ -82,9 +87,14 @@ the replay property test (and the purity scan) would fail.
 
 ## 3. Replay and hashing
 
-- Canonical state: `{"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...]}`
-  (hash format v2, D23; the v1 form had no participant)
-  — arrays only, fixed key order, bids/asks best → worst, orders FIFO, used ids sorted.
+- Canonical state (hash format v4, D44):
+  `{"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],"risk":{...},"phase":[...]}`
+  - arrays only, fixed key order, bids/asks best -> worst, orders FIFO, used ids sorted, a resting
+  post-only order marked. The exact form is the contract comment at the top of `src/replay/replay.ts`.
+  Each time state was added (participant v2 D23, risk v3 D34, phase v4 D44) the old checkpoint file
+  was kept as `examples/sample.checkpoints.vN.ndjson` and the current one regenerated with the CLI.
+- What is not state, so not hashed: the log format version, the durability policy, the price-level
+  structure (sorted array or tick ladder), timestamps.
 - `stateHash = SHA-256(canonical)` (hex), via `node:crypto`.
 - Checkpoint `{ seq, stateHash }` after every event whose seq is divisible by N.
 - `replay(log, { until })` rebuilds from an empty state; `--until` gives a time-travel view.
@@ -106,3 +116,63 @@ the replay property test (and the purity scan) would fail.
 - The client keeps its own price → qty maps, built from the feed only. If a message's `seq` is not
   `lastSeq + 1` (lost or duplicated), it reports the gap and goes stale.
 - Property: after every event, the client's L2 book equals the engine's book aggregated to L2.
+- During the closing auction the L2 feed also publishes `Indicative { price, volume, imbalance,
+  imbalanceSide }` after every event: what the uncross would do right now.
+- L3 feed (`src/marketdata/l3.ts`, D36): `OrderAdded`, `OrderReduced`, `OrderRemoved`, `Trade` (with
+  the maker id), from a before/after diff by order id. An order that lost its place is Removed then
+  Added, so the client's FIFO order matches the engine's. No participant is published.
+
+## 5. Engine pipeline
+
+`stepInPlace(state, event)`:
+1. `event.seq` must be `lastSeq + 1`, else `SequenceError` (D13).
+2. In the random-close stage, if this event reaches the seeded close, the auction uncrosses first
+   and the phase becomes Closed; the event is then handled as Closed (D42).
+3. Control commands: `ConfigSet` replaces the risk config (D33); `PhaseChange` follows a fixed
+   transition table and is rejected otherwise (D42).
+4. Order commands by phase: Continuous -> risk gate (D32), then the book; PreOpen / Closed -> only
+   cancels; ClosingAuction -> the auction rules (orders rest without matching, D43).
+5. After the book: the risk state takes the fills (positions, last trade price).
+
+The book itself knows nothing about risk or phases (a test checks `src/book` and `src/reference`
+never mention the risk gate). Order-level rules live in the book: FOK checks before changing
+anything (D27); post-only rejects instead of crossing (D28); amend keeps the queue place only for
+the same price and less quantity (D29); self-match prevention by participant, four modes (D30).
+
+## 6. Closing auction
+
+Modelled on HKEX's closing auction session (D42, D43). Phase state:
+`ClosingAuction { stage: Input | NoCancel{lo,hi} | RandomClose{lo,hi,closeAt}, referencePrice, band, atAuction[] }`.
+- Input: at-auction (market) orders wait in `atAuction`; limit orders inside the band rest in the
+  book without matching (`auctionRest`), so the book may be crossed until the uncross.
+- NoCancel / RandomClose: no cancels or amends; new limits only between the lowest ask and the
+  highest bid recorded when Input ended.
+- Random close: `closeAt = changeSeq + 1 + (mulberry32(seed) mod window)`; the seed is in the log,
+  so replay closes at the same event.
+- Uncross (`src/auction/uncross.ts`): candidates are every limit price plus the reference price;
+  pick maximum volume, then minimum |surplus|, then market pressure, then the price closest to the
+  reference. At-auction orders fill first, then limits by price and FIFO; every fill is at the one
+  price; unfilled at-auction orders are cancelled.
+- Reference: `src/reference/referenceAuction.ts` counts demand and supply at every candidate by
+  scanning every order and has its own tie-break code.
+
+## 7. Durability and recovery
+
+- `FileSystem` interface (D37): `nodeFs` (real disk, the only importer of `node:fs`) and
+  `MemoryFileSystem` (tests and the web app). The memory one models a crash: file bytes survive
+  only up to the last fsync of the file, names only after an fsync of the directory.
+- Log v3 (D38): each NDJSON record carries a CRC-32 of its exact text.
+- `DurableExchange`: append to the log, fsync per the policy (`per-event`, `batch:N`, `none`, D39),
+  then apply; every N events write a snapshot (temp -> fsync -> rename -> fsync dir, D40). A failed
+  fsync stops the exchange.
+- `recover(dir)` (D41): keep the longest valid log prefix (cut at the first torn, corrupt or
+  out-of-sequence record), load the newest snapshot that verifies and is not beyond that prefix,
+  replay the rest. Fault-injection properties check that the result is always the state after some
+  log prefix, with its hash.
+
+## 8. Positions and PnL
+
+`src/projection/positions.ts` (D35) folds events and outputs into position, average entry and
+realised PnL per participant using FIFO lots. Average entry is an exact fraction; realised PnL is an
+integer. It reads only the log and the replay outputs, so it can be rebuilt at any time; a property
+checks it agrees with the risk gate's own position count.
