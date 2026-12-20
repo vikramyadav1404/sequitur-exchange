@@ -1,5 +1,6 @@
 // Durable log (CRC, fsync policy), snapshots, crash recovery, fault injection (D37-D41).
 
+import { createHash } from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
@@ -11,9 +12,9 @@ import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, recover } from "../../src/storage/recovery.js";
 import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
-import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
+import type { EngineCommand, RiskConfig, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, engineCommandsArb, propParams } from "../gen/commands.js";
-import { amend, buy, cancel, postSell, sell } from "../support/builders.js";
+import { amend, buy, cancel, postSell, sell, who } from "../support/builders.js";
 
 const DIR = "data";
 const LOG = `${DIR}/${LOG_NAME}`;
@@ -59,6 +60,13 @@ describe("log v3: CRC-32 per record (D38)", () => {
     }
   });
 
+  it("a bad checksum says so; text after a valid checksum is not accepted", () => {
+    const line = encodeEvent({ seq: 1 as SeqNo, ts: 5, command: cancel(3) });
+    expect(parseEventLine(line.replace('"ts":5', '"ts":6'))).toEqual({ ok: false, error: "checksum mismatch" });
+    expect(parseEventLine(`${line}x`).ok).toBe(false);
+    expect(parseEventLine(`${line} `).ok).toBe(false);
+  });
+
   it("v3 needs its crc, older versions must not have one", () => {
     const v2 = encodeEventV2({ seq: 1 as SeqNo, ts: 0, command: cancel(1) });
     expect(parseEventLine(v2.replace('"v":2', '"v":3')).ok).toBe(false);
@@ -73,7 +81,7 @@ describe("scanLog: the longest valid prefix", () => {
 
   it("stops at a torn (partial) record, a corrupt record or a seq gap", () => {
     expect(scanLog(`${l1}\n${l2}\n${l3.slice(0, 10)}`)).toMatchObject({ validLength: l1.length + l2.length + 2, stop: `partial record at char ${l1.length + l2.length + 2}` });
-    expect(scanLog(`${l1}\n${l2.replace("101", "102")}\n${l3}\n`).events).toHaveLength(1);
+    expect(scanLog(`${l1}\n${l2.replace("101", "102")}\n${l3}\n`)).toMatchObject({ validLength: l1.length + 1, stop: "record 2: checksum mismatch" });
     expect(scanLog(`${l1}\n${l3}\n`)).toMatchObject({ validLength: l1.length + 1, stop: "record 2: seq 3" });
     expect(scanLog(`${l1}\n${l2}\n${l3}\n`)).toMatchObject({ validLength: l1.length + l2.length + l3.length + 3, stop: undefined });
   });
@@ -151,6 +159,41 @@ describe("snapshots (D40)", () => {
     );
   });
 
+  it("a restored book is identical: same snapshot, owners and filled counts; overrides with a missing limit survive", () => {
+    const config: RiskConfig = { collarTicks: 9, overrides: [{ participant: who("alice"), maxOrderQty: 3 }, { participant: who("bob"), maxAbsPosition: 4 }] };
+    const { ex } = runDurable([{ type: "ConfigSet", config }, buy(1, 100, 3, "alice"), buy(2, 99, 1, "bob"), sell(3, 100, 2, "carol"), postSell(4, 103, 1, "bob")]);
+    const back = decodeSnapshot(encodeSnapshot(ex.current()));
+    if (!back.ok) throw new Error(back.error);
+    expect(back.value.book.snapshot()).toEqual(ex.current().book.snapshot());
+    expect(back.value.book.filledList()).toEqual([[1, 2]]);
+    expect(back.value.risk.config).toStrictEqual(config);
+  });
+
+  it("rejects wrong versions, missing fields, a lastSeq that disagrees, and a state that does not rebuild to its hash", () => {
+    const { ex } = runDurable([buy(1, 100, 2), sell(2, 101, 1)]);
+    const good = JSON.parse(encodeSnapshot(ex.current())) as Record<string, unknown>;
+    const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+    const with_ = (patch: Record<string, unknown>) => JSON.stringify({ ...good, ...patch });
+    expect(decodeSnapshot(with_({ v: 2 }))).toEqual({ ok: false, error: "not a v1 snapshot" });
+    expect(decodeSnapshot(with_({ state: 5 }))).toEqual({ ok: false, error: "not a v1 snapshot" });
+    expect(decodeSnapshot(with_({ hash: 5 }))).toEqual({ ok: false, error: "not a v1 snapshot" });
+    expect(decodeSnapshot(with_({ lastSeq: "2" }))).toEqual({ ok: false, error: "not a v1 snapshot" });
+    expect(decodeSnapshot(with_({ lastSeq: 9 }))).toEqual({ ok: false, error: "lastSeq does not match the state" });
+    // A state whose hash matches its text but whose bids are listed worst-first: the rebuilt book sorts
+    // them, so it hashes differently and is not trusted.
+    const state = '{"lastSeq":2,"bids":[[99,[[2,1,"P1"]]],[100,[[1,2,"P1"]]]],"asks":[],"usedIds":[1,2],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null}}';
+    expect(decodeSnapshot(with_({ state, hash: sha(state), owners: [], filled: [] }))).toEqual({ ok: false, error: "restored state hashes differently" });
+    expect(decodeSnapshot(with_({ owners: 7 }))).toMatchObject({ ok: false, error: expect.stringMatching(/^unreadable snapshot: /) });
+  });
+
+  it("the temp file is fsynced before the rename, so a crash right after a snapshot keeps it whole", () => {
+    const { fs, hashes } = runDurable([buy(1, 100, 2), sell(2, 101, 1), buy(3, 99, 1)], { snapshotEvery: 3 });
+    fs.crash();
+    const r = recover(fs, DIR);
+    expect([r.from, r.replayed, r.skippedSnapshots]).toEqual([snapshotName(3), 0, []]);
+    expect(stateHash(r.state)).toBe(hashes[3]);
+  });
+
   it("a snapshot whose state was changed is rejected", () => {
     const { ex } = runDurable([buy(1, 100, 2), sell(2, 101, 1)]);
     const text = encodeSnapshot(ex.current()).replace("[[1,2,", "[[1,3,");
@@ -177,6 +220,18 @@ describe("recovery (D41)", () => {
     const r = recover(fs, DIR);
     expect([r.from, r.replayed, r.truncatedChars, r.state.lastSeq]).toEqual([snapshotName(6), 1, 0, 7]);
     expect(stateHash(r.state)).toBe(hashes[7]);
+  });
+
+  it("flush() makes a batch-policy log durable", () => {
+    const fs = new MemoryFileSystem();
+    const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "batch", every: 100 } });
+    for (const c of cmds.slice(0, 3)) ex.submit(c);
+    const lost = fs.copy();
+    lost.crash();
+    expect(recover(lost, DIR).state.lastSeq).toBe(0);
+    ex.flush();
+    fs.crash();
+    expect(recover(fs, DIR).state.lastSeq).toBe(3);
   });
 
   it("a bad newest snapshot is skipped for an older one", () => {

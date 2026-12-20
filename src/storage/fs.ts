@@ -39,7 +39,6 @@ type MemFile = { data: string; synced: number }; // `synced` = how many leading 
 export class MemoryFileSystem implements FileSystem {
   private files = new Map<string, MemFile>();
   private durableNames = new Map<string, MemFile>(); // path -> file object, as of the last fsyncDir
-  private readonly dirs = new Set<string>([""]);
   /** Set to make the next fsync / fsyncDir throw (fault injection). */
   failNextFsync = false;
 
@@ -83,9 +82,8 @@ export class MemoryFileSystem implements FileSystem {
   remove(path: string): void {
     this.files.delete(path);
   }
-  mkdir(dir: string): void {
-    this.dirs.add(dir);
-  }
+  /** Directories exist implicitly here (a path's directory is the part before the last "/"). */
+  mkdir(_dir: string): void {}
 
   /** Simulate a power cut. `keep(path, n)` = how many of the n unsynced chars survive (0..n). */
   crash(keep: (path: string, unsynced: number) => number = () => 0): void {
@@ -107,7 +105,6 @@ export class MemoryFileSystem implements FileSystem {
     const dup = (f: MemFile) => map.get(f) ?? (map.set(f, { ...f }), map.get(f) as MemFile);
     for (const [p, f] of this.files) c.files.set(p, dup(f));
     for (const [p, f] of this.durableNames) c.durableNames.set(p, dup(f));
-    for (const d of this.dirs) c.dirs.add(d);
     return c;
   }
 
