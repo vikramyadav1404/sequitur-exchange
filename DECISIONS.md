@@ -425,3 +425,18 @@ core count, OS and Node version. Only the book is measured (no sequencer, log, f
 No numbers go into the README: they depend on the machine, so the README explains how to
 measure instead. A test checks the workload is reproducible and gives identical outputs on the
 sorted array, the ladder and the reference book.
+
+## D47 - The web app uses every engine feature through the same commands
+`web/` offers what the engine already had: FOK, post-only, the STP mode, amend, phase
+changes (with the auction's reference price and band, and the random close's seed and window), the
+auction view and a positions panel. Nothing is reimplemented: the ticket builds the same domain
+commands with the same validating constructors (`buildCommand`, `amendCommand`, `phaseCommand` in
+`web/src/exchange/session.ts`), the session submits them to `LiveExchange`, publishes the feed with
+`indicative(state)` during the auction, and folds positions with `PositionProjection`. The STP
+field is written only when it is not the default, so default orders look the same in the log as
+before. The page keeps its log in memory (D37), so a reload starts again from the sample log.
+`docs/media/demo.gif` was not re-recorded.
+CI (`ci.yml`) already ran typecheck, all tests, the sample replay verify and the web typecheck and
+build on every push; it is unchanged. Mutation testing stays a manual workflow (D25). The Pages
+workflow builds `web/` alone, without the root `node_modules`; the new code keeps that working
+(the benchmark's `hdr-histogram-js` is imported only by `src/cli/bench.ts`).
