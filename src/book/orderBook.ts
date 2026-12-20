@@ -356,6 +356,38 @@ export class OrderBook implements Book {
     return n === undefined ? undefined : { side: n.side, price: n.price, qty: n.state.remaining, participant: n.participant };
   }
 
+  /**
+   * Rebuild a book from saved parts (a snapshot, D40): resting orders level by level in FIFO order,
+   * every used id with its participant, and how much each resting order had filled already.
+   */
+  static restore(parts: {
+    readonly levels: readonly { side: Side; price: Price; orders: readonly { orderId: OrderId; qty: number; participant: ParticipantId; postOnly: boolean }[] }[];
+    readonly owners: readonly (readonly [OrderId, ParticipantId])[];
+    readonly filled: ReadonlyMap<OrderId, number>;
+  }): OrderBook {
+    const book = new OrderBook();
+    for (const [id, who] of parts.owners) book.usedIds.set(id, who);
+    for (const l of parts.levels) {
+      for (const o of l.orders) {
+        const state = resize(resting(o.qty), o.qty, parts.filled.get(o.orderId) ?? 0);
+        book.addResting(o.orderId, o.participant, l.side, l.price, state, o.postOnly ? true : undefined);
+      }
+    }
+    return book;
+  }
+
+  /** Every used id with its participant, sorted by id (saved in snapshots so `ownerOf` survives a restore). */
+  ownerList(): [OrderId, ParticipantId][] {
+    return [...this.usedIds.entries()].sort(([a], [b]) => a - b);
+  }
+
+  /** Filled-so-far of every resting order that has traded (saved in snapshots, D40). */
+  filledList(): [OrderId, number][] {
+    const out: [OrderId, number][] = [];
+    for (const n of this.byId.values()) if (n.state.kind === "PartiallyFilled") out.push([n.orderId, n.state.filled]);
+    return out.sort(([a], [b]) => a - b);
+  }
+
   /** Deep copy. Same resting orders in the same FIFO order, same used ids. */
   clone(): OrderBook {
     const copy = new OrderBook();

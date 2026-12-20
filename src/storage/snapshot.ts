@@ -1,0 +1,119 @@
+// SNAPSHOTS (D40): the engine state written to a file, so recovery does not replay the whole log.
+//
+// File `snap-<lastSeq, 12 digits>.json`, one JSON object:
+//   {"v":1,"lastSeq":N,"hash":"<sha256 of state>","state":"<canonical state JSON text>",
+//    "owners":[[id,participant],...],"filled":[[id,lots],...]}
+// `state` is exactly canonicalState() (the text the state hash is computed from), so a snapshot whose
+// hash does not match its state is detected and ignored. `owners` and `filled` are not part of the
+// hash (they never change outputs) but make the restored book identical inside too.
+// Written as: temp file -> fsync -> rename -> fsync the directory, so a crash leaves either the old
+// set of snapshots or the new complete one, never a half-written snapshot under the real name.
+
+import { OrderBook } from "../book/orderBook.js";
+import type { EngineState } from "../engine/engine.js";
+import { canonicalState, stateHash } from "../replay/replay.js";
+import type { RiskState } from "../risk/riskGate.js";
+import {
+  err,
+  ok,
+  type OrderId,
+  type ParticipantId,
+  type Price,
+  type Result,
+  type RiskConfig,
+  type SeqNo,
+  type Side,
+} from "../domain/types.js";
+import { joinPath, type FileSystem } from "./fs.js";
+import { createHash } from "node:crypto";
+
+const NAME = /^snap-(\d{12})\.json$/;
+export const snapshotName = (lastSeq: number): string => `snap-${String(lastSeq).padStart(12, "0")}.json`;
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+export function encodeSnapshot(state: EngineState): string {
+  return JSON.stringify({
+    v: 1,
+    lastSeq: state.lastSeq,
+    hash: stateHash(state),
+    state: canonicalState(state),
+    owners: state.book.ownerList(),
+    filled: state.book.filledList(),
+  });
+}
+
+/** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
+export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState): string {
+  const name = snapshotName(state.lastSeq);
+  const tmp = joinPath(dir, `${name}.tmp`);
+  fs.create(tmp);
+  fs.append(tmp, encodeSnapshot(state));
+  fs.fsync(tmp);
+  fs.rename(tmp, joinPath(dir, name));
+  fs.fsyncDir(dir);
+  return name;
+}
+
+/** Snapshot file names in `dir`, newest (highest lastSeq) first. Temp files are ignored. */
+export function listSnapshots(fs: FileSystem, dir: string): string[] {
+  return fs
+    .list(dir)
+    .filter((n) => NAME.test(n))
+    .sort()
+    .reverse();
+}
+
+type Canonical = {
+  lastSeq: number;
+  bids: [number, (string | number)[][]][];
+  asks: [number, (string | number)[][]][];
+  usedIds: number[];
+  risk: { config: [number | null, number | null, number | null, [string, number | null, number | null][]]; positions: [string, number][]; lastTradePrice: number | null };
+};
+
+/** Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. */
+export function decodeSnapshot(text: string): Result<EngineState> {
+  try {
+    const f = JSON.parse(text) as { v?: unknown; lastSeq?: unknown; hash?: unknown; state?: unknown; owners?: unknown; filled?: unknown };
+    if (f.v !== 1 || typeof f.state !== "string" || typeof f.hash !== "string" || typeof f.lastSeq !== "number") return err("not a v1 snapshot");
+    if (sha256(f.state) !== f.hash) return err("hash does not match the state");
+    const c = JSON.parse(f.state) as Canonical;
+    if (c.lastSeq !== f.lastSeq) return err("lastSeq does not match the state");
+    const owners = (f.owners as [number, string][]).map(([id, p]) => [id as OrderId, p as ParticipantId] as const);
+    const filled = new Map((f.filled as [number, number][]).map(([id, n]) => [id as OrderId, n]));
+    const levels = (side: Side, ls: Canonical["bids"]) =>
+      ls.map(([price, orders]) => ({
+        side,
+        price: price as Price,
+        orders: orders.map((o) => ({ orderId: o[0] as OrderId, qty: o[1] as number, participant: o[2] as ParticipantId, postOnly: o[3] === "postOnly" })),
+      }));
+    const book = OrderBook.restore({ levels: [...levels("Buy", c.bids), ...levels("Sell", c.asks)], owners, filled });
+    const [collarTicks, maxOrderQty, maxAbsPosition, overrides] = c.risk.config;
+    const config: RiskConfig = {
+      ...(collarTicks === null ? {} : { collarTicks }),
+      ...(maxOrderQty === null ? {} : { maxOrderQty }),
+      ...(maxAbsPosition === null ? {} : { maxAbsPosition }),
+      ...(overrides.length === 0
+        ? {}
+        : {
+            overrides: overrides.map(([participant, q, a]) => ({
+              participant: participant as ParticipantId,
+              ...(q === null ? {} : { maxOrderQty: q }),
+              ...(a === null ? {} : { maxAbsPosition: a }),
+            })),
+          }),
+    };
+    const risk: RiskState = {
+      config,
+      positions: new Map(c.risk.positions.map(([p, n]) => [p as ParticipantId, n])),
+      lastTradePrice: c.risk.lastTradePrice === null ? undefined : (c.risk.lastTradePrice as Price),
+    };
+    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk };
+    // The rebuilt state must hash to the same value, or the snapshot is not trusted.
+    if (stateHash(state) !== f.hash) return err("restored state hashes differently");
+    return ok(state);
+  } catch (e) {
+    return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
