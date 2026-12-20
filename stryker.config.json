@@ -11,7 +11,10 @@
     "src/replay/**/*.ts",
     "src/marketdata/**/*.ts",
     "src/risk/**/*.ts",
-    "src/projection/**/*.ts"
+    "src/projection/**/*.ts",
+    "src/storage/**/*.ts",
+    "src/exchange/durableExchange.ts",
+    "!src/storage/nodeFs.ts"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [

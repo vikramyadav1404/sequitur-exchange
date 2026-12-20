@@ -143,3 +143,27 @@ changes side); `if (o !== undefined)` in `OrderReduced` (the publisher never red
 the arrival sort in `L3Client.book()` (a `Map` keeps insertion order and a moved order is deleted
 and re-inserted, so it is already in arrival order); the aggressor-side branches and unreachable
 guards shared with the L2 feed.
+
+## Durability: `fs.ts`, `snapshot.ts`, `recovery.ts`, `durableExchange.ts`, `crc32.ts`, `eventLog.ts`
+
+First run found **gaps**, now killed: the in-memory file system's crash model had no tests of its
+own (which names survive, torn tails, `fsyncDir` of one directory, `list` order, error messages,
+`corrupt` bounds); no test showed that the snapshot temp file must be fsynced before the rename (a
+crash right after a snapshot must keep it whole); `DurableExchange.flush()`; the `$` anchor of the
+CRC suffix (text after a valid checksum was accepted by the mutant); snapshot validation messages
+(wrong version, missing fields, lastSeq mismatch, a state that rebuilds to another hash); overrides
+with only one limit in a snapshot round trip. Added `test/storage/memoryFs.test.ts` and more cases
+in `test/storage/durability.test.ts`. The unused `dirs` set in `MemoryFileSystem` was removed.
+
+Remaining, **equivalent** (or not observable in the in-memory model):
+| Where | Mutant | Why |
+|---|---|---|
+| recovery | `truncatedChars > 0` -> `>= 0` / `true` | cutting a file to its own length changes nothing |
+| recovery | `fs.fsync` after the truncate removed | in the model a truncate also lowers the synced length, so the cut is already durable (on a real disk the fsync is needed; kept) |
+| recovery | "missing" branch, `?? ""` | `list` and `read` agree, so a listed snapshot is never missing |
+| durableExchange | `fs.mkdir` removed; `fsync` of the new empty log removed | the model has implicit directories; an empty file has no content to lose |
+| durableExchange | `every !== undefined` -> `true` | `seq % undefined` is `NaN`, never `0` |
+| eventLog | default durability `{ kind: "none" }` -> `{}`; `sinceSync === 0` early return removed | both still mean "no fsync"; an extra fsync only costs time |
+| snapshot | temp name, `.json` regex anchor, `sort()` of the list | `list` is already sorted; names never clash |
+| snapshot | `"Sell"` -> `""` side when restoring asks | the book treats anything but "Buy" as the sell side |
+| crc32 | `n < 256` -> `<=`; `>>> 0` -> `>> 0` | entry 256 is never read; a `Uint32Array` stores the value mod 2^32 anyway |

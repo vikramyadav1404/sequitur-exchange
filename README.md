@@ -188,6 +188,30 @@ One `NewLimit` order in the web app, which is the one caller that runs all of th
 single call. The CLIs run the same steps in parts: `simulate` uses `LiveExchange`, and `feed` runs
 `stepInPlace` and `FeedPublisher` over a saved log.
 
+## How recovery works
+
+The durable exchange (`DurableExchange`, `npm run simulate -- --dir <dir>`) keeps two kinds of files
+in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots).
+
+1. **Log first, then apply.** Every command is appended to the log before the engine applies it.
+   Each record carries a CRC-32 of its own text (log format v3). The durability policy decides when
+   the log is fsync'ed: `per-event` (before the event is applied), `batch:N` (every N events), or
+   `none`. A failed fsync stops the exchange; it is never retried.
+2. **Snapshots.** Every N events the state is written as a snapshot: temp file -> fsync -> rename ->
+   fsync the directory. A snapshot holds the canonical state, its SHA-256 hash and the sequence
+   number it belongs to. The log is flushed before a snapshot, so a snapshot is never ahead of the log.
+3. **Recovery** (`npm run recover -- <dir>`, also run by `DurableExchange.open`):
+   - scan the log and keep its longest valid prefix - stop at the first record that is torn (no
+     newline), fails its checksum, does not parse, or is out of sequence - and cut the file there;
+   - take the newest snapshot that decodes, whose hash matches its state, and whose sequence number
+     is not beyond that log prefix (older snapshots are tried if the newest is bad);
+   - replay the log records after the snapshot.
+
+   The result is always the exact state after some prefix of the log, with the matching hash.
+   Recovery never throws on bad data and never invents events. Fault-injection tests check this by
+   cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
+   power cuts on an in-memory file system that keeps only fsynced data.
+
 ## Invariants
 
 Checked after every command on generated sequences:

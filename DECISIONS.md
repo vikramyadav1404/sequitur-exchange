@@ -306,3 +306,41 @@ it at the tail, exactly where the engine put it). Per event: Trades, then Remove
 The public feed has no participant. `L3Client` rebuilds the full book; a property checks it equals
 the engine's book (ids, FIFO order, qty) after every event and that its L2 view equals the L2 client.
 CLI: `npm run feed -- <log> --level 3` (default `--level 2`).
+
+## D37 - All file access goes through a FileSystem interface
+`src/storage/fs.ts` defines `FileSystem` (read, create, append, truncate, rename, fsync, fsyncDir,
+list, remove, mkdir). `src/storage/nodeFs.ts` is the only file that imports `node:fs`; the CLIs use
+it. `MemoryFileSystem` is the in-memory one: the web app runs its log on it, and tests use it to
+simulate crashes. Its crash model: file content is durable only up to the last `fsync` of that
+file, and a created or renamed name only after `fsyncDir` of its directory; `crash(keep)` keeps the
+durable part plus a torn tail of chosen length.
+
+## D38 - Log format v3: a CRC-32 per record
+The writer writes `{"v":3,...,"crc":"8 hex"}` where the CRC-32 (IEEE, as in zlib) is computed over
+the record's exact text with `,"crc":"..."` removed. Checking the exact text (not a re-encoded object)
+catches any changed character. Still NDJSON; v1 and v2 records are still read, and a log may mix
+versions (an old log continued by the new writer). `encodeEventV2` stays for compatibility tests.
+The state hash does not change (the log format is not state), so the sample checkpoints stay valid.
+
+## D39 - Durability policy and fatal fsync errors
+`FileLogWriter(path, fs, durability)` with `none | per-event | batch(N)`. The exchange appends to
+the log before applying an event, so with `per-event` an event is on disk before it changes the
+state or is acknowledged; with `batch(N)` a crash loses at most the last N-1 events; with `none`
+only what was flushed (snapshots flush) survives. An fsync error is thrown and the exchange must
+stop: after a failed fsync the kernel may have dropped the dirty pages, so retrying could report
+success for data that is gone (the PostgreSQL "fsyncgate" lesson).
+
+## D40 - Snapshots: canonical state + hash, written atomically
+`snap-<lastSeq 12 digits>.json` = `{v:1, lastSeq, hash, state, owners, filled}` where `state` is
+the exact canonical JSON the state hash is computed from. On load: check `sha256(state) == hash`,
+rebuild the engine state, and check that the rebuilt state hashes to the same value (so a state
+text that parses but would rebuild differently is rejected). `owners` (participant of every used id)
+and `filled` (lifecycle counts) are not in the hash but make the restored book identical inside.
+Written as temp -> fsync -> rename -> fsync dir, so a crash leaves either no new snapshot or a complete one.
+
+## D41 - Recovery: longest valid log prefix + newest trusted snapshot
+Scan the log; stop at the first torn, corrupt (checksum/parse) or out-of-sequence record and cut the
+file there (so new appends start from a clean end). Use the newest snapshot that decodes and is not
+beyond that prefix; replay the rest. The guarantee, checked by fault-injection properties: the
+result is exactly the state after some prefix of the log (matching hash), recovery never throws on
+bad data, and no event is invented. `npm run recover -- <dir>` prints what it did.

@@ -99,6 +99,23 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | P5 | Replay gives the same positions every time; they match the risk gate's positions (property) | `test/projection/projections.test.ts` > "replay gives the same positions every time, and they match the risk gate's positions" |
 | P6 | A rejected duplicate id does not change the id's owner; amend fills count for the amended order's owner | `test/projection/projections.test.ts` > "a rejected duplicate id does not change who owns that id; an amend that trades counts for the amended order's owner" |
 
+## Durability and recovery rules
+
+| ID | Rule | Checked by |
+|---|---|---|
+| D1 | Every v3 record carries a CRC-32 of its text; any changed character is detected (D38) | `test/storage/durability.test.ts` > "any changed character is caught by the checksum or the parser" |
+| D2 | Recovery keeps the longest valid prefix: stops at a torn, corrupt or out-of-sequence record (D41) | `test/storage/durability.test.ts` > "stops at a torn (partial) record, a corrupt record or a seq gap" |
+| D3 | per-event makes each event durable before it is applied; batch(N) every N; none only on flush (D39) | `test/storage/durability.test.ts` > "per-event: every append is durable before it returns" |
+| D4 | An fsync error is thrown (fatal), not retried (D39) | `test/storage/durability.test.ts` > "an fsync error is thrown (fatal), not retried" |
+| D5 | Snapshots are written temp -> fsync -> rename -> fsync dir; temp files are never used (D40) | `test/storage/durability.test.ts` > "is written as temp -> fsync -> rename -> fsync dir; temp files are never used" |
+| D6 | A snapshot whose hash does not match, or that is ahead of the log, is skipped (D40, D41) | `test/storage/durability.test.ts` > "a snapshot ahead of the (cut) log is not trusted" |
+| D7 | Recovery = newest valid snapshot + log suffix (D41) | `test/storage/durability.test.ts` > "an intact directory recovers the full state, from the latest snapshot plus the log suffix" |
+| D8 | A crash between append and apply: the logged event is applied on recovery | `test/storage/durability.test.ts` > "crash between append and apply: the logged event is applied on recovery" |
+| D9 | Cutting the log at every offset recovers exactly the state of a prefix (property) | `test/storage/durability.test.ts` > "truncating the log at every offset recovers exactly the state of a prefix" |
+| D10 | Corrupting the log or a snapshot recovers a prefix (property) | `test/storage/durability.test.ts` > "corrupting one character of the log or of a snapshot (seeded offsets) recovers a prefix" |
+| D11 | A crash loses at most what the durability policy allows (property) | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
+| D12 | Recovery never throws, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
+
 ## Log rules
 
 | ID | Rule | Checked by |
