@@ -43,7 +43,7 @@ export function TradesTape({ trades, rows = 10 }: { trades: readonly Trade[]; ro
             <td className="muted">{t.eventSeq}</td>
             <td>{t.price}</td>
             <td>{t.qty}</td>
-            <td className={t.aggressorSide === "Buy" ? "bid-text" : "ask-text"}>{t.aggressorSide}</td>
+            <td className={t.aggressorSide === "Buy" ? "bid-text" : t.aggressorSide === "Sell" ? "ask-text" : "muted"}>{t.aggressorSide}</td>
           </tr>
         ))}
       </tbody>

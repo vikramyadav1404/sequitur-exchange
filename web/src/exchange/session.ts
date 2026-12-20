@@ -3,10 +3,13 @@
 // Who placed an order is the engine's own `participant` (the signed-in trader's name), so the UI reads
 // "your orders" straight from the engine's snapshot.
 
+import { phaseName, type TradingPhase } from "../../../src/auction/phase.js";
+import { indicative } from "../../../src/engine/engine.js";
 import { LiveExchange } from "../../../src/exchange/liveExchange.js";
+import { PositionProjection, type PositionReport } from "../../../src/projection/positions.js";
 import { FileLogWriter, parseLog } from "../../../src/log/eventLog.js";
 import { MemoryFileSystem } from "../../../src/storage/fs.js";
-import { aggregateL2, FeedPublisher, type FeedMessage, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
+import { aggregateL2, FeedPublisher, type FeedMessage, type Indicative, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
 import { MarketDataClient } from "../../../src/marketdata/client.js";
 import { firstMismatch, replayEvents, stateHash, type Checkpoint, type ReplayResult } from "../../../src/replay/replay.js";
 import { systemClock } from "../../../src/sequencer/sequencer.js";
@@ -23,6 +26,10 @@ import {
   type EngineCommand,
   type OrderId,
   type Output,
+  type PhaseName,
+  type Price,
+  type Qty,
+  type StpMode,
   type Result,
   type SequencedEvent,
   type Side,
@@ -91,6 +98,7 @@ export class LiveSession {
   private readonly exchange = new LiveExchange(systemClock, new FileLogWriter("session.ndjson", this.fs, { kind: "none" }), CHECKPOINT_EVERY);
   private readonly publisher = new FeedPublisher();
   private readonly client = new MarketDataClient();
+  private readonly positionsProjection = new PositionProjection(); // rebuilt from events + outputs only (D35)
   readonly history: HistoryEntry[] = [];
 
   /** Starts from the sample log, so the book has liquidity and the first checkpoints can be compared with the sample's. */
@@ -102,7 +110,9 @@ export class LiveSession {
     const before = aggregateL2(this.exchange.current().book.snapshot());
     const { event, outputs } = this.exchange.submit(command);
     const after = aggregateL2(this.exchange.current().book.snapshot());
-    const feed = this.publisher.publish(event, outputs, before, after);
+    // During the closing auction the feed also publishes the indicative uncross (D43).
+    const feed = this.publisher.publish(event, outputs, before, after, indicative(this.exchange.current()));
+    this.positionsProjection.apply(event, outputs);
     for (const m of feed) {
       const r = this.client.apply(m);
       if (!r.ok) throw new Error(r.error); // the feed is built in-process, so a gap would be a bug
@@ -143,6 +153,25 @@ export class LiveSession {
     return this.exchange.checkpoints();
   }
 
+  /** The market phase (D42). */
+  phase(): TradingPhase {
+    return this.exchange.current().phase;
+  }
+
+  phaseName(): PhaseName {
+    return phaseName(this.phase());
+  }
+
+  /** The latest indicative auction message from the public feed, while the closing auction runs. */
+  indicative(): Indicative | undefined {
+    return this.phase().kind === "ClosingAuction" ? this.client.indicative : undefined;
+  }
+
+  /** Position, average entry and realised PnL per participant (FIFO lots, D35). */
+  positions(): PositionReport[] {
+    return this.positionsProjection.report();
+  }
+
   /** Resting orders whose engine participant is `participant`. */
   openOrders(participant: string): OpenOrder[] {
     const snap = this.snapshot();
@@ -170,6 +199,7 @@ export type Ticket = {
   readonly price: string;
   readonly qty: string;
   readonly postOnly?: boolean; // only for Limit
+  readonly stp?: StpMode; // self-match prevention (D30); default CancelResting
 };
 
 /** Uses the domain constructors, so the browser accepts exactly what the engine accepts. */
@@ -182,11 +212,13 @@ export function buildCommand(t: Ticket, id: number, trader: string): Result<Comm
   if (t.qty.trim() === "") return err("Enter a quantity");
   const q = qty(Number(t.qty));
   if (!q.ok) return q;
-  if (t.type === "Market") return ok({ type: "NewMarket", orderId: oid.value, participant, side: t.side, qty: q.value });
+  // Only a non-default mode is written, so default orders look exactly as before in the log.
+  const stp = t.stp === undefined || t.stp === "CancelResting" ? {} : { stp: t.stp };
+  if (t.type === "Market") return ok({ type: "NewMarket", orderId: oid.value, participant, side: t.side, qty: q.value, ...stp });
   if (t.price.trim() === "") return err("Enter a price");
   const p = price(Number(t.price));
   if (!p.ok) return p;
-  const base = { orderId: oid.value, participant, side: t.side, price: p.value, qty: q.value };
+  const base = { orderId: oid.value, participant, side: t.side, price: p.value, qty: q.value, ...stp };
   switch (t.type) {
     case "Limit":
       return ok(t.postOnly === true ? { type: "NewLimit", ...base, postOnly: true } : { type: "NewLimit", ...base });
@@ -199,6 +231,54 @@ export function buildCommand(t: Ticket, id: number, trader: string): Result<Comm
 
 export function cancelCommand(id: OrderId): Command {
   return { type: "Cancel", orderId: id };
+}
+
+/** Amend (D29): new price and/or new remaining qty; an empty field keeps the current value. */
+export function amendCommand(id: OrderId, priceText: string, qtyText: string, current: { price: number; qty: number }): Result<Command> {
+  let newPrice: Price | undefined;
+  let newQty: Qty | undefined;
+  if (priceText.trim() !== "" && Number(priceText) !== current.price) {
+    const p = price(Number(priceText));
+    if (!p.ok) return p;
+    newPrice = p.value;
+  }
+  if (qtyText.trim() !== "" && Number(qtyText) !== current.qty) {
+    const q = qty(Number(qtyText));
+    if (!q.ok) return q;
+    newQty = q.value;
+  }
+  if (newPrice === undefined && newQty === undefined) return err("Change the price or the quantity");
+  return ok({ type: "Amend", orderId: id, ...(newPrice === undefined ? {} : { newPrice }), ...(newQty === undefined ? {} : { newQty }) });
+}
+
+export type PhaseForm = { readonly referencePrice: string; readonly bandPercent: string; readonly seed: string; readonly window: string };
+
+/** A phase change (D42). The auction start carries its reference price and band; the random close its seed and window. */
+export function phaseCommand(to: PhaseName, f: PhaseForm): Result<EngineCommand> {
+  const whole = (text: string, name: string, min: number): Result<number> => {
+    const n = Number(text);
+    return text.trim() !== "" && Number.isSafeInteger(n) && n >= min ? ok(n) : err(`${name} must be a whole number of at least ${min}`);
+  };
+  switch (to) {
+    case "AuctionInput": {
+      const ref = price(Number(f.referencePrice));
+      if (!ref.ok) return ref;
+      const band = whole(f.bandPercent, "Band %", 1); // same range the log reader accepts: 1..100
+      if (!band.ok) return band;
+      if (band.value > 100) return err("Band % must be at most 100");
+      return ok({ type: "PhaseChange", to, referencePrice: ref.value, bandPercent: band.value });
+    }
+    case "AuctionRandomClose": {
+      const seed = whole(f.seed, "Seed", 0);
+      if (!seed.ok) return seed;
+      if (seed.value > 0xffffffff) return err("Seed must fit in 32 bits");
+      const window = whole(f.window, "Window", 1);
+      if (!window.ok) return window;
+      return ok({ type: "PhaseChange", to, seed: seed.value, window: window.value });
+    }
+    default:
+      return ok({ type: "PhaseChange", to } as EngineCommand);
+  }
 }
 
 // ---------- replay ----------
@@ -233,13 +313,13 @@ export function tamper(events: readonly SequencedEvent[], seq: number): Sequence
 export function describeCommand(c: EngineCommand): string {
   switch (c.type) {
     case "NewLimit":
-      return `${c.postOnly === true ? "Post-only" : "Limit"} ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+      return `${c.postOnly === true ? "Post-only" : "Limit"} ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}${stpText(c.stp)}`;
     case "NewFOK":
-      return `FOK ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+      return `FOK ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}${stpText(c.stp)}`;
     case "NewIOC":
-      return `IOC ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}`;
+      return `IOC ${c.side} ${c.qty} @ ${c.price} · #${c.orderId}${stpText(c.stp)}`;
     case "NewMarket":
-      return `Market ${c.side} ${c.qty} · #${c.orderId}`;
+      return `Market ${c.side} ${c.qty} · #${c.orderId}${stpText(c.stp)}`;
     case "Cancel":
       return `Cancel #${c.orderId}`;
     case "Amend":
@@ -247,9 +327,37 @@ export function describeCommand(c: EngineCommand): string {
     case "ConfigSet":
       return `Risk config ${JSON.stringify(c.config)}`;
     case "PhaseChange":
-      return `Phase → ${c.to}${c.to === "AuctionInput" ? ` (ref ${c.referencePrice}, band ±${c.bandPercent}%)` : ""}`;
+      return `Phase → ${c.to}${c.to === "AuctionInput" ? ` (ref ${c.referencePrice}, band ±${c.bandPercent}%)` : c.to === "AuctionRandomClose" ? ` (seed ${c.seed}, window ${c.window})` : ""}`;
   }
 }
+
+const stpText = (m: StpMode | undefined): string => (m === undefined || m === "CancelResting" ? "" : ` · STP ${m}`);
+
+export const STP_LABELS: Record<StpMode, string> = {
+  CancelResting: "Cancel my resting order (default)",
+  CancelAggressing: "Cancel this new order",
+  CancelBoth: "Cancel both",
+  DecrementAndCancel: "Shrink both by the overlap",
+};
+
+export const PHASE_LABELS: Record<PhaseName, string> = {
+  PreOpen: "Pre-open",
+  Continuous: "Continuous trading",
+  AuctionInput: "Closing auction · order input",
+  AuctionNoCancel: "Closing auction · no cancel",
+  AuctionRandomClose: "Closing auction · random close",
+  Closed: "Closed",
+};
+
+/** Short names for the stats bar. */
+export const PHASE_SHORT: Record<PhaseName, string> = {
+  PreOpen: "Pre-open",
+  Continuous: "Continuous",
+  AuctionInput: "Auction",
+  AuctionNoCancel: "No cancel",
+  AuctionRandomClose: "Random close",
+  Closed: "Closed",
+};
 
 export function describeOutput(o: Output): string {
   switch (o.type) {

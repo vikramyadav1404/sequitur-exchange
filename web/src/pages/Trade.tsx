@@ -1,17 +1,25 @@
 import { useMemo, useState, type FormEvent } from "react";
 import type { Checkpoint } from "../../../src/replay/replay.js";
-import type { OrderId, Side } from "../../../src/domain/types.js";
+import { STP_MODES, type OrderId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
 import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
 import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
+import { MarketPhase } from "../components/MarketPhase.js";
+import { Positions } from "../components/Positions.js";
 import { Queue } from "../components/Queue.js";
 import {
+  amendCommand,
   buildCommand,
   cancelCommand,
   describeCommand,
+  phaseCommand,
+  PHASE_SHORT,
+  STP_LABELS,
   type HistoryEntry,
   type LiveSession,
+  type OpenOrder,
   type OrderType,
+  type PhaseForm,
 } from "../exchange/session.js";
 
 type Props = {
@@ -28,6 +36,8 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const [priceText, setPriceText] = useState("99");
   const [qtyText, setQtyText] = useState("5");
   const [postOnly, setPostOnly] = useState(false);
+  const [stp, setStp] = useState<StpMode>("CancelResting");
+  const [amending, setAmending] = useState<{ id: OrderId; price: string; qty: string; error?: string } | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [last, setLast] = useState<HistoryEntry | undefined>();
   const [level, setLevel] = useState<LevelKey | undefined>({ side: "Sell", price: 104 });
@@ -46,6 +56,10 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
       bestBid: l2.bids[0]?.[0],
       bestAsk: l2.asks[0]?.[0],
       resting: session.snapshot().bids.concat(session.snapshot().asks).reduce((n, l) => n + l.orders.length, 0),
+      phase: session.phase(),
+      phaseName: session.phaseName(),
+      indicative: session.indicative(),
+      positions: session.positions(),
     };
   }, [session, trader, version]);
 
@@ -54,7 +68,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
 
   const send = (e: FormEvent) => {
     e.preventDefault();
-    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText, postOnly }, session.nextOrderId(), trader);
+    const cmd = buildCommand({ side, type, price: priceText, qty: qtyText, postOnly, stp }, session.nextOrderId(), trader);
     if (!cmd.ok) {
       setError(cmd.error);
       return;
@@ -68,6 +82,31 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
     setLast(session.submit(cancelCommand(id), trader));
     setVersion((v) => v + 1);
   };
+
+  const startAmend = (o: OpenOrder) => setAmending({ id: o.orderId, price: String(o.price), qty: String(o.qty) });
+
+  const sendAmend = (e: FormEvent, o: OpenOrder) => {
+    e.preventDefault();
+    if (amending === undefined) return;
+    const cmd = amendCommand(o.orderId, amending.price, amending.qty, o);
+    if (!cmd.ok) {
+      setAmending({ ...amending, error: cmd.error });
+      return;
+    }
+    setAmending(undefined);
+    setLast(session.submit(cmd.value, trader));
+    setVersion((v) => v + 1);
+  };
+
+  const changePhase = (to: PhaseName, form: PhaseForm): string | undefined => {
+    const cmd = phaseCommand(to, form);
+    if (!cmd.ok) return cmd.error;
+    setLast(session.submit(cmd.value, trader));
+    setVersion((v) => v + 1);
+    return undefined;
+  };
+
+  const inAuction = view.phase.kind === "ClosingAuction";
 
   const pickLevel = (l: LevelKey) => {
     setLevel(l);
@@ -83,6 +122,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
         <Stat label="Spread" value={view.bestBid !== undefined && view.bestAsk !== undefined ? view.bestAsk - view.bestBid : "–"} />
         <Stat label="Resting orders" value={view.resting} />
         <Stat label="Events" value={view.lastSeq} />
+        <Stat label="Phase" value={PHASE_SHORT[view.phaseName]} />
       </div>
 
       <div className="grid-3">
@@ -145,11 +185,23 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                   Post-only (rejected if it would trade on arrival)
                 </label>
               )}
+              <label className="field">
+                <span>If it would trade with your own order</span>
+                <select value={stp} onChange={(e) => setStp(e.target.value as StpMode)}>
+                  {STP_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {STP_LABELS[m]}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <p className="hint">
                 {type === "Limit" && !postOnly && "Matches what it can at your price or better; the rest waits in the book."}
                 {type === "Limit" && postOnly && "Only rests in the book; if it would match right away it is rejected."}
                 {type === "FOK" && "Fills the whole quantity up to your price right now, or does nothing."}
-                {type === "Market" && "Takes whatever is in the book at any price; the rest is cancelled."}
+                {type === "Market" && !inAuction && "Takes whatever is in the book at any price; the rest is cancelled."}
+                {type === "Market" && inAuction && "At-auction order: waits for the uncross and fills first at the auction price."}
+                {inAuction && type !== "Market" && type !== "Limit" && "IOC and FOK are refused during the auction."}
                 {type === "IOC" && "Matches up to your price right now; the rest is cancelled."}
               </p>
               {error && (
@@ -174,6 +226,18 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
             )}
           </Panel>
 
+          <Panel title="Market phase" aside={<span className="muted small">a logged command</span>}>
+            <MarketPhase
+              phase={view.phase}
+              current={view.phaseName}
+              indicative={view.indicative}
+              trader={trader}
+              suggestedReference={lastTrade?.price}
+              lastSeq={view.lastSeq}
+              onChange={changePhase}
+            />
+          </Panel>
+
           <Panel title="Your open orders" aside={<span className="muted small">{trader}</span>}>
             {view.mine.length === 0 ? (
               <p className="muted">Nothing resting. Limit orders that don't fully match show up here.</p>
@@ -186,9 +250,35 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                       {o.qty} @ {o.price}
                     </span>
                     <span className="muted small">#{o.orderId} · place {o.queuePosition}</span>
-                    <button type="button" className="btn small ghost" onClick={() => cancel(o.orderId)}>
-                      Cancel
-                    </button>
+                    <span className="row-buttons">
+                      <button type="button" className="btn small ghost" onClick={() => (amending?.id === o.orderId ? setAmending(undefined) : startAmend(o))}>
+                        Amend
+                      </button>
+                      <button type="button" className="btn small ghost" onClick={() => cancel(o.orderId)}>
+                        Cancel
+                      </button>
+                    </span>
+                    {amending?.id === o.orderId && (
+                      <form className="amend" onSubmit={(e) => sendAmend(e, o)} noValidate>
+                        <label className="field">
+                          <span>New price</span>
+                          <input inputMode="numeric" value={amending.price} onChange={(e) => setAmending({ ...amending, price: e.target.value, error: undefined })} />
+                        </label>
+                        <label className="field">
+                          <span>New quantity left</span>
+                          <input inputMode="numeric" value={amending.qty} onChange={(e) => setAmending({ ...amending, qty: e.target.value, error: undefined })} />
+                        </label>
+                        <button type="submit" className="btn small">
+                          Send amend
+                        </button>
+                        <p className="hint">Same price and less quantity keeps your place; a new price or more quantity goes to the back.</p>
+                        {amending.error && (
+                          <p className="field-error" role="alert">
+                            {amending.error}
+                          </p>
+                        )}
+                      </form>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -202,6 +292,9 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
           </Panel>
           <Panel title="Trades">
             <TradesTape trades={view.trades} rows={8} />
+          </Panel>
+          <Panel title="Positions" aside={<span className="muted small">FIFO, ticks × lots</span>}>
+            <Positions rows={view.positions} me={trader} />
           </Panel>
           <Panel title="State hash" aside={<span className="muted small">seq {view.lastSeq}</span>}>
             <Hash value={view.hash} />
