@@ -10,13 +10,15 @@ Runs entirely in the browser: there is no server, so each tab has its own exchan
 ![Web app: sign in, place a buy limit order that fills against two resting asks, then replay the sample log and see verify fail after one event is changed](docs/media/demo.gif)
 
 A small, deterministic exchange in TypeScript: a limit order book with a matching engine, a
-sequencer and append-only event log, deterministic replay with state hashing, and a public
-market-data feed.
+sequencer and checksummed append-only event log, deterministic replay with state hashing, crash
+recovery from snapshots, a pre-trade risk gate, trading phases with a closing auction, positions
+and PnL rebuilt from the log, and public L2 and L3 market-data feeds.
 
 The goal is **correctness, not speed**. The interesting parts are how it is checked:
 illegal values are blocked by types, the real order book is tested against a deliberately naive
-reference book on generated command sequences, invariants are checked after every command, and
-replaying the same log always reproduces the same state hash.
+reference book on generated command sequences, invariants are checked after every command,
+replaying the same log always reproduces the same state hash, every rule in [SPEC.md](SPEC.md)
+links to the test that checks it, and mutation testing looks for tests that would miss a bug.
 
 > *Sequitur* is Latin for "it follows": the same input log always gives the same final state.
 
@@ -27,32 +29,65 @@ is the book now, and what trades does this new order cause? Getting it wrong is 
 hide in edge cases (partial fills, same-price queues, cancels of half-filled orders). So the
 design aims for answers that can be **checked** and **reproduced** exactly.
 
+## Features
+
+Each row has one command that shows it. Tests run with `npx vitest run <file>`.
+
+| Feature | What it does | Try it | Decision |
+|---|---|---|---|
+| Order types | limit, market, IOC, fill-or-kill, post-only | `npx vitest run test/stories/fokPostOnly.stories.test.ts` | D27, D28 |
+| Amend | change price and/or remaining qty; same price and less qty keeps the queue place, anything else goes to the back | `npx vitest run test/stories/amendStp.stories.test.ts` | D29 |
+| Participants and self-match prevention | every order has a participant; four STP modes (cancel resting, cancel aggressing, cancel both, decrement and cancel) | `npx vitest run test/stories/amendStp.stories.test.ts` | D19, D30, D31 |
+| Pre-trade risk gate | max order qty, max absolute position (open orders counted as if filled), price collar around the last trade, per-participant overrides; set by a logged `ConfigSet` command | `npx vitest run test/risk` | D32-D34 |
+| Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
+| Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
+| Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
+| Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
+| Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
+| Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
+| Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
+| Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
+| Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
+| Web app | trade, amend, cancel, change the market phase, see positions, replay and verify | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
+
 ## Design
 
 ```
- commands ──► Sequencer ──► Event log (NDJSON, append-only)
-             (seq + ts,          │
-              injected clock)    │                 replay(log) ──► same state, same hash
-                  │              ▼
-                  └──────► Engine.step(state, event) ──► outputs ──► Feed publisher ──► Trade / L2Update
-                            (pure: no clock,             │                                   │
-                             no randomness, no I/O)      ▼                                   ▼
-                                                     Order book                      Market-data client
-                                               (same Book interface as              (rebuilds L2 from feed
-                                                the naive reference book)            only, detects gaps)
+ commands --> Sequencer --> Event log (NDJSON + CRC-32, append-only) --> snapshots (atomic)
+             (seq + ts,          |                                        |
+              injected clock)    |        recover(dir): longest valid log prefix + newest good snapshot
+                  |              v                                        |
+                  |        replay(log) --> same state, same hash <--------+
+                  v
+     Engine.step(state, event)  (pure: no clock, no randomness, no I/O)
+       +- trading phase rules -- closing auction: rest without matching, then uncross at one price
+       +- risk gate (per participant)
+       +- Order book (same Book interface as the naive reference book)
+                  |
+                  v outputs
+       +-> Feed publisher --> L2 / L3 messages --> Market-data clients (rebuild the book, detect gaps)
+       +-> Positions projection (FIFO lots, PnL), rebuilt from events + outputs
 ```
 
 - **Domain types** (`src/domain`): integer ticks and lots only; branded `Price`, `Qty`,
-  `OrderId`, `SeqNo`; commands and outputs are discriminated unions with exhaustive switches.
-- **Reference book** (`src/reference`): one array, re-sorted on every match. Slow on purpose,
-  obviously correct, never optimised.
-- **Order book** (`src/book`): sorted price levels, FIFO linked list per level, `orderId -> node`
-  map so cancel never scans. Commands: limit, market, IOC, cancel.
-- **Engine** (`src/engine`): `step(state, event) -> { state, outputs }`, rejects out-of-order events.
-- **Sequencer + log** (`src/sequencer`, `src/log`): assigns gap-free sequence numbers, writes one
-  JSON line per event; the reader validates every line back into typed commands.
+  `OrderId`, `ParticipantId`, `SeqNo`; commands and outputs are discriminated unions with
+  exhaustive switches. An order's lifecycle is a type (`Resting | PartiallyFilled` live,
+  `Filled | Cancelled` finished).
+- **Reference book** (`src/reference`): one array, re-sorted on every match; a brute-force
+  auction uncross. Slow on purpose, obviously correct, never optimised.
+- **Order book** (`src/book`): price levels behind a `LevelIndex` (sorted array or tick ladder),
+  FIFO linked list per level, `orderId -> node` map so cancel never scans the book.
+- **Engine** (`src/engine`): `step(state, event) -> { state, outputs }`; checks the sequence
+  number, the trading phase and the risk gate, then calls the book or the auction.
+- **Auction** (`src/auction`): phase transitions, the price band, the seeded random close, the uncross.
+- **Risk** (`src/risk`): limits per participant, checked before an order reaches the book.
+- **Sequencer + log** (`src/sequencer`, `src/log`): gap-free sequence numbers, one checksummed JSON
+  line per event; the reader validates every line back into typed commands.
+- **Storage** (`src/storage`, `src/exchange/durableExchange.ts`): a `FileSystem` interface (real
+  disk or an in-memory one that can simulate power cuts), snapshots, recovery.
 - **Replay** (`src/replay`): rebuilds state from the log, SHA-256 of a canonical state, checkpoints.
-- **Market data** (`src/marketdata`): trades and L2 level updates with their own gap-free sequence.
+- **Projections and market data** (`src/projection`, `src/marketdata`): positions and PnL, L2 and
+  L3 feeds, each with its own gap-free sequence.
 
 Details and complexity: [docs/design.md](docs/design.md). Every design choice and its reason:
 [DECISIONS.md](DECISIONS.md).
@@ -64,8 +99,12 @@ flowchart TD
   CMD["Command"] -->|"LiveExchange.submit"| SEQ["Sequencer.sequence<br/>seq = lastSeq + 1<br/>ts = Clock.now()"]
   SEQ -->|"LogWriter.append"| LOG[("event log<br/>NDJSON, append-only")]
   SEQ -->|"SequencedEvent"| STEP["stepInPlace<br/>throws SequenceError<br/>unless seq = lastSeq + 1"]
-  STEP -->|"apply(command)"| BOOK["OrderBook"]
+  STEP -->|"phase rules"| PH["trading phase<br/>auction: rest, then uncross"]
+  STEP -->|"checkOrder"| RISK["risk gate"]
+  RISK -->|"apply(command)"| BOOK["OrderBook"]
+  PH --> BOOK
   BOOK -->|"Output[]"| PUB["FeedPublisher.publish<br/>aggregateL2 before vs after"]
+  BOOK -->|"Output[]"| POS["PositionProjection.apply"]
   PUB -->|"Trade / L2Update"| MDC["MarketDataClient.apply<br/>detects feed gaps"]
   LOG -->|"readLog / parseLog"| REP["replayEvents"]
   REP -->|"each event"| STEP
@@ -79,8 +118,8 @@ flowchart TD
   classDef replay fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#422006
   class CMD,SEQ input
   class LOG log
-  class STEP,BOOK core
-  class PUB,MDC feed
+  class STEP,BOOK,PH,RISK core
+  class PUB,MDC,POS feed
   class REP,TRK,FM replay
   linkStyle default stroke:#64748B,stroke-width:1.5px
 ```
@@ -97,6 +136,8 @@ flowchart LR
     SIM["cli/simulate.ts"]
     RPL["cli/replay.ts"]
     FEED["cli/feed.ts"]
+    REC["cli/recover.ts"]
+    BEN["cli/bench.ts"]
     WEB["web/src/exchange/session.ts"]
   end
   subgraph core["src/ (shared core)"]
@@ -107,15 +148,20 @@ flowchart LR
     MDC2["MarketDataClient"]
     SH["stateHash"]
     FM2["firstMismatch"]
+    DX["DurableExchange<br/>recover()"]
+    OB["OrderBook"]
   end
   SIM -->|"FakeClock + FileLogWriter"| LX
   SIM --> SH
+  SIM -->|"--dir"| DX
+  REC --> DX
+  BEN -->|"apply() per command"| OB
   RPL -->|"replay()"| RE
   RPL --> SH
   RPL --> FM2
   FEED --> ST
   FEED --> FP
-  WEB -->|"systemClock + MemoryLogWriter"| LX
+  WEB -->|"systemClock + FileLogWriter<br/>on MemoryFileSystem"| LX
   WEB --> FP
   WEB --> MDC2
   WEB --> RE
@@ -130,12 +176,12 @@ flowchart LR
   classDef replay fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#422006
   classDef web fill:#FCE7F3,stroke:#DB2777,stroke-width:2px,color:#500724
   classDef cli fill:#E2E8F0,stroke:#475569,stroke-width:2px,color:#0F172A
-  class LX input
-  class ST core
+  class LX,DX input
+  class ST,OB core
   class FP,MDC2 feed
   class RE,SH,FM2 replay
   class WEB,SHIM web
-  class SIM,RPL,FEED,NC cli
+  class SIM,RPL,FEED,REC,BEN,NC cli
   style entry fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   style core fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   linkStyle default stroke:#64748B,stroke-width:1.5px
@@ -143,8 +189,8 @@ flowchart LR
 
 The CLIs and the web app call the same code in `src/`; the web app does not reimplement the engine.
 In the browser, `web/vite.config.ts` points `node:crypto` at a SHA-256 shim that hashes the same
-bytes, so state hashes match the CLI. `node:fs` points at stubs that throw, since only the log-file
-helpers use it and the web app never calls them.
+bytes, so state hashes match the CLI. `node:fs` points at stubs that throw: only
+`src/storage/nodeFs.ts` imports it, and the web app keeps its log on the in-memory file system.
 
 ### One event, end to end
 
@@ -173,13 +219,14 @@ sequenceDiagram
   Q->>L: append(event), one NDJSON line
   Q-->>X: SequencedEvent (seq, ts)
   X->>E: stepInPlace(state, event)
+  Note over E: sequence check, trading phase rules,<br/>risk gate for the participant
   E->>B: apply(NewLimit)
   Note over B: while the best opposite level crosses:<br/>one Fill per maker, at the maker's price
   Note over B: any quantity left rests at the limit price,<br/>at the tail of that level's FIFO queue
   B-->>E: [Accepted, Fill, ...]
   E-->>X: outputs
   X-->>S: event + outputs
-  S->>P: publish(event, outputs, L2 before, L2 after)
+  S->>P: publish(event, outputs, L2 before, L2 after, indicative)
   P-->>S: a Trade per Fill, then an L2Update per changed level
   S->>C: apply(message), rejects a gap in the feed seq
 ```
@@ -212,56 +259,35 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
    cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
    power cuts on an in-memory file system that keeps only fsynced data.
 
-## Invariants
+## What is tested and how
 
-Checked after every command on generated sequences:
+[SPEC.md](SPEC.md) lists every rule and invariant with the test that checks it (`file` > "test
+name"). `test/spec.test.ts` fails if a row points at a file or test that does not exist, or if an
+invariant in `test/support/invariants.ts` is missing from SPEC.md.
 
-- The book is never crossed (best bid < best ask).
-- Per order: submitted qty = filled + resting + cancelled.
-- FIFO: inside a price level, orders stay in arrival order.
-- No empty price levels; level totals equal the sum of their orders; linked-list links agree both ways.
-- Every id in the id map points to a live resting order, and every resting order is in the map.
-- Market and IOC orders never appear in the book.
-- The real book's outputs and snapshot equal the reference book's after every command.
-- The market-data client's L2 book equals the engine's book aggregated to L2 after every event.
-- Replaying a log repeatedly gives the live run's final hash and every checkpoint, every time.
-
-## Testing
-
-What the tests cover:
-
-- **Matching rules** (run against both the real and the reference book): no-cross resting,
-  full and partial fills on either side, sweeping several levels best price first, stopping at
-  the taker's limit, FIFO at the same price, a partially filled maker keeping its queue place,
-  trades at the maker's price, cancels (including after a partial fill), and rejection of
-  unknown, already-finished and duplicate order ids.
-- **Market and IOC orders**: sweeping the book, cancelling the unfilled rest instead of resting
-  it, and burning their ids.
-- **Differential and invariant checks**: on generated command sequences, the real book matches
-  the reference book's outputs and snapshot after every command, and every invariant above holds.
-- **Engine**: rejects sequence gaps and duplicates; `step` never mutates its input and is
-  deterministic; `stepInPlace` gives exactly the same results as `step`.
-- **Sequencer and event log**: gap-free sequence numbers and injected-clock timestamps, an exact
-  round trip through the NDJSON file, append-only writes, and bad lines reported with line numbers.
-- **Replay determinism**: replaying a log reproduces the live final hash and every checkpoint;
-  `--until k` equals the live state right after event k; the state hash is stable and changes when
-  anything in the state changes.
-- **Checkpoint verification**: a wrong checkpoint is reported, naming the first mismatch.
-- **Market data**: the client rebuilds L2 from the feed alone and always equals the engine's book;
-  every trade matches a fill; feed sequence numbers have no gaps; dropped or duplicated messages
-  are detected as gaps.
-- **Domain types**: validating constructors reject bad values without throwing; type-level tests
-  check that misuse (e.g. a raw number as a `Price`) does not compile.
-- **Purity**: the core modules use no clock, randomness or I/O.
-- **Rendering**: the ASCII book layout is pinned by an inline snapshot.
+| Area | How it is checked | SPEC rows | Run |
+|---|---|---|---|
+| Matching rules, order types, amend, STP | expect-style stories: each step prints the command, the outputs and the book, pinned as an inline snapshot; every story runs on the reference book, the real book and the real book with a tick ladder | M, I | `npx vitest run test/stories` |
+| Real book = reference book | generated command sequences (fast-check); outputs and snapshot compared after every command; the failing case is shrunk to a minimal sequence | V | `npm run test:prop` |
+| Invariants | checked after every generated command: not crossed, quantity conserved per order, FIFO, no empty levels, level totals, list links, id map, FOK all-or-nothing, post-only never takes, no self-trade, amend priority, lifecycle state, level index bookkeeping | V | `npx vitest run test/book` |
+| Risk gate | examples per limit, and a property that no accepted order breaks a limit | K | `npx vitest run test/risk` |
+| Auction | worked uncross examples, a brute-force reference uncross with its own tie-break code, properties (maximum volume, nobody filled beyond their limit, at most one partial fill per side, book not crossed after the uncross), seeded random close pinned against an independent RNG | A | `npx vitest run test/auction` |
+| Log and versions | exact round trip, append-only writes, bad lines reported with line numbers, v1/v2/v3 logs load (CRC mismatches: see durability) | G | `npx vitest run test/log` |
+| Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
+| Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
+| Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
+| Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
+| Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
+| The tests themselves | mutation testing (Stryker); every surviving mutant is explained in [docs/mutation-notes.md](docs/mutation-notes.md) as a fixed gap or an equivalent mutant; planted bugs are in [BUG_DIARY.md](BUG_DIARY.md) | - | `npm run test:mutation` |
 
 ```bash
 npm install
-npm run typecheck        # strict TypeScript, incl. type-level tests (test/domain/types.typetest.ts)
-npm test                 # unit, scenario, snapshot and property tests
+npm run typecheck        # strict TypeScript, incl. type-level tests
+npm test                 # all tests: unit, stories, snapshots, properties, fault injection
 npm run test:prop        # property tests only
 PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
 PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
+npm run test:mutation    # slow; also a manual GitHub Actions workflow
 ```
 
 On Windows PowerShell, set the variables first: `$env:PROP_RUNS=5000; npm run test:prop -- --testTimeout=0`.
@@ -269,10 +295,11 @@ On Windows PowerShell, set the variables first: `$env:PROP_RUNS=5000; npm run te
 Try the exchange on the sample log:
 
 ```bash
-npm run replay -- examples/sample.ndjson                       # final book + state hash
+npm run replay -- examples/sample.ndjson                       # final book, state hash, positions
 npm run replay -- examples/sample.ndjson --until 10            # book right after event 10
 npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson
-npm run feed -- examples/sample.ndjson                         # public market-data feed
+npm run feed -- examples/sample.ndjson                         # public L2 market-data feed
+npm run feed -- examples/sample.ndjson --level 3               # order-level (L3) feed
 npm run simulate -- --out my.ndjson --n 500 --seed 7           # new reproducible workload
 ```
 
@@ -322,9 +349,16 @@ directly. The live site is built and deployed by `.github/workflows/pages.yml` o
 
 - **Sign in**: you type a trader name; there is no password and no server. The name is
   kept in `sessionStorage` and only tags the orders you place, so the UI can show which are yours.
-- **Trade**: the exchange starts from `examples/sample.ndjson`; each limit, market or IOC order you
-  place, and each cancel of your own resting order, becomes a new event. The order book is rebuilt
-  from the public feed by `MarketDataClient`; the queue at a price is the engine's own snapshot.
+- **Trade**: the exchange starts from `examples/sample.ndjson`; every order, amend, cancel and phase
+  change you make becomes a new event. The ticket offers limit (optionally post-only), market, IOC
+  and FOK, and the self-match prevention mode. Your open orders can be amended (new price and/or
+  remaining qty) or cancelled. The order book is rebuilt from the public feed by `MarketDataClient`;
+  the queue at a price is the engine's own snapshot.
+- **Market phase**: move the market through pre-open, continuous, the closing auction (order input,
+  no-cancel, random close with a seed) and closed. During the auction the panel shows the band, the
+  indicative uncross price and volume from the feed, and the waiting at-auction orders.
+- **Positions**: position, average entry (exact fraction) and realised PnL per trader, folded from
+  the engine's events and outputs.
 - **Replay & verify**: step through the sample log, see the book and state hash at any seq, and
   verify every checkpoint against `examples/sample.checkpoints.ndjson`. A checkbox changes one event
   by one lot, and verify then fails at the first checkpoint after it. You can also load your own log
@@ -340,8 +374,10 @@ npm run dev
 
 ## Bug diary
 
-Where real bugs found by the tests are recorded, with counterexample, root cause and fix (none so
-far): [BUG_DIARY.md](BUG_DIARY.md).
+Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited
+property; B2: a limit order that traded on arrival rested in the wrong lifecycle state) and bugs
+planted on purpose to check that the tests catch them, each with the minimal failing sequence and
+the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
 
@@ -351,7 +387,8 @@ incoming order, U = order ids accepted so far.
 - **Sorted array of price levels vs balanced tree**: chose a sorted array (best price last) for
   simplicity. Matching costs O(1) per fill: the best level is the last array element and the oldest
   order is the head of that level's FIFO list, so one incoming order costs O(F). Looking up a level
-  by price and cancelling by id are O(1) on average (hash `Map`s). Adding a new level
+  by price is a hash `Map` lookup. Cancel never scans the book: it finds the order by id and unlinks
+  it; removing a non-best empty level is O(L). Adding a new level
   binary-searches its slot in O(log L) but then shifts array entries: O(log L) when the new level
   becomes the best, O(L) in the worst case. Removing an emptied best level is O(1); removing any
   other emptied level is O(L) in the worst case. A balanced tree would make adding and removing
@@ -372,34 +409,65 @@ incoming order, U = order ids accepted so far.
   book twice and sorts the level prices: O(R + L log L) per event. (D16)
 - **Trade price**: always the resting (maker) order's price. (D7)
 - **Order ids are never reused**, even after fill or cancel. (D8)
+- **FIFO lots vs average cost for PnL**: FIFO keeps realised PnL an integer number of ticks x lots
+  and the average entry an exact fraction; average-cost accounting would make PnL a fraction. (D35)
+- **Feeds by diffing the book**: the L3 feed, like L2, compares the book before and after each event
+  by order id instead of translating outputs, so an order that lost its place is simply Removed then
+  Added. Simpler to trust, more work per event. (D16, D36)
+- **A checksum per log record**: CRC-32 over the record's exact text catches any changed character
+  and lets recovery cut the log at the first bad record. (D38)
+- **Stop on a failed fsync instead of retrying**: after a failed fsync the data may already be gone,
+  so a retry could report success for lost data. (D39)
+- **Snapshot + log replay for recovery**: a snapshot holds the canonical state and its hash and is
+  written temp -> fsync -> rename -> fsync dir; recovery replays only the log after it. (D40, D41)
+- **Auction tie-breaks fixed in code**: maximum volume, then minimum surplus, then market pressure,
+  then the price closest to the reference, so the uncross price never depends on input order. The
+  reference uncross has its own tie-break code, so the two can disagree when one is wrong. (D43)
+- **Mutation testing without the TypeScript checker**: TypeScript 7 (the native compiler) has no JS
+  compiler API for Stryker's checker, so mutants that would not compile are run and killed at run
+  time instead of being filtered out first. (D25)
 
 ## Known limitations
 
-- Single process, single symbol. No networking, no auth, no risk checks.
-- The log is not fsync'd; a crash could lose the last lines.
+- Single process, single symbol. No networking and no authentication (the web app asks for a name only).
+- The risk gate has static limits per participant (max order qty, max position, price collar); no
+  margin, credit or kill switch.
+- Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
+  on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
+  and the random close counts events, not time (the engine has no clock).
+- Durability is one log file and snapshots in one directory: no replication. A failed fsync stops the
+  exchange. The web app keeps its log in memory, so a page reload starts again from the sample log.
 - With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
-  (array insert/remove shifts entries). The tick ladder avoids that inside its band.
+  (array insert/remove shifts entries). The tick ladder avoids that inside its band but needs memory
+  for the whole band.
 - The state hash sorts every order id ever accepted: O(R + U log U). U only grows, so checkpoints
-  get slower as the log gets longer.
+  get slower as the log gets longer; the set of used ids is kept forever to reject reuse.
 - The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.
-- Used order ids are kept forever (to reject reuse), so that set only grows.
-- No performance numbers are published; `npm run bench` measures on your machine (see How to measure).
+- The L2 and L3 feeds diff the whole book before and after each event.
+- No performance numbers are published; `npm run bench` measures the book alone, on your machine.
+- A few mutants survive mutation testing; each is explained as equivalent in docs/mutation-notes.md.
 
 ## Layout
 
 ```
-src/domain/       types, Book interface
-src/reference/    naive reference book
-src/book/         real order book, ASCII renderer
-src/engine/       pure engine step
+src/domain/       types, Book interface, order lifecycle helpers
+src/reference/    naive reference book and brute-force auction uncross
+src/book/         real order book, level index (sorted array / tick ladder), ASCII renderer
+src/engine/       pure engine step: sequence check, phases, risk gate, book
+src/auction/      trading phases, price band, random close, uncross
+src/risk/         pre-trade risk gate
 src/sequencer/    sequencer, clocks
-src/log/          NDJSON event log writer/reader
-src/exchange/     live run: sequencer -> log -> engine
+src/log/          NDJSON event log writer/reader, CRC-32
+src/storage/      FileSystem interface (Node and in-memory), snapshots, recovery
+src/exchange/     live run and durable run: sequencer -> log -> engine
 src/replay/       replay, state hash, checkpoints
-src/marketdata/   feed publisher, client
-src/cli/          replay, feed, simulate
-test/             unit, snapshot, property tests
-examples/         sample log + checkpoints
+src/marketdata/   L2 and L3 feed publishers and clients
+src/projection/   positions and PnL
+src/bench/        seeded benchmark workload
+src/cli/          replay, feed, simulate, recover, bench
+test/             stories, unit, property, fault-injection and type-level tests
+examples/         sample log + checkpoints (older checkpoint versions kept as .vN.)
+docs/             design notes, mutation notes
 web/              browser app (Vite + React) on top of src/
 ```
 

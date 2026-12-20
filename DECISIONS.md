@@ -71,7 +71,7 @@ Complexity (L = price levels on one side, R = resting orders, U = order ids acce
 |---|---|
 | Add order to an existing level | O(1): map lookup + append at tail |
 | Add order at a new price | O(log L) binary search + O(L) array insert (O(log L) if it is the new best: the binary search still runs) |
-| Cancel | O(1) unlink + map delete; if its level empties: O(1) for the best level, else O(log L) + O(L) |
+| Cancel | never scans the book: id lookup + unlink + map delete; if its level empties, removing it is O(1) for the best level, and removing a non-best empty level is O(L) (binary search + array shift) |
 | Match, per fill | O(1): best level = last element, maker = head of its list |
 | Snapshot | O(R) |
 Rejected alternative: balanced tree / skip list — O(log L) for new and emptied levels, but more
@@ -169,6 +169,9 @@ Any later change to the hash format follows the same rule: rename the current fi
 ## D25 - Mutation testing with Stryker, without the TypeScript checker
 `npm run test:mutation` runs Stryker 10.2.0 with the Vitest runner (`perTest` coverage). It mutates
 `src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`; never `src/reference` (the oracle).
+New core code was added to the list as it was written: `src/risk`, `src/projection`,
+`src/storage` (not `nodeFs.ts`, the thin `node:fs` adapter), `src/exchange/durableExchange.ts`,
+`src/auction`. CLIs, the benchmark workload and the web app are not mutated.
 - The Vitest runner works with Vitest 5 (its peer range is `vitest >= 2`).
 - No `@stryker-mutator/typescript-checker`: TypeScript 7 (the native compiler) has no JS compiler API
   (`createProgram`/`createSolutionBuilder` are undefined), which the checker needs. Without it, mutants

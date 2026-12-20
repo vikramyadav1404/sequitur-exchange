@@ -38,7 +38,7 @@ L = price levels on one side, R = resting orders, U = order ids accepted so far.
 | Remove emptied best level | O(1) | `prices.pop()` |
 | Add to existing level | O(1) | map lookup + append at tail |
 | Add at a new price | O(log L) + O(L) | binary search + array insert (O(log L) if it becomes the new best: the binary search still runs) |
-| Cancel | O(1) | `byId` lookup + unlink; O(log L) + O(L) more only if a non-best level empties |
+| Cancel | never scans the book | `byId` lookup + unlink; removing a non-best empty level is O(L) (binary search + array shift; O(1) inside a tick ladder's band) |
 | Snapshot | O(R) | walk every level |
 
 Why an array and not a balanced tree: far less code, easy to check, and activity concentrates
