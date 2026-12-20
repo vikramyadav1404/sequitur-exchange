@@ -222,7 +222,7 @@ export function verify(
 /** A copy of the log with one event's quantity changed by one lot, to show that verify catches it. */
 export function tamper(events: readonly SequencedEvent[], seq: number): SequencedEvent[] {
   return events.map((e) => {
-    if (e.seq !== seq || e.command.type === "Cancel" || e.command.type === "Amend" || e.command.type === "ConfigSet") return e;
+    if (e.seq !== seq || !("qty" in e.command)) return e;
     const q = qty(e.command.qty + 1);
     return q.ok ? { ...e, command: { ...e.command, qty: q.value } } : e;
   });
@@ -246,6 +246,8 @@ export function describeCommand(c: EngineCommand): string {
       return `Amend #${c.orderId}${c.newPrice === undefined ? "" : ` price ${c.newPrice}`}${c.newQty === undefined ? "" : ` qty ${c.newQty}`}`;
     case "ConfigSet":
       return `Risk config ${JSON.stringify(c.config)}`;
+    case "PhaseChange":
+      return `Phase → ${c.to}${c.to === "AuctionInput" ? ` (ref ${c.referencePrice}, band ±${c.bandPercent}%)` : ""}`;
   }
 }
 
@@ -263,5 +265,11 @@ export function describeOutput(o: Output): string {
       return `Amended #${o.orderId} to ${o.qty} @ ${o.price}`;
     case "Reduced":
       return `Reduced #${o.orderId} by ${o.by} (self-match prevention), ${o.remainingQty} left`;
+    case "PhaseChanged":
+      return `Market phase is now ${o.phase}`;
+    case "PhaseChangeRejected":
+      return `Phase change ${o.from} → ${o.to} is not allowed`;
+    case "Uncrossed":
+      return o.price === null ? "Auction uncross: nothing could trade" : `Auction uncrossed at ${o.price}, ${o.volume} lots`;
   }
 }
