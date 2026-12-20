@@ -194,3 +194,45 @@ Remaining, **equivalent**:
 | engine | continuous Cancel branch removed | the risk gate never rejects a cancel and a cancel has no fills, so the order branch gives the same result |
 | engine | RandomClose trigger guards, `phase.kind === "ClosingAuction"` before an early close, clearing `atAuction` after the uncross | `closeAt` is `undefined` outside RandomClose; `runUncross` returns at once outside the auction; the phase becomes Closed right after |
 | engine/aggressor | "unreachable" guards and `find` predicates | as in the sections above |
+
+## Tick ladder: `levelIndex.ts`, `orderBook.ts` (refactored onto `LevelIndex`)
+
+`npx stryker run --mutate src/book/levelIndex.ts` and `--mutate src/book/orderBook.ts`.
+
+**Gaps** found and fixed:
+- `makeLevelIndex` always returning the sorted array survived: both structures give the same results,
+  so the ladder tests could silently run on the sorted array. A test now checks the option picks
+  `TickLadder`.
+- `TickLadder.walk` going on into the band after the visitor stopped inside the overflow; band
+  validation edges (non-integer / NaN, `lo = 1`, `lo = hi`); slots growing for out-of-band prices
+  (JS arrays grow on write, so this was invisible). New unit tests and a `slotCount` observer.
+- The FOK pre-check's `return false` for a blocking own order became weaker after the refactor (it
+  now only ends the walk inside the visitor); the old stories always had the own order alone in its
+  level. New story T12: own order behind another participant's order in the best level.
+- **The snapshot and auction code in `orderBook.ts` had not been mutation-tested on this file before** (those runs
+  mutated other files): `reserveId`, `auctionRest` duplicate ids, `auctionAmend` (queue place, level
+  totals, unknown id), `auctionFill` (level total, non-resting id), `restingOrder`, and the id sorts in
+  `ownerList` / `filledList`. The auction differential only compared snapshots, which do not show
+  level totals, and rarely produced two orders on one level. Added example tests on all three
+  books, a structure check (totals, links, id map) after every step of the differential, and a
+  narrower price range.
+- The "deterministic" self-match sequence filled the remaining maker completely, so its level
+  disappeared and `totalQty -= done.cancelled` -> `+=` was invisible again; the maker now keeps qty.
+- `SideBook.side` was no longer read after the refactor (dead field); removed.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `SortedLevels.delete` | fast `pop()` path disabled | the slow path gives the same array; only cost changes (as D11 notes) |
+| `SortedLevels.best` | `undefined` check removed | `Map.get(undefined)` is `undefined` |
+| `SortedLevels` / binary search | `>>> 1` -> `>> 1` | indexes are small non-negative ints |
+| `TickLadder.better` | `>` -> `>=` / `<` -> `<=` | only called with a new slot index, never equal to the best one |
+| `TickLadder.delete` scan | `j >= 0` -> `j > 0`, `<` -> `<=` length | the scan always stops at an occupied slot first (the old best was the extreme one), and reading past the end is `undefined` |
+| `TickLadder.aboveBand` | `>` -> `>=` / `<` -> `<=` | an overflow price is never equal to `lo`/`hi` (those are in the band) |
+| `TickLadder.best` | overflow `undefined` check removed | `aboveBand(undefined)` is false |
+| `TickLadder.walk` | first overflow pass returns `true` instead of `false` at a band price; band loop guard `bestIdx !== -1` -> `true`; loop bound `<=` | only extra iterations that visit nothing (the remaining overflow prices are below the band; `j = -1` fails the loop test; the slot past the end is `undefined`) |
+| `orderBook` asks index side `"Sell"` -> `""` | | both structures only ask "is it Buy?" |
+| `orderBook` `NewMarket` limit / `NewLimit` post-only guards | | as in the risk gate section: the other command types have no `price` / `postOnly` field |
+| `orderBook` DecrementAndCancel `m > remaining` -> `>=` | | as in the amend section |
+| `orderBook` FOK pre-check `return false` after `enough = true` -> `true` | | `enough` stays true; only extra walking |
+| `orderBook` `internals().linked` -> `true`; `default:` of exhaustive switches | | as in the risk gate section |

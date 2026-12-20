@@ -99,5 +99,14 @@ each planted entry lists every test that failed in the recorded run.
 - **Minimal sequence**: `buy(#1, 95, 1)`, `cancel(#1)` -> client `{"bids":[[95,1]]}`, engine `{"bids":[]}`.
 - **Fix**: revert.
 
-All six planted bugs were caught; no planted bug went unnoticed, so no new gap was logged here
+## P-g - PLANTED: tick ladder keeps a stale best slot
+- **Changed**: `TickLadder.delete()` in `src/book/levelIndex.ts`: after the best level empties, `bestIdx`
+  is set to the emptied slot instead of the next occupied one.
+- **Caught by**: the new level-index invariant (V15) in `test/book/ladder.prop.test.ts` > "identical
+  outputs and snapshots after every command; invariants hold on the ladder book", and the unit tests
+  in the same file.
+- **Report**: `step 4 cancel(#1): Buy: index best undefined but best walked level 98`.
+- **Fix**: revert.
+
+All planted bugs were caught; no planted bug went unnoticed, so no new gap was logged here
 (the gaps found by mutation testing are in `docs/mutation-notes.md`).
