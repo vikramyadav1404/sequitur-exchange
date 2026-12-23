@@ -1,6 +1,7 @@
 // Durable log (CRC, fsync policy), snapshots, crash recovery, fault injection (D37-D41).
 
 import { createHash } from "node:crypto";
+import { crc32 as zlibCrc32 } from "node:zlib";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
@@ -63,6 +64,15 @@ describe("log v3: CRC-32 per record (D38)", () => {
   it("crc32 matches the standard check value", () => {
     expect(crc32("123456789")).toBe("cbf43926");
     expect(crc32("")).toBe("00000000");
+  });
+
+  it("crc32 is the one of zlib for any text, also if it is not ASCII", () => {
+    const check = (text: string): void => {
+      expect(crc32(text), JSON.stringify(text)).toBe(zlibCrc32(text).toString(16).padStart(8, "0"));
+    };
+    for (const text of ["\x7f", "\x80", "a\u00e9", "\u20ac", "\ud83d\ude00", "\ud83d"]) check(text);
+    fc.assert(fc.property(fc.string({ unit: "binary", maxLength: 40 }), check));
+    fc.assert(fc.property(fc.string({ unit: "grapheme-ascii", maxLength: 40 }), check));
   });
 
   it("any changed character is caught by the checksum or the parser", () => {

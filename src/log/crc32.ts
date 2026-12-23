@@ -12,8 +12,19 @@ const TABLE = (() => {
 })();
 
 export function crc32(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  let c = 0xffffffff;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 0x7f) return ofBytes(new TextEncoder().encode(text)); // not in a good record, they are ASCII
+    c = (TABLE[(c ^ code) & 0xff] as number) ^ (c >>> 8);
+  }
+  return hex(c);
+}
+
+function ofBytes(bytes: Uint8Array): string {
   let c = 0xffffffff;
   for (const b of bytes) c = (TABLE[(c ^ b) & 0xff] as number) ^ (c >>> 8);
-  return ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+  return hex(c);
 }
+
+const hex = (c: number): string => ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
