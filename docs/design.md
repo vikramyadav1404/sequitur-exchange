@@ -215,6 +215,9 @@ book and the other properties are for.
   another trader comes, so that everybody sees how many there are.
 - `replica.ts`: the client's side. Applies lines in order, skips the ones it has, and stops at a gap, a bad checksum or a
   state hash that differs. The web app and the tests use the same class.
+- `sender.ts`: the sender's side of an order (D60). Sends a command with one ref, again after a pause as long as nothing is
+  known for sure, and decides what an answer means. It gets the network and the clock from its caller, so the tests give it
+  a network that loses, repeats and delays.
 - `names.ts`: tokens. `lock.ts`: only one server per directory. `folder.ts`: the directory if none is given. `house.ts`: the
   two traders of the server.
 

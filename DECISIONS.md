@@ -671,3 +671,28 @@ cut a newer log at the first new record and deleted good events.
 - It helps from this version on. The versions before it still cut such a log, and their server keeps its market in
   `data/live`. So the server now has a folder of its own, `data/market`, and going back to an older version does no harm.
   It does not start if there is only an old market, but says how to copy it.
+
+## D60 - A lost answer: send the same command again, and say only what is known (extends D58 and D59)
+The page sent an order once. If no answer came, nobody knew whether the order was in the market, and a request that got
+stuck blocked the button.
+- **The same command goes out again with the same ref**, after 0.5, 1, 2 and 4 seconds, until there is a definite answer.
+  With D59 this can't make two orders. The rules are in `src/server/sender.ts`, without browser code, so the tests run them
+  with a bad network and a clock of their own.
+- **Definite is only what the server says about the command itself**: its place in the log, or a refusal that every copy of
+  it would get. No answer, a status of 500 or more and the error page of a tunnel say nothing. "Too fast" says nothing
+  either: an earlier copy that is still on its way can get in a second later, and then an order that was called refused would
+  be in the market.
+- **The log is an answer, too.** The page follows it anyway, and the first event with the ref is the command.
+- **After ten seconds nothing is sent without being asked.** A market order that arrives much later trades at prices that its
+  sender has not seen. The page says "not confirmed" and offers to ask again or to leave it. It does not say that the order
+  was not placed, because it can't know that.
+- **What stays open.** After "Leave it" a copy that is still on its way can get in; then the event log shows it. A page that is
+  closed or loaded again forgets what was on its way; there, too, only the event log says what has become of it. Taking a name
+  has the same weakness: if that answer gets lost, the name is taken and nobody has its token.
+- **A double click is one order.** Every click has its own ref, so refs do not help here. After a click the page sends no
+  other command for half a second.
+- **A page that is older than the server** can't read the server's new lines. It used to start again from the first event, over
+  and over and without a pause. Now it stops when the second copy fails at the same event, and asks to be loaded again.
+
+The last two and the messages of the page were tried in a browser. There is no test for them here: browser tests would
+need a new development dependency.

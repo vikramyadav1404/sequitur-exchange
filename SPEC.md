@@ -313,6 +313,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N27 | A repeat gets its answer also after a power cut, and also when the limit is reached (D59) | `test/server/refs.test.ts` > "gets its answer also after a power cut, and also when the limit is reached" |
 | N28 | A market from before there were refs opens with all its orders, names and tokens (D59) | `test/server/refs.test.ts` > "opens with all its orders, names and tokens, and goes on" |
 | N29 | The server does not touch the market of an older version, but says how to go on with it (D59) | `test/server/folder.test.ts` > "is not the one of older versions; a market there is not opened, but the message says how to copy it" |
+| N30 | A command that is sent through a bad network is in the log at most once, and what its sender is told is true, also after the last late copy has arrived (property) (D60) | `test/server/sender.test.ts` > "a command is in the log at most once, and what its sender is told is true, also after the last late copy has arrived (property)" |
+| N31 | The refs and the rule about "too fast" are needed for that: without them the same test finds double orders and wrong refusals (D60) | `test/server/sender.test.ts` > "if too fast were a final answer, some orders that were called refused would be in the log" |
+| N32 | Without a definite answer a command is sent again after a pause, but not after ten seconds (D60) | `test/server/sender.test.ts` > "sends again after 0.5, 1, 2 and 4 seconds, and gives up after 10" |
+| N33 | Only what the server says about the command itself is a definite answer (D60) | `test/server/sender.test.ts` > "everything else says nothing: a server that can't go on, a page from somewhere in between, an empty answer" |
 
 ## Documentation
 
