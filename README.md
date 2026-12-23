@@ -49,7 +49,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
-| Model of three machines | not built, only a model: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns; it tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61 |
+| Model of three machines | a design that is not built ([docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
@@ -368,6 +368,9 @@ One market for everybody who opens the page. The server is the durable exchange 
 7. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
    alone finds a market. They are seeded, and their orders are in the log like all others. `npm run serve -- --no-house`
    leaves them out, so that they do not take an order that was meant for somebody else.
+8. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
+   [docs/three-machines.md](docs/three-machines.md) is a design for three machines, and `npm run machines` checks its rules in
+   a model. It is not built. (D61, D62)
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
 closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
@@ -399,7 +402,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
-| Three machines (a model) | all situations within bounds, with all rules and without each single one; the search itself is compared with a slow and simple one | Q | `npx vitest run test/machines` or `npm run machines` |
+| Three machines (a model) | all situations within bounds, with all rules and without each single one; the search itself is compared with a slow and simple one, and the design document with the model | Q | `npx vitest run test/machines` or `npm run machines` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
 | The whole engine, against another language | the sample log and seeded random logs (all log versions, very large numbers, damaged records) replayed by this engine and by the OCaml one with both of its books: every output, every state hash and the final state must be the same bytes | O | `npm run ocaml:diff` |
@@ -584,9 +587,11 @@ incoming order, U = order ids accepted so far.
 - Every single price and quantity is exact, up to 2^53 - 1. A total above that (a position, a level, the volume of
   an auction) is rounded, because JavaScript numbers are doubles. Risk limits on order size and position keep
   totals below it. (D54)
-- Durability is one log file and snapshots in one directory: no replication. A failed fsync stops the
-  exchange. After a failed fsync some kernels drop the unwritten data but still show it to readers;
-  reopening without a reboot then trusts data that is not on the disk (D49).
+- The market is on one machine: one log file, and snapshots in the same directory. If the disk dies, the market is gone.
+  A design for three machines exists only on paper and as a model ([docs/three-machines.md](docs/three-machines.md), D62).
+  The model is checked within small bounds, and it says nothing about code (D61).
+- A failed fsync stops the exchange. After a failed fsync some kernels drop the unwritten data but still show it to
+  readers; reopening without a reboot then trusts data that is not on the disk (D49).
 - The TLA+ model is checked within small bounds (events, power cuts, process deaths), and that the code does what the
   model says is checked by hand. It leaves out the engine and the bytes of a record ([docs/tla.md](docs/tla.md)).
 - The OCaml engine covers books, risk gate, phases, auction and reading logs. Snapshots, recovery, feeds and PnL
@@ -632,7 +637,7 @@ src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve, m
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, mutation notes, the TLA+ model, the OCaml engine
+docs/             design notes, mutation notes, the TLA+ model, the OCaml engine, the design for three machines
 spec/             TLA+ model of recovery
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/

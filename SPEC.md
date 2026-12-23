@@ -346,6 +346,8 @@ larger ones with `npm run machines`. The first rows are the promises, then come 
 | Q18 | The search tries every situation once; the names of the machines make no difference | `test/machines/model.test.ts` > "the search tries every situation once, whatever the machines are called (compared with a slow and simple one)" |
 | Q19 | A story that it finds is a shortest one | `test/machines/model.test.ts` > "tells what happened step by step, and there is no shorter story" |
 | Q20 | If two logs have a line of the same period at the same place, they are the same up to there | `test/machines/model.test.ts` > "if two logs have a line of the same period at the same place, they are the same up to there" |
+| Q21 | docs/three-machines.md has the rules of the model, and the stories that it tells today (D62) | `test/machines/design.test.ts` > "has the rules of the model, and for each one the story that the model tells today" |
+| Q22 | The guide for the operator works in the model: every step is possible, and the market goes on (D62) | `test/machines/design.test.ts` > "the guide for the operator, step by step in the model" |
 
 ## Documentation
 

@@ -722,3 +722,19 @@ have to do so that no confirmed order is lost. None of it is built.
   same time; a disk that changes or forgets what was written on it. Lost messages need no step of their own, because nothing
   in the model has to happen. Only answers of a main to a helper are late as messages, one at a time; that the helper's word
   comes late is the same as a main that confirms late, and it can do that whenever it likes.
+
+## D62 - Three machines: designed, not built
+docs/three-machines.md is a design on top of D61: what is in the log and on each disk, the calls between the machines, a guide
+for the operator, and what it costs. No server code belongs to it.
+- **Why it is not built.** It needs an engine that applies only confirmed lines, a new record in the log, and calls between
+  machines. All of that would have to be tried by a simulator with three machines, as D48 does it for one. Before that, code
+  for three machines would promise more than anybody has checked. And three processes on one computer share its disk, so they
+  can't show what the design is good for.
+- **A person changes the main.** Machines that do it themselves need time limits and votes on top of all these rules. With a
+  person every step can be followed. The price: the market stands still until somebody has noticed and done it.
+- **Two of three disks**, not one and not all three: with one a fire takes confirmed orders with it, and with three one machine
+  that is off stops the market.
+- **The document can't drift away from the model.** The tests compare its rules and stories with what the model says today, and
+  go through the operator's guide step by step in the model (`test/machines/design.test.ts`). What it says about calls, files
+  and costs is not checked by anything.
+- What it says about Raft, PostgreSQL and etcd's library is only what their own pages say; the links are in the document.

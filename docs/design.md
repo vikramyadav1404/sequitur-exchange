@@ -235,3 +235,16 @@ browser applies it to its own copy and asks again.
 
 The server runs on one thread, and every command is handled from the check to the answer before the next one starts, so
 there is one order of events without any locks.
+
+## 11. Three machines (a design, not built)
+
+[three-machines.md](three-machines.md) says how the market would survive a machine that burns: one main, two helpers that copy
+its log, and an operator who changes the main. `src/machines` is the model behind it (D61).
+- `model.ts`: `next()` lists everything that can happen in a situation, and what it breaks. Every rule can be left out.
+- `search.ts`: goes through all situations, breadth first, so the first mistake that it finds has a shortest story. It keeps
+  every situation as a text, for each one the number of the situation before it, and which of its next steps it was. The
+  sentences of a story are made again from that.
+- `cases.ts`: the bounds of the large searches, and for each rule the promise that breaks without it.
+
+Time and memory are O(situations), and their number grows very fast with every bound. So no search has all kinds of trouble in
+it at once.

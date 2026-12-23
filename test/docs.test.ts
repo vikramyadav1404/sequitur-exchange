@@ -13,6 +13,7 @@ const DOCS = [
   "docs/design.md",
   "docs/ocaml.md",
   "docs/tla.md",
+  "docs/three-machines.md",
   "docs/mutation-notes.md",
   "examples/lobster/README.md",
 ];
