@@ -335,6 +335,7 @@ const auctionRunArb: fc.Arbitrary<EngineCommand[]> = fc
   .tuple(
     fc.array(fc.record({ k: fc.constantFrom("limit", "market", "cancel", "amend", "ioc"), w: fc.nat(2), buy: fc.boolean(), px: fc.integer({ min: 94, max: 106 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), {
       maxLength: 40,
+      size: "max",
     }),
     fc.integer({ min: 3, max: 15 }), // when the auction starts
     fc.integer({ min: 1, max: 20 }), // band %
@@ -506,7 +507,7 @@ describe("auction book methods: real book = reference book (differential)", () =
   it("auctionRest, auctionAmend, auctionFill and cancel leave both books identical", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.record({ k: fc.constantFrom("rest", "amend", "fill", "cancel"), buy: fc.boolean(), px: fc.integer({ min: 98, max: 102 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), { maxLength: 50 }),
+        fc.array(fc.record({ k: fc.constantFrom("rest", "amend", "fill", "cancel"), buy: fc.boolean(), px: fc.integer({ min: 98, max: 102 }), q: fc.integer({ min: 1, max: 6 }), pick: fc.nat() }), { maxLength: 50, size: "max" }),
         (ops) => {
           const real = new OrderBook();
           const ref = new ReferenceBook();

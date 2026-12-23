@@ -72,8 +72,8 @@ describe("uncross: each rule as a story", () => {
 /** Random auction orders on both sides (some at-auction), already in priority order. */
 const ordersArb = fc
   .tuple(
-    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12 }),
-    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12 }),
+    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12, size: "max" }),
+    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12, size: "max" }),
     fc.integer({ min: 93, max: 107 }),
   )
   .map(([b, s, ref]) => {

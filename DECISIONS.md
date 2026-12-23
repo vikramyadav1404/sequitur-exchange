@@ -109,6 +109,8 @@ no order ids. A client that sees a gap goes stale and refuses further messages u
 - Generators build abstract ops (limit, market, IOC, cancel of an earlier id, unknown cancel,
   duplicate id) and turn them into commands, so shrinking still gives meaningful sequences.
 - Prices are kept in a narrow range so orders actually cross.
+- Generators set `size: "max"`: fast-check otherwise keeps arrays at about 10 elements whatever `maxLength`
+  says (BUG_DIARY T1). `test/gen/commands.test.ts` checks that long sequences and deep books really occur.
 - FIFO invariant uses the fact that the generator issues increasing ids.
 - `PROP_RUNS` sets the number of cases; `PROP_SEED` + `PROP_PATH` replay one exact failure.
 

@@ -126,7 +126,7 @@ describe("LevelIndex implementations (unit)", () => {
 
   it("random add/delete sequences: the ladder walks like the sorted array (property)", () => {
     fc.assert(
-      fc.property(fc.array(fc.tuple(fc.boolean(), fc.integer({ min: 1, max: 40 })), { maxLength: 80 }), fc.boolean(), (ops, buy) => {
+      fc.property(fc.array(fc.tuple(fc.boolean(), fc.integer({ min: 1, max: 40 })), { maxLength: 80, size: "max" }), fc.boolean(), (ops, buy) => {
         const side = buy ? "Buy" : "Sell";
         const ladder = new TickLadder<string>(side, p(10), p(30));
         const sorted = new SortedLevels<string>(side);

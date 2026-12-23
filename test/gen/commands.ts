@@ -118,8 +118,12 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
   });
 }
 
+/**
+ * Up to `maxLength` commands. `size: "max"` matters: by default fast-check keeps arrays short whatever
+ * maxLength says (about 10 elements), and short sequences never build a deep book.
+ */
 export const commandsArb = (opts: GenOptions = {}, maxLength = 60): fc.Arbitrary<Command[]> =>
-  fc.tuple(fc.integer({ min: 2, max: 4 }), fc.array(opArb(opts), { maxLength })).map(([n, ops]) => toCommands(ops, n));
+  fc.tuple(fc.integer({ min: 2, max: 4 }), fc.array(opArb(opts), { maxLength, size: "max" })).map(([n, ops]) => toCommands(ops, n));
 
 /** A random risk config (D33): each limit is set or not; sometimes an override for P1. */
 export const riskConfigArb: fc.Arbitrary<RiskConfig> = fc

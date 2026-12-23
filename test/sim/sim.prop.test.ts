@@ -53,7 +53,7 @@ describe("simulation (properties)", { timeout: 600_000 }, () => {
 
   it("shrink keeps exactly the steps a failure needs, in order, and leaves a passing plan alone", () => {
     fc.assert(
-      fc.property(fc.array(fc.boolean(), { maxLength: 60 }), (needed) => {
+      fc.property(fc.array(fc.boolean(), { maxLength: 60, size: "max" }), (needed) => {
         const steps = needed.map((_, i): SimStep => ({ kind: "failFsync", nth: i }));
         const need = steps.filter((_, i) => needed[i]);
         const p = { ...planFor(1, 0), steps };

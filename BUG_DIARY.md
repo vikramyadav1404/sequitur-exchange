@@ -1,11 +1,12 @@
 # Bug diary
 
-Two kinds of entries, always labelled:
+Three kinds of entries, always labelled:
 - **REAL** - a bug in the code, found by a test or by mutation testing: counterexample, root cause, fix,
   and the test that now covers it.
 - **PLANTED** - a bug put in on purpose (on a throwaway branch that is never merged) to check that the
   tests catch it. Not a bug in the code. Each entry says what was changed, which tests caught it, the
   minimal command sequence (shrunk by fast-check), and the fix (= revert).
+- **TEST GAP** - the code was right, but a test could not have noticed if it were not.
 
 How to add an entry when a property fails:
 1. Copy the "Minimal command sequence" and the `PROP_SEED=... PROP_PATH=...` line from the failure.
@@ -107,6 +108,19 @@ hand on that code, without the simulator.
 - **Fix**: snapshots carry a `detailsHash` over both lists (D50).
 - **Covered by**: > "a snapshot with a changed owner or filled quantity is rejected; an unknown field is
   rejected".
+
+## T1 - TEST GAP: the property tests never saw more than about 10 commands
+Not a bug in the code, but in how it was tested.
+- **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
+  had 5 on average.
+- **Counterexample**: `commandsArb({}, 60)` in a normal property run: the longest of 200 sequences had 10
+  commands, although `maxLength` was 60. No generated book ever had a queue of four orders.
+- **Root cause**: fast-check keeps arrays short unless told otherwise. `maxLength` only sets the limit; the
+  usual length comes from `size`, which is `"small"` by default.
+- **Fix**: `size: "max"` on every generator of commands (`test/gen/commands.ts`, the ladder and auction tests).
+  All properties were then run with 4000 long sequences each; no bug in the engine came out.
+- **Covered by**: `test/gen/commands.test.ts` > "really make long sequences, not only short ones" and > "build
+  books with several levels and queues, and trade". Both fail with the old setting.
 
 ## P-a - PLANTED: cancel forgets to subtract from level.totalQty
 - **Changed**: `src/book/orderBook.ts` `cancel()`: removed `node.level.totalQty -= done.cancelled;`.
