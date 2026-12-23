@@ -17,6 +17,7 @@
     "src/auction/**/*.ts",
     "src/sim/**/*.ts",
     "src/adapters/**/*.ts",
+    "src/server/**/*.ts",
     "!src/storage/nodeFs.ts"
   ],
   "coverageAnalysis": "perTest",

@@ -62,6 +62,22 @@ for the tests). What is left is explained in the sections for these files in `do
 | `src/sim/shrink.ts` | 40 | 13 | 2 | 0 |
 | `src/sim/brokenDisk.ts` | 30 | 0 | 1 | 0 |
 
+## The live server
+
+Run with `npx stryker run --mutate "<files>" --timeoutMS 8000`. What is left is explained in the section about the server in
+`docs/mutation-notes.md`. Many mutants of `http.ts` time out because a request then never gets its answer.
+
+| File | Killed | Timed out | Survived | No coverage |
+|---|---|---|---|---|
+| `src/server/house.ts` | 58 | 1 | 1 | 0 |
+| `src/server/http.ts` | 157 | 44 | 6 | 0 |
+| `src/server/lock.ts` | 29 | 10 | 8 | 2 |
+| `src/server/market.ts` | 246 | 17 | 1 | 0 |
+| `src/server/names.ts` | 28 | 0 | 0 | 0 |
+| `src/server/protocol.ts` | 6 | 0 | 0 | 0 |
+| `src/server/replica.ts` | 29 | 0 | 0 | 0 |
+| `durabilityFlag` in `src/cli/args.ts` | 30 | 0 | 0 | 0 |
+
 ## The OCaml engine
 
 `npm run ocaml:mutants` (D55). A change that does not compile is not counted.

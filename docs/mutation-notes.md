@@ -370,3 +370,37 @@ Remaining, **equivalent** or unreachable:
 | `shrink.ts` | a passing list is not returned at once; the first run is longer than the list | same result, more work |
 | `brokenDisk.ts` | `super.mkdir(dir)` left out | the disk in memory has no directories to make |
 | `uncross.ts`, `phase.ts` | the ones of the auction section | see there |
+
+## Live server: `src/server`, and `durabilityFlag` in `src/cli/args.ts`
+
+`npx stryker run --mutate "src/server/**/*.ts,src/cli/args.ts:39-49" --timeoutMS 8000`
+
+**Gaps** found and fixed. The tests did not notice it when
+- the taker of the house traded in every step or only sold, the price moved in one direction only, or the maker replaced
+  all its orders in every step;
+- `http.ts` took a content type that only contains `application/json`, a body that is too long, `after=1x` or a POST to `/`,
+  ran a cut request whose first part looks like a complete order, let any number of clients wait, or gave another answer
+  after a disk error;
+- `market.ts` refused a command for another reason than the right one: the refusals were only compared by kind;
+- `names.ts` used an empty key file, which a power cut could leave. The key now gets its name when it is complete, and a
+  test cuts the power after every step of that;
+- `lock.ts` took every error for a second server, for example a temporary directory that does not exist.
+
+Code that did more than it had to was made shorter instead of being explained here: the house had a second way to fill the
+book, looking for the last state hash was a loop, and a token was taken apart before it was compared.
+
+One bug had no mutant, it came up when the code was read again: if somebody set the clock of the computer back, a trader who
+had reached the limit on commands had to wait as long as the clock had gone back.
+
+Remaining, **equivalent** or not reachable here:
+| Where | Mutant | Why |
+|---|---|---|
+| `lock.ts` | everything about Windows | runs only there |
+| `lock.ts` | the whole hash in the name; ask for an answer although the address is ours | another name, more work |
+| `lock.ts` | `socket.destroy()` left out | the other side closes the connection, too |
+| `house.ts` | `middle + step` -> `middle - step` | up and down are equally likely |
+| `http.ts` | the pattern of `authorization` without `^` or `$`; another text if the header is missing | the token is compared as a whole |
+| `http.ts` | compress from 1000 instead of 1001 bytes | the browser unpacks both |
+| `http.ts` | keep a body that is too long in memory | it is refused anyway |
+| `http.ts` | the text for a client that has gone | nobody reads it |
+| `market.ts` | another text for a name that is not a text | it is not a valid name either |
