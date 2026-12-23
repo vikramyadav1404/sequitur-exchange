@@ -126,7 +126,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D9 | Cutting the log at every offset recovers exactly the state of a prefix (property) | `test/storage/durability.test.ts` > "truncating the log at every offset recovers exactly the state of a prefix" |
 | D10 | Corrupting the log or a snapshot recovers a prefix (property) | `test/storage/durability.test.ts` > "corrupting one character of the log or of a snapshot (seeded offsets) recovers a prefix" |
 | D11 | A crash loses at most what the durability policy allows (property) | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
-| D12 | Recovery never throws, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
+| D12 | Recovery never throws on damaged data, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
 | D13 | After any error the exchange refuses all work until it is reopened (D49) | `test/storage/durability.test.ts` > "after a failed fsync the exchange refuses everything until it is reopened" |
 | D14 | Everything recovery returns is durable, so a restart never adds to what a power cut can lose (D49) | `test/storage/durability.test.ts` > "batch(3): events that a restart brought back are durable, so the next power cut loses at most 2" |
 | D15 | The log's name is durable before the first event is accepted (D49) | `test/storage/durability.test.ts` > "the log's own name is durable even if the process that created it died before the directory fsync" |
@@ -135,6 +135,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D18 | Snapshots without detailsHash (written before D50) still load | `test/storage/durability.test.ts` > "a snapshot from before D50, without detailsHash, still loads" |
 | D19 | A snapshot whose content is from another seq than its name says is skipped (D49) | `test/storage/durability.test.ts` > "a snapshot whose content is from another seq than its name says is skipped" |
 | D20 | The durable exchange works the same on the real file system | `test/storage/nodeFs.test.ts` > "runs, recovers from a snapshot, and sets a snapshot beyond a torn log aside" |
+| D21 | A record with the right checksum that this version does not know is not damage: recovery refuses the log and changes no file (property) (D59) | `test/storage/durability.test.ts` > "recovery refuses only a whole record that it does not know, and then it changes nothing (D59)" |
 
 ## Simulation rules (D48)
 

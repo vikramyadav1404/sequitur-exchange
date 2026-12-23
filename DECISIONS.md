@@ -640,3 +640,14 @@ before, with one exchange per tab.
 - **After a disk error the process ends**, because the exchange must not go on (D49). The next start recovers.
 - **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
   connected, so that the log does not grow for nobody. It is quiet in an auction.
+
+## D59 - Recovery never cuts a record that a newer version has written (extends D41)
+The next field of the log showed a gap in D41 (BUG_DIARY B11). A record that this version can't read counted as damage,
+so an older version cut a newer log at the first new record and deleted good events.
+- **The checksum tells the two apart.** If it is right, the record is exactly what somebody has written, so it is not
+  damaged; this reader just does not know it. Recovery then throws `UnknownRecordError` and changes no file: it does not
+  cut the log, sets no snapshot aside and does not fsync. The commands print the reason in one line.
+- **Everything else is as before.** A record with a wrong checksum or without one (v1, v2) and a record out of order are
+  damage, and the log ends before them.
+- **What this asks of later formats**: every record has to end with the same checksum as today.
+- It helps from this version on. The versions before it still cut such a log.

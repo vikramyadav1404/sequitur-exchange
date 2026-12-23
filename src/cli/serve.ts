@@ -15,7 +15,7 @@ import { createMarketServer } from "../server/http.js";
 import { lock } from "../server/lock.js";
 import { Market } from "../server/market.js";
 import { nodeFs } from "../storage/nodeFs.js";
-import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
+import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["port", "host", "dir", "seed", "durability"], ["lan", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
@@ -30,13 +30,15 @@ if (page === undefined) fail("the web app is not built: run `npm run serve`, or 
 const locked = await lock(nodeFs, dir);
 if (!locked.ok) fail(`${locked.error}. Is the server already running?`);
 
-const market = Market.open({
-  fs: nodeFs,
-  dir,
-  clock: systemClock,
-  makeKey: () => randomBytes(32).toString("hex"),
-  ...(durability === undefined ? {} : { durability }),
-});
+const market = openLog(() =>
+  Market.open({
+    fs: nodeFs,
+    dir,
+    clock: systemClock,
+    makeKey: () => randomBytes(32).toString("hex"),
+    ...(durability === undefined ? {} : { durability }),
+  }),
+);
 
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {

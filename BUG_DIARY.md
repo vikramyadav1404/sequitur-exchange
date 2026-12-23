@@ -151,6 +151,18 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
   nanosecond" and `test/adapters/lobster.prop.test.ts` > "a time that a program kept as a float still gives the
   exact nanosecond".
 
+## B11 - REAL: recovery deleted the events of a newer version
+- **Found by**: trying the next field of the log on a copy, and then opening that log with the version before it.
+- **Counterexample**: a log of ten events, where the records from the fifth on have one more field, each with the right
+  checksum. The older version opened it, kept four events and cut the file there.
+- **Effect**: whoever goes back to an older version loses everything that the newer one has written.
+- **Root cause**: recovery knew two kinds of records, good and damaged. A record that the reader does not know was
+  damaged to it, although its checksum said that it is exactly what somebody wrote.
+- **Fix**: the scan says when it stopped at a record with the right checksum. Recovery then throws and changes no file
+  (D59). Versions from before this fix still cut such a log.
+- **Covered by**: `test/storage/durability.test.ts` > "recovery refuses it and changes no file, whatever is new about
+  the record" and > "recovery refuses only a whole record that it does not know, and then it changes nothing (D59)".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

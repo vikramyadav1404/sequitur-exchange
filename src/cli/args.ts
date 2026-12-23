@@ -1,6 +1,7 @@
 // Tiny argument parser for the CLIs: positional args + `--flag value` pairs + `--switch` (no value).
 
 import type { Durability } from "../log/eventLog.js";
+import { UnknownRecordError } from "../storage/recovery.js";
 
 export type Args = { readonly positional: string[]; readonly flags: Map<string, string>; readonly switches: Set<string> };
 
@@ -44,6 +45,16 @@ export function durabilityFlag(args: Args): Durability | undefined {
   const m = /^batch:(\d+)$/.exec(v);
   if (m !== null && Number(m[1]) > 0) return { kind: "batch", every: Number(m[1]) };
   return fail(`--durability must be none, per-event or batch:N, got ${v}`);
+}
+
+/** Open or recover a log directory. If a newer version has written it, say so and stop (D59). */
+export function openLog<T>(open: () => T): T {
+  try {
+    return open();
+  } catch (e) {
+    if (e instanceof UnknownRecordError) fail(e.message);
+    throw e;
+  }
 }
 
 export function fail(msg: string): never {

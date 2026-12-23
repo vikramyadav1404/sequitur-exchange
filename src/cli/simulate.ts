@@ -11,7 +11,7 @@ import { nodeFs } from "../storage/nodeFs.js";
 import { stateHash } from "../replay/replay.js";
 import { FakeClock } from "../sequencer/sequencer.js";
 import type { Command, OrderId, ParticipantId, Price, Qty, Side } from "../domain/types.js";
-import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
+import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["out", "n", "seed", "every", "checkpoints-out", "dir", "durability", "snapshot-every"]);
 const dir = args.flags.get("dir");
@@ -49,10 +49,8 @@ if (out !== undefined) {
   live = lw;
 } else {
   const snapshotEvery = intFlag(args, "snapshot-every");
-  dw = DurableExchange.open(nodeFs, dir as string, new FakeClock(1_000, 1), {
-    durability: durabilityFlag(args) ?? { kind: "per-event" },
-    ...(snapshotEvery === undefined ? {} : { snapshotEvery }),
-  });
+  const options = { durability: durabilityFlag(args) ?? { kind: "per-event" as const }, ...(snapshotEvery === undefined ? {} : { snapshotEvery }) };
+  dw = openLog(() => DurableExchange.open(nodeFs, dir as string, new FakeClock(1_000, 1), options));
   if (dw.current().lastSeq !== 0) fail(`${dir} already holds a log (${dw.current().lastSeq} events); use an empty directory`);
   live = dw;
 }

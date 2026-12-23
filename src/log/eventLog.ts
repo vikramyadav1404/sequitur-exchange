@@ -13,6 +13,8 @@
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 // Keys are always written in the same order, so the same events always give the same bytes.
+// Every later format has to end its records with this checksum, too: it is how an older reader can tell a record that it
+// does not know from a damaged one (D59).
 
 import type { FileSystem } from "../storage/fs.js";
 import { nodeFs } from "../storage/nodeFs.js";
@@ -182,6 +184,8 @@ export type ScanResult = {
   readonly events: SequencedEvent[]; // seq 1..n, in order
   readonly validLength: number; // characters of the text that hold those events (each with its newline)
   readonly stop: string | undefined; // why the scan stopped early (undefined = the whole text is valid)
+  /** It stopped at a record that is as it was written (its checksum fits), but that this reader does not know (D59). */
+  readonly unknownRecord: boolean;
 };
 
 /**
@@ -194,28 +198,31 @@ export function scanLog(text: string): ScanResult {
   let pos = 0;
   while (pos < text.length) {
     const nl = text.indexOf("\n", pos);
-    if (nl === -1) return { events, validLength: pos, stop: `partial record at char ${pos}` };
-    const r = parseEventLine(text.slice(pos, nl));
-    if (!r.ok) return { events, validLength: pos, stop: `record ${events.length + 1}: ${r.error}` };
-    if (r.value.seq !== events.length + 1) return { events, validLength: pos, stop: `record ${events.length + 1}: seq ${r.value.seq}` };
+    if (nl === -1) return { events, validLength: pos, stop: `partial record at char ${pos}`, unknownRecord: false };
+    const line = text.slice(pos, nl);
+    const r = parseEventLine(line);
+    if (!r.ok) return { events, validLength: pos, stop: `record ${events.length + 1}: ${r.error}`, unknownRecord: splitCrc(line).crc === "right" };
+    if (r.value.seq !== events.length + 1) return { events, validLength: pos, stop: `record ${events.length + 1}: seq ${r.value.seq}`, unknownRecord: false };
     events.push(r.value);
     pos = nl + 1;
   }
-  return { events, validLength: pos, stop: undefined };
+  return { events, validLength: pos, stop: undefined, unknownRecord: false };
 }
 
 const CRC_SUFFIX = /,"crc":"([0-9a-f]{8})"\}$/;
 
+/** A line without the checksum at its end, and if that is the checksum of the rest. */
+function splitCrc(line: string): { readonly text: string; readonly crc: "none" | "right" | "wrong" } {
+  const m = CRC_SUFFIX.exec(line);
+  if (m === null) return { text: line, crc: "none" };
+  const text = `${line.slice(0, m.index)}}`;
+  return { text, crc: crc32(text) === m[1] ? "right" : "wrong" };
+}
+
 export function parseEventLine(line: string): Result<SequencedEvent> {
   // v3: check the checksum on the exact text first, then read the body like a v2 record.
-  let text = line;
-  let checked = false;
-  const m = CRC_SUFFIX.exec(line);
-  if (m !== null) {
-    text = `${line.slice(0, m.index)}}`;
-    if (crc32(text) !== m[1]) return err("checksum mismatch");
-    checked = true;
-  }
+  const { text, crc } = splitCrc(line);
+  if (crc === "wrong") return err("checksum mismatch");
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -225,8 +232,8 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
   if (!isObject(raw)) return err("record is not an object");
   const version = raw["v"] === undefined ? 1 : raw["v"];
   if (version !== 1 && version !== 2 && version !== 3) return err(`unsupported log version ${JSON.stringify(raw["v"])}`);
-  if (version === 3 && !checked) return err('v3 records end with a "crc" field');
-  if (version !== 3 && checked) return err(`v${version} records have no "crc" field`);
+  if (version === 3 && crc === "none") return err('v3 records end with a "crc" field');
+  if (version !== 3 && crc === "right") return err(`v${version} records have no "crc" field`);
   if (version === 1 && "v" in raw) return err("v1 records have no \"v\" field");
   const keys = version === 1 ? ["seq", "ts", "command"] : ["v", "seq", "ts", "command"];
   const extra = Object.keys(raw).filter((k) => !keys.includes(k));

@@ -9,6 +9,9 @@
 // 4. Replay the log events after the snapshot's lastSeq.
 // Recovery never throws on bad data and never invents events: the result is always the state after
 // some prefix of the records in the log, and all of it is durable. A failed fsync is thrown (D39).
+// One thing is not bad data: a record with the right checksum that this version can't read. A newer version has
+// written it, so cutting the log there would delete good events. Recovery then throws UnknownRecordError, and no file
+// is changed (D59).
 
 import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
 import { scanLog } from "../log/eventLog.js";
@@ -30,11 +33,19 @@ export type Recovered = {
   readonly skippedSnapshots: readonly string[]; // snapshot files that were not usable, with the reason
 };
 
+/** The log holds a record that is not damaged but that this version does not know. Nothing was changed. */
+export class UnknownRecordError extends Error {}
+
 export function recover(fs: FileSystem, dir: string): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
   const file = fs.read(logPath);
   const text = file ?? "";
   const scan = scanLog(text);
+  if (scan.unknownRecord) {
+    throw new UnknownRecordError(
+      `${logPath}, ${scan.stop}. The checksum of this record is right, so it is not damaged: a newer version of this program has written it. No file was changed.`,
+    );
+  }
   const truncatedChars = text.length - scan.validLength;
   if (truncatedChars > 0) fs.truncate(logPath, scan.validLength);
   if (file !== undefined) fs.fsync(logPath);

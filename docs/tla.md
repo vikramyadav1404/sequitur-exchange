@@ -146,6 +146,7 @@ change the numbers in the `.cfg` file.
 ## What the model leaves out
 
 - Bytes: a record is good or not. That the checksum notices every changed character is tested on the code.
+- Records that a newer version has written: recovery refuses such a log and changes nothing (D59).
 - The engine: applying an event only appends its number.
 - Damaged snapshots: their hash is checked, and a snapshot that is skipped is the same as one that does not
   exist. That the hash covers everything is not visible here (B7 was such a bug).

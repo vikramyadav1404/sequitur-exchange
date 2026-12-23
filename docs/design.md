@@ -171,7 +171,8 @@ Modelled on HKEX's closing auction session (D42, D43). Phase state:
 - `recover(dir)` (D41): keep the longest valid log prefix (cut at the first torn, corrupt or
   out-of-sequence record), load the newest snapshot that verifies and is not beyond that prefix,
   replay the rest. Fault-injection properties check that the result is always the state after some
-  log prefix, with its hash.
+  log prefix, with its hash. A record with the right checksum that this version can't read is not cut: recovery throws
+  and changes no file (D59).
 - A restart keeps the promises too (D49): any error stops the exchange until it is reopened; recovery
   fsyncs the log and the directory before the exchange goes on; a snapshot beyond the valid log is
   renamed to `<name>.stale`, because the log goes on along another history. `owners` and `filled` in a

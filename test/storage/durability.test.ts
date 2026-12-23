@@ -10,7 +10,7 @@ import { encodeEvent, encodeEventV2, FileLogWriter, parseEventLine, scanLog } fr
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { LOG_NAME, recover } from "../../src/storage/recovery.js";
+import { LOG_NAME, recover, UnknownRecordError } from "../../src/storage/recovery.js";
 import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, snapshotSeq, writeSnapshot } from "../../src/storage/snapshot.js";
 import type { EngineCommand, RiskConfig, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, engineCommandsArb, propParams } from "../gen/commands.js";
@@ -425,6 +425,55 @@ describe("promises that broke around a restart (D49, D50)", () => {
   });
 });
 
+describe("a log that a newer version has written (D59)", () => {
+  /** The line with another body, and the checksum that belongs to it. */
+  const changed = (line: string, change: (body: string) => string): string => {
+    const body = change(line.replace(/,"crc":"\w{8}"\}$/, "}"));
+    return `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
+  };
+  const files = (fs: MemoryFileSystem) => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
+  /** A log of five events with snapshots after 2 and 4, and with another line in place of record 3. */
+  const withThird = (change: (line: string) => string) => {
+    const run = runDurable([buy(1, 100, 1), buy(2, 100, 1), buy(3, 100, 1), buy(4, 100, 1), cancel(1)], { snapshotEvery: 2 });
+    const lines = (run.fs.read(LOG) as string).split("\n");
+    run.fs.truncate(LOG, 0);
+    run.fs.append(LOG, lines.map((l, i) => (i === 2 ? change(l) : l)).join("\n"));
+    return run;
+  };
+
+  it("recovery refuses it and changes no file, whatever is new about the record", () => {
+    const news: [string, (body: string) => string, string][] = [
+      ["version", (b) => b.replace('"v":3', '"v":4'), "unsupported log version 4"],
+      ["field", (b) => b.replace('"command"', '"note":"x","command"'), "unexpected field(s): note"],
+      ["command", (b) => b.replace("NewLimit", "NewStop"), 'command: unknown type "NewStop"'],
+      ["field of a command", (b) => b.replace('"qty":1', '"qty":1,"hidden":true'), "command: unexpected field(s): hidden"],
+      ["value", (b) => b.replace('"qty":1', '"qty":0'), "command: invalid qty: 0 (must be a positive integer)"],
+    ];
+    for (const [what, change, reason] of news) {
+      const { fs } = withThird((l) => changed(l, change));
+      const before = files(fs);
+      fs.failNextFsync = true; // it does not even get to an fsync
+      for (const open of [() => recover(fs, DIR), () => DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "per-event" } })]) {
+        expect(open, what).toThrow(UnknownRecordError);
+        expect(open, what).toThrow(`${LOG}, record 3: ${reason}. The checksum of this record is right, so it is not damaged: a newer version of this program has written it. No file was changed.`);
+      }
+      expect(files(fs), what).toEqual(before);
+    }
+  });
+
+  it("damage is still cut: a wrong checksum, no checksum, a record out of order", () => {
+    for (const damage of [
+      (l: string) => changed(l, (b) => b.replace('"v":3', '"v":4')).replace('"ts"', '"tz"'),
+      (l: string) => l.replace(/,"crc":"\w{8}"\}$/, ',"note":"x"}').replace('"v":3', '"v":2'),
+      (l: string) => changed(l, (b) => b.replace('"seq":3', '"seq":4')),
+    ]) {
+      const { fs, hashes } = withThird(damage);
+      expect(expectPrefix(fs, hashes)).toBe(2);
+      expect((fs.read(LOG) as string).split("\n")).toHaveLength(3); // two records and the end of the second one
+    }
+  });
+});
+
 describe("fault injection (properties, D41)", { timeout: 600_000 }, () => {
   it("truncating the log at every offset recovers exactly the state of a prefix", () => {
     checkCommands(
@@ -485,6 +534,30 @@ describe("fault injection (properties, D41)", { timeout: 600_000 }, () => {
         fs.append(LOG, junk);
         const r = recover(fs, DIR);
         expect(r.state.lastSeq).toBe(r.events.length);
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 200) },
+    );
+  });
+
+  it("recovery refuses only a whole record that it does not know, and then it changes nothing (D59)", () => {
+    const whole = fc.dictionary(fc.string(), fc.jsonValue()).map((o) => JSON.stringify(o)).map((body) => `${body.slice(0, -1)},"crc":"${crc32(body)}"}`);
+    const damaged = fc.oneof(fc.string(), whole.map((l) => l.replace(/"\}$/, 'x"}')), whole.map((l) => l.slice(0, -1))).map((l) => l.replaceAll("\n", ""));
+    const line = fc.oneof(whole.map((text) => ({ text, isWhole: true })), damaged.map((text) => ({ text, isWhole: false })));
+    fc.assert(
+      fc.property(engineCommandsArb(12), fc.nat(), line, (cmds, place, { text, isWhole }) => {
+        const { fs, hashes } = runDurable(cmds, { snapshotEvery: 3 });
+        const lines = (fs.read(LOG) as string).split("\n");
+        const at = place % lines.length;
+        fs.truncate(LOG, 0);
+        fs.append(LOG, [...lines.slice(0, at), text, ...lines.slice(at)].join("\n") + "\n");
+        const files = () => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
+        const before = files();
+        if (isWhole) {
+          expect(() => recover(fs, DIR)).toThrow(UnknownRecordError);
+          expect(files()).toEqual(before);
+        } else {
+          expect(expectPrefix(fs, hashes)).toBe(at);
+        }
       }),
       { numRuns: Number(process.env["PROP_RUNS"] ?? 200) },
     );

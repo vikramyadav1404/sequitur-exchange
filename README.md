@@ -275,7 +275,9 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
    - replay the log records after the snapshot.
 
    The result is always the exact state after some prefix of the log, with the matching hash.
-   Recovery never throws on bad data and never invents events. A TLA+ model of these steps is in
+   Recovery never throws on bad data and never invents events. A record that is not damaged (its checksum is right) but
+   that this version does not know comes from a newer one: then recovery refuses the log and changes no file, instead of
+   cutting off good events. A TLA+ model of these steps is in
    [docs/tla.md](docs/tla.md). Fault-injection tests check the code by
    cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
    power cuts on an in-memory file system that keeps only fsynced data.
@@ -506,8 +508,9 @@ npm run dev
 Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited property; B2: a
 limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability promises that broke
 around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found by the OCaml engine;
-B10: the LOBSTER reader and times with too many digits, found by the first real file) and bugs planted on purpose to
-check that the tests catch them, each with the minimal failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
+B10: the LOBSTER reader and times with too many digits, found by the first real file; B11: recovery cut a log that a
+newer version had written) and bugs planted on purpose to check that the tests catch them, each with the minimal
+failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
 

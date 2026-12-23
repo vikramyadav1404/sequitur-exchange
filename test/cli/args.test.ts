@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { durabilityFlag, intFlag, parseArgs } from "../../src/cli/args.js";
+import { durabilityFlag, intFlag, openLog, parseArgs } from "../../src/cli/args.js";
+import { UnknownRecordError } from "../../src/storage/recovery.js";
 
 describe("parseArgs", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -37,5 +38,14 @@ describe("parseArgs", () => {
     for (const bad of ["batch:0", "batch:", "batch:2x", "xbatch:2", "always"]) {
       expect(failure(() => flag("--durability", bad))).toBe(`error: --durability must be none, per-event or batch:N, got ${bad}\n`);
     }
+  });
+
+  it("a log of a newer version ends the command with one line; any other error is thrown as it is", () => {
+    const broken = (e: Error) => () => {
+      throw e;
+    };
+    expect(openLog(() => 7)).toBe(7);
+    expect(failure(() => openLog(broken(new UnknownRecordError("log.ndjson, record 3: ..."))))).toBe("error: log.ndjson, record 3: ...\n");
+    expect(() => openLog(broken(new Error("disk")))).toThrow("disk");
   });
 });
