@@ -50,7 +50,7 @@ each planted entry lists every test that failed in the recorded run.
 The first run of `npm run sim`, on the code as it was then, failed on most seeds. The five causes below
 were fixed one at a time, with a run after each fix. Every sequence is the shrunk list for one seed. To see a
 bug again, undo its fix and run `npm run sim -- --seed <seed> --trace`. All five were also reproduced by
-hand on that code, without the simulator.
+hand on that code, without the simulator. The Crash test page of the web app can undo the fixes of B4, B5 and B6.
 
 ### B3 - REAL: the exchange went on working after a failed fsync
 - **Sequence** (seed 9): `make fsync number 3 from now fail`, `snapshot`, then any command is accepted.

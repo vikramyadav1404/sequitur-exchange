@@ -357,4 +357,5 @@ Remaining, **equivalent** or unreachable:
 | `logText.ts` | another way to mix the seed; a cut that may keep the whole text | still a random log |
 | `logText.ts` | other odd values, other factors | these lists are input, not behaviour |
 | `shrink.ts` | a passing list is not returned at once; the first run is longer than the list | same result, more work |
+| `brokenDisk.ts` | `super.mkdir(dir)` left out | the disk in memory has no directories to make |
 | `uncross.ts`, `phase.ts` | the ones of the auction section | see there |

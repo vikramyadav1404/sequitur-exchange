@@ -185,57 +185,76 @@ function valid<T>(r: Result<T>): T {
  * `check`, if given, compares every execution with our own engine.
  */
 export function rebuild(messageText: string, bookText: string, levels = Infinity, check?: EngineCheck): RebuildReport {
-  const messages = lines(messageText);
-  const books = lines(bookText);
-  const problems: string[] = [];
-  const skipped = new Map<SkipReason, number>();
-  let rows = 0;
-  let applied = 0;
-  let book: LobsterBook | undefined;
-  let depth: number | undefined;
-  let mismatch: string | undefined;
-  if (messages.length !== books.length) problems.push(`the files do not belong together: ${messages.length} messages, ${books.length} orderbook rows`);
+  const r = new Rebuild(messageText, bookText, levels, check);
+  while (r.next());
+  return r.report();
+}
 
-  for (const [i, bookLine] of books.entries()) {
-    const messageLine = messages[i];
-    if (messageLine === undefined) break;
+/** The same, row by row, so that a caller can look at the book on the way. */
+export class Rebuild {
+  /** Rows that both files have. */
+  readonly total: number;
+  /** The row that was compared last; its message is undefined if it could not be read. */
+  last: { readonly message: LobsterMessage | undefined; readonly published: PublishedBook } | undefined;
+  private readonly messages: readonly string[];
+  private readonly books: readonly string[];
+  private readonly problems: string[] = [];
+  private readonly skipped = new Map<SkipReason, number>();
+  private rows = 0;
+  private applied = 0;
+  private book: LobsterBook | undefined;
+  private depth: number | undefined;
+  private mismatch: string | undefined;
+
+  constructor(
+    messageText: string,
+    bookText: string,
+    private readonly levels = Infinity,
+    private readonly check?: EngineCheck,
+  ) {
+    this.messages = lines(messageText);
+    this.books = lines(bookText);
+    this.total = Math.min(this.messages.length, this.books.length);
+    if (this.messages.length !== this.books.length) this.problems.push(`the files do not belong together: ${this.messages.length} messages, ${this.books.length} orderbook rows`);
+  }
+
+  /** Apply and compare the next row. False if there is none, or if a row did not match. */
+  next(): boolean {
+    const row = this.rows + 1;
+    const [messageLine, bookLine] = [this.messages[row - 1], this.books[row - 1]];
+    if (messageLine === undefined || bookLine === undefined || this.mismatch !== undefined) return false;
     const message = parseMessage(messageLine);
-    if (!message.ok) problems.push(`messages line ${i + 1}: ${message.error}`);
+    if (!message.ok) this.problems.push(`messages line ${row}: ${message.error}`);
     const published = parsePublishedBook(bookLine);
-    const problem = !published.ok ? published.error : published.value.depth !== (depth ?? published.value.depth) ? `${published.value.depth} levels instead of ${depth}` : undefined;
+    const problem = !published.ok ? published.error : published.value.depth !== (this.depth ?? published.value.depth) ? `${published.value.depth} levels instead of ${this.depth}` : undefined;
     if (!published.ok || problem !== undefined) {
-      problems.push(`orderbook line ${i + 1}: ${problem}`);
-      mismatch = `row ${i + 1}: no readable orderbook row to compare with`;
-      break;
+      this.problems.push(`orderbook line ${row}: ${problem}`);
+      this.mismatch = `row ${row}: no readable orderbook row to compare with`;
+      return false;
     }
-    depth = published.value.depth;
-    rows++;
+    this.depth = published.value.depth;
+    this.rows = row;
+    this.last = { message: message.ok ? message.value : undefined, published: published.value };
     let reason: SkipReason | undefined;
-    if (book === undefined) {
-      book = new LobsterBook(published.value, (m) => check?.take(m));
+    if (this.book === undefined) {
+      this.book = new LobsterBook(published.value, (m) => this.check?.take(m));
       reason = "first row: already in the starting book";
     } else {
-      reason = book.next(message.ok ? message.value : undefined, published.value);
+      reason = this.book.next(this.last.message, published.value);
     }
-    if (reason === undefined) applied++;
-    else skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
-    check?.endOfRow(book.client);
-    const difference = book.difference(levels);
-    if (difference !== undefined) {
-      mismatch = `row ${i + 1}: ${difference}`;
-      break;
-    }
+    if (reason === undefined) this.applied++;
+    else this.skipped.set(reason, (this.skipped.get(reason) ?? 0) + 1);
+    this.check?.endOfRow(this.book.client);
+    const difference = this.book.difference(this.levels);
+    if (difference !== undefined) this.mismatch = `row ${row}: ${difference}`;
+    return this.mismatch === undefined;
   }
-  return {
-    rows,
-    applied,
-    unknown: book?.unknown ?? 0,
-    revealed: book?.revealed ?? 0,
-    skipped,
-    problems,
-    mismatch,
-    book: book?.client.top(Infinity) ?? { bids: [], asks: [] },
-  };
+
+  /** What was found so far. */
+  report(): RebuildReport {
+    const { rows, applied, skipped, problems, mismatch, book } = this;
+    return { rows, applied, unknown: book?.unknown ?? 0, revealed: book?.revealed ?? 0, skipped, problems, mismatch, book: book?.client.top(Infinity) ?? { bids: [], asks: [] } };
+  }
 }
 
 /** The report as the CLI prints it. */

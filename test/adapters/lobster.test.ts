@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { FIRST_RESERVED_ID, parseMessage, parsePublishedBook } from "../../src/adapters/lobster.js";
 import { EngineCheck } from "../../src/adapters/lobsterEngine.js";
-import { LobsterBook, rebuild, showReport, type RebuildReport } from "../../src/adapters/lobsterRebuild.js";
+import { LobsterBook, rebuild, Rebuild, showReport, type RebuildReport } from "../../src/adapters/lobsterRebuild.js";
 import { must } from "../support/builders.js";
 
 const fixture = (name: string): string => readFileSync(`examples/lobster/${name}`, "utf8");
@@ -125,6 +125,29 @@ describe("rebuild", () => {
       { type: "Trade", seq: 6, eventSeq: 4, makerId: 50, price: 99, qty: 2, aggressorSide: "Sell" },
     ]);
     expect(b.client.book()).toEqual({ asks: [], bids: [{ price: 99, orders: [{ orderId: unknownBid, qty: 30 }, { orderId: 50, qty: 3 }] }] });
+  });
+
+  it("goes row by row, and stops for good at the end or at a difference", () => {
+    const whole = [fixture("tiny_message_3.csv"), fixture("tiny_orderbook_3.csv")] as const;
+    const r = new Rebuild(...whole);
+    expect([r.total, r.last, r.report().rows]).toEqual([17, undefined, 0]);
+    expect([r.next(), r.next(), r.next()]).toEqual([true, true, true]);
+    expect(r.last?.message).toMatchObject({ type: "Execution", orderId: 900, qty: 60 });
+    expect(r.last?.published.asks[0]).toEqual([123_600, 40]);
+    expect(r.report().book.asks[0]).toEqual([123_600, 40]);
+    while (r.next());
+    expect([r.next(), r.report()]).toEqual([false, rebuild(...whole)]);
+
+    const wrong = new Rebuild(whole[0].replace("901,40,", "901,41,"), whole[1]); // row 6
+    expect([1, 2, 3, 4, 5, 6, 7].map(() => wrong.next())).toEqual([true, true, true, true, true, false, false]);
+    expect([wrong.report().rows, wrong.report().mismatch]).toEqual([6, "row 6: ask level 1: rebuilt 40 at 123600, the file has 200 at 123700"]);
+
+    const unreadable = new Rebuild(whole[0].replace("34200.1,", "x,"), whole[1]); // row 2
+    unreadable.next();
+    unreadable.next();
+    expect(unreadable.last?.message).toBeUndefined();
+    expect(new Rebuild("1,1,1,5,99,1\n2,1,2,5,99,1", "9999999999,0,99,5").total).toBe(1);
+    expect(new Rebuild("1,1,1,5,99,1", "x").next()).toBe(false);
   });
 
   it("compares only the levels asked for", () => {

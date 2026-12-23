@@ -45,14 +45,15 @@ for the tests). What is left is explained in the sections for these files in `do
 |---|---|---|---|---|
 | `src/adapters/lobster.ts` | 183 | 0 | 5 | 3 |
 | `src/adapters/lobsterEngine.ts` | 109 | 0 | 9 | 3 |
-| `src/adapters/lobsterRebuild.ts` | 290 | 1 | 8 | 3 |
+| `src/adapters/lobsterRebuild.ts` | 303 | 4 | 8 | 3 |
 | `src/marketdata/l3.ts` | 166 | 0 | 2 | 2 |
 | `src/auction/phase.ts` | 120 | 0 | 2 | 0 |
 | `src/auction/uncross.ts` | 141 | 7 | 10 | 0 |
 | `src/replay/canonical.ts` | 54 | 0 | 1 | 1 |
 | `src/sim/crossCheck.ts` | 23 | 3 | 0 | 0 |
 | `src/sim/logText.ts` | 252 | 0 | 6 | 4 |
-| `src/sim/shrink.ts` | 25 | 15 | 2 | 0 |
+| `src/sim/shrink.ts` | 40 | 13 | 2 | 0 |
+| `src/sim/brokenDisk.ts` | 30 | 0 | 1 | 0 |
 
 ## The OCaml engine
 

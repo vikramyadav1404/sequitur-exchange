@@ -22,7 +22,8 @@ import { assertNever, type EngineCommand, type SeqNo, type SequencedEvent } from
 import { showStep, type SimPlan, type SimStep } from "./plan.js";
 import { SimFileSystem } from "./simFs.js";
 
-const DIR = "sim";
+/** Where the exchange keeps its files on the simulated disk. */
+export const DIR = "sim";
 const LOG = joinPath(DIR, LOG_NAME);
 
 /** What happened in a run: shows that the faults really occur. */
@@ -60,9 +61,12 @@ export type SimResult = { readonly failure: SimFailure | undefined; readonly sta
 /** The exchange broke a promise. */
 class Violation extends Error {}
 
-/** Run a plan. `trace` gets the run line by line. Never throws: every problem is a failure in the result. */
-export function simulate(plan: SimPlan, trace: (line: string) => void = () => {}): SimResult {
-  const run = new Run(plan, (note) => trace(`        ${note}`));
+/**
+ * Run a plan. `trace` gets the run line by line. `disk` is an empty disk to run on: give one to look at it from
+ * `trace`, or to try a disk that behaves differently. Never throws: every problem is a failure in the result.
+ */
+export function simulate(plan: SimPlan, trace: (line: string) => void = () => {}, disk = new SimFileSystem()): SimResult {
+  const run = new Run(plan, disk, (note) => trace(`        ${note}`));
   let step = 0;
   try {
     for (const s of plan.steps) {
@@ -83,7 +87,6 @@ export function simulate(plan: SimPlan, trace: (line: string) => void = () => {}
 
 class Run {
   readonly stats = { ...NO_STATS };
-  private readonly fs = new SimFileSystem();
   private exchange: DurableExchange | undefined; // undefined = down
   private now = 0; // the clock: the number of the current step
 
@@ -98,6 +101,7 @@ class Run {
 
   constructor(
     private readonly plan: SimPlan,
+    private readonly fs: SimFileSystem,
     private readonly note: (text: string) => void,
   ) {}
 

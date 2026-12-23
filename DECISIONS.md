@@ -600,3 +600,15 @@ equals the published one after every row. The file showed three things that the 
 After the first row only the last visible level is ever taken from the orderbook file, because one message changes one
 level. So with `--levels 9` on a file with 10 levels, the rebuild has worked out everything that is compared.
 The sample has no trading halt and no cross trade. The tests and `examples/lobster/` cover those.
+
+## D57 - The web app runs the simulator and the LOBSTER rebuild
+Two more pages, on the same code as the commands:
+- **Crash test** runs one seed of the simulator (D48) and shows the disk after every step. `simulate()` takes the disk to
+  run on, so the page can keep a copy of it, and what recovery would bring back comes from the real `recover()`.
+- **Undo a fix**: `BrokenDisk` (`src/sim/brokenDisk.ts`) is a simulated disk on which one step of recovery has no effect.
+  With it the bugs B4 to B6 are back, without a second version of the recovery code. `UNDOABLE` has a seed that shows
+  each of them, and a test keeps those stories as they are.
+- **Real data** compares LOBSTER files row by row (D52). `Rebuild` is the loop of `rebuild()` as a class that can stop
+  after every row. Files that a user chooses are read in the browser tab and go nowhere.
+- `shrinkAlike()` shortens a run as long as it fails in the same way. A shorter list that fails for another reason would
+  tell another story than the one on the page.

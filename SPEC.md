@@ -148,6 +148,9 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S6 | Every fault and every output type really occurs in the runs | `test/sim/simulator.test.ts` > "every fault, every output type and recoveries from a snapshot occur within a few seeds" |
 | S7 | The simulator reports one lost event more than the policy allows | `test/sim/simulator.test.ts` > "one event more lost than the policy allows" |
 | S8 | A flipped bit excuses only the damaged record and those after it | `test/sim/simulator.test.ts` > "lost events next to a flipped bit: only the damaged record and those after it are excused" |
+| S9 | Without one step of recovery the simulator finds bug B4, B5 or B6 again | `test/sim/brokenDisk.test.ts` > "B4: an old snapshot comes back and gives the state of other events" |
+| S10 | On such a disk only that one step has no effect | `test/sim/brokenDisk.test.ts` > "only that one step has no effect: everything else works as before" |
+| S11 | A run uses the disk that it is given | `test/sim/brokenDisk.test.ts` > "is the one that the exchange uses, so a caller can look at it after every step" |
 
 ## Real market data rules (LOBSTER, D52, D53, D56)
 
@@ -162,6 +165,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | LB7 | The comparison with our engine goes on from the recorded book after a difference | `test/adapters/lobster.test.ts` > "after a difference the next executions are compared again, on both sides of the book" |
 | LB8 | A time is read as the nearest nanosecond, also if it has more than 9 decimals (property) | `test/adapters/lobster.prop.test.ts` > "a time that a program kept as a float still gives the exact nanosecond" |
 | LB9 | An execution where our engine picks quantity whose place in the queue the file does not show is counted apart | `test/adapters/lobster.test.ts` > "counts apart when our engine picks quantity whose place in the queue the file does not show" |
+| LB10 | Rebuilding row by row gives the same report as in one go, and stops for good at the end or at a difference | `test/adapters/lobster.test.ts` > "goes row by row, and stops for good at the end or at a difference" |
 
 ## OCaml engine rules (D54)
 
