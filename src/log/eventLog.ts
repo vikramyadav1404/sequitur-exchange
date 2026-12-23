@@ -262,7 +262,7 @@ function encodeConfig(c: RiskConfig): Record<string, unknown> {
 }
 
 /** Parse one command object. `version` decides whether new orders carry a participant (v2) or not (v1). */
-function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCommand> {
+export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCommand> {
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
   if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);

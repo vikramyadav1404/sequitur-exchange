@@ -1,0 +1,28 @@
+// A shared market (D58) on the in-memory file system, with a clock that only moves when a test moves it.
+
+import { Market } from "../../src/server/market.js";
+import { MemoryFileSystem, type FileSystem } from "../../src/storage/fs.js";
+import type { ParticipantId } from "../../src/domain/types.js";
+
+export class ManualClock {
+  constructor(public ms = 1_000_000) {}
+  now(): number {
+    return this.ms;
+  }
+}
+
+export const DIR = "live";
+
+export function openMarket(fs: FileSystem = new MemoryFileSystem(), clock = new ManualClock(), key = "key"): Market {
+  return Market.open({ fs, dir: DIR, clock, makeKey: () => key });
+}
+
+/** Take a name; returns the participant and the token. */
+export function join(market: Market, name: string): { who: ParticipantId; token: string } {
+  const r = market.join(name, undefined);
+  if (!r.ok) throw new Error(r.error);
+  return { who: r.value.participant as ParticipantId, token: r.value.token };
+}
+
+export const buy = (price: number, qty: number, more: object = {}) => ({ type: "NewLimit", side: "Buy", price, qty, ...more });
+export const sell = (price: number, qty: number, more: object = {}) => ({ type: "NewLimit", side: "Sell", price, qty, ...more });

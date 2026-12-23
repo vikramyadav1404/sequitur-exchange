@@ -1,0 +1,29 @@
+// WHAT THE SERVER AND ITS CLIENTS SAY TO EACH OTHER (D58). Types and one small function, shared by the server, the web
+// app and the tests. The calls themselves are listed in src/server/http.ts.
+
+import type { Checkpoint } from "../replay/replay.js";
+
+/** Events that a client does not have yet: lines of the log, exactly as they are in the file (format v3). */
+export type LogReply = {
+  readonly lines: readonly string[];
+  readonly last: number; // seq of the last event that the server has
+  readonly check?: Checkpoint; // the server's state hash after one of these events
+  readonly online: number; // traders who are connected
+};
+
+/** `seq` is the place that the command got in the log; the engine's answer to it is computed from the lines. */
+export type OrderReply = LogReply & { readonly seq: number };
+
+export type JoinReply = { readonly participant: string; readonly token: string };
+export type StatusReply = { readonly market: "sequitur"; readonly last: number; readonly online: number };
+
+/** Why something was refused. */
+export type Why = "bad request" | "not signed in" | "not allowed" | "taken" | "unknown order" | "too fast" | "full" | "other log" | "stopped";
+export type Problem = { readonly why: Why; readonly error: string };
+
+/** The last event that a client has. The checksum tells the server if it is really an event of this log. */
+export type Cursor = { readonly after: number; readonly crc: string };
+export const START: Cursor = { after: 0, crc: "" };
+
+/** The checksum at the end of a v3 line: {...,"crc":"cbf43926"} */
+export const crcOf = (line: string): string => line.slice(-10, -2);

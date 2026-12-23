@@ -125,7 +125,7 @@ Every new-order command carries `participant: ParticipantId`. It is a string, no
 demo already names traders, and a readable name in logs and snapshots is easier to debug.
 Rule (`participantId()`): 1-32 characters from letters, digits, space, `_`, `.`, `-`, with no space
 at either end. A resting order keeps the participant of the command that created it; `Cancel` has
-no participant (anyone may cancel any id, as before - there is no auth layer).
+no participant: the engine lets anyone cancel any id. (The live server checks the owner, D58.)
 Needed for self-match prevention, risk limits and positions (later decisions).
 
 ## D20 - Accepted and Rejected carry the orderId
@@ -608,3 +608,21 @@ Two more pages, on the same code as the commands:
   after every row. Files that a user chooses are read in the browser tab and go nowhere.
 - `shrinkAlike()` shortens a run as long as it fails in the same way. A shorter list that fails for another reason would
   tell another story than the one on the page.
+
+## D58 - A server: one market for everybody, and every browser is a replica
+`src/server` runs one `DurableExchange` for several traders.
+- **Clients get the log and replay it.** The engine is deterministic and already runs in the browser, so the same events
+  give the same state there, and all views of the Trade page stay as they are. The wire format is the log format (D38), with
+  its checksums. The server's state hashes show that a replica is right. A real exchange sends feeds instead (D16, D36) and
+  hides who trades; here everybody sees everything, and a client that joins has to replay the whole log. If that becomes too
+  long, it could start from a snapshot, as recovery does (D41).
+- **The checksum in the request** proves that the client's last event is an event of this log. If the directory was replaced
+  or lost its end, the client is told so and starts again from 0.
+- **The server checks only what the engine can't know**: whose name it is, whose order it is (D19), and how many commands
+  come in a second. New orders get their id from the server. Orders are read by the log reader's `parseCommand`, so the
+  server accepts exactly what the log can hold. Prices, sizes and phases are the engine's business: its rejections are in the
+  log, the server's refusals are not.
+- **Tokens are HMACs of the name**, with a key that is kept next to the log. There is no list of tokens to store, and they
+  are still good after a restart. One token can't be taken back; a new key ends all of them.
+- **Every event is fsynced before it is answered** (`per-event`, D39), so nothing that a client has seen can be lost in a
+  crash. With `batch:N` or `none` a client can know more than the recovered server; it then starts again from 0.

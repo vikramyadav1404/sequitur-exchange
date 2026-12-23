@@ -277,6 +277,25 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | F11 | L3 seq has no gaps; every L3 Trade matches a Fill; a gap makes the client stale | `test/projection/projections.test.ts` > "L3 seq has no gaps; every Trade matches a Fill; a gap makes the client stale" |
 | F12 | The L3 client's level totals and lookups agree with its order lists and the engine's book (property) | `test/marketdata/l3.prop.test.ts` > "top(n) is the first n levels of l2(); order() and ordersAt() agree with book() (property)" |
 
+## Live server rules (D58)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| N1 | Every client ends with the server's state, whatever it asks for and when, also if the server loses its power (property) | `test/server/replica.prop.test.ts` > "all of them end with the server's state, whatever they ask for and when" |
+| N2 | A client notices an event that is missing, changed or in the wrong place (property) | `test/server/replica.prop.test.ts` > "a client notices an event that is missing, changed or from somewhere else" |
+| N3 | A client whose last event is not in the server's log is told so | `test/server/market.test.ts` > "goes on after the event that the client names, if it is really an event of this log" |
+| N4 | A name belongs to whoever took it first, and its token brings it back | `test/server/market.test.ts` > "a name belongs to whoever took it first, in any spelling, and its token brings it back" |
+| N5 | A token is only good if this server made it | `test/server/market.test.ts` > "a token is only good if this server made it, and nothing about it was changed" |
+| N6 | Orders, ids, names and tokens survive a power cut | `test/server/market.test.ts` > "the market goes on after a power cut: orders, ids, names and tokens are all there" |
+| N7 | The server gives a new order its id and participant; the sender can't choose them | `test/server/market.test.ts` > "the server gives a new order its id and participant, and the sender can't choose them" |
+| N8 | Only the owner can cancel or amend an order | `test/server/market.test.ts` > "only the owner can cancel or amend an order" |
+| N9 | Only the operator can change the phase or the risk limits | `test/server/market.test.ts` > "only the operator can change the phase or the limits" |
+| N10 | What the server refuses is not in the log and uses up no id | `test/server/market.test.ts` > "what is not a valid command is refused and is not in the log" |
+| N11 | The number of commands of one trader is limited, for each trader alone | `test/server/market.test.ts` > "a trader can send some commands at once and then so many a second; the house is not limited" |
+| N15 | After a disk error nothing is accepted until the market is opened again (D49) | `test/server/market.test.ts` > "after a disk error nothing is accepted until the market is opened again" |
+| N20 | The key of the tokens is written completely or not at all | `test/server/market.test.ts` > "a power cut while the key is written leaves the whole key or none" |
+| N22 | The ones who wait are told when another trader comes | `test/server/market.test.ts` > "the ones who wait are told when somebody comes, but not that somebody is still there" |
+
 ## Documentation
 
 | ID | Rule | Checked by |
