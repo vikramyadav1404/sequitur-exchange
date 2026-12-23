@@ -12,6 +12,7 @@
 //     {"type":"PhaseChange","to":"AuctionRandomClose","seed":7,"window":5}, or just "to" for the other phases.
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
+//   In a v3 record also next to the command, "ts":1000,"ref":"k7Qz","command":{...}: the sender's own number for it (D59).
 // Keys are always written in the same order, so the same events always give the same bytes.
 // Every later format has to end its records with this checksum, too: it is how an older reader can tell a record that it
 // does not know from a damaged one (D59).
@@ -28,6 +29,7 @@ import {
   participantId,
   price,
   qty,
+  ref,
   seqNo,
   PHASE_NAMES,
   STP_MODES,
@@ -61,7 +63,7 @@ export function encodeEvent(e: SequencedEvent): string {
   return `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
 }
 
-/** Encode one event as a v2 line (no checksum). Still readable; kept for compatibility tests and tools. */
+/** Encode one event as a v2 line (no checksum, no ref). Still readable; kept for compatibility tests and tools. */
 export function encodeEventV2(e: SequencedEvent): string {
   return encodeBody(e, 2);
 }
@@ -103,7 +105,7 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
     default:
       return assertNever(c);
   }
-  return JSON.stringify({ v, seq: e.seq, ts: e.ts, command });
+  return JSON.stringify({ v, seq: e.seq, ts: e.ts, ...(v === 3 && e.ref !== undefined ? { ref: e.ref } : {}), command });
 }
 
 /** When the log file is fsync'ed (D39). Any fsync error is fatal: it is thrown, never retried. */
@@ -236,7 +238,7 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
   if (version !== 3 && crc === "right") return err(`v${version} records have no "crc" field`);
   if (version === 1 && "v" in raw) return err("v1 records have no \"v\" field");
   const keys = version === 1 ? ["seq", "ts", "command"] : ["v", "seq", "ts", "command"];
-  const extra = Object.keys(raw).filter((k) => !keys.includes(k));
+  const extra = Object.keys(raw).filter((k) => !keys.includes(k) && !(version === 3 && k === "ref"));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
   const missing = keys.filter((k) => !(k in raw));
   if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
@@ -246,9 +248,11 @@ export function parseEventLine(line: string): Result<SequencedEvent> {
   if (seq.value === 0) return err("seq must start at 1");
   const ts = raw["ts"];
   if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return err("ts must be an integer");
+  const own = "ref" in raw ? ref(raw["ref"]) : ok(undefined);
+  if (!own.ok) return own;
   const command = parseCommand(raw["command"], version === 1 ? 1 : 2); // v3 commands are the same as v2
   if (!command.ok) return err(`command: ${command.error}`);
-  return ok({ seq: seq.value, ts, command: command.value });
+  return ok({ seq: seq.value, ts, ...(own.value === undefined ? {} : { ref: own.value }), command: command.value });
 }
 
 /** Config keys in their fixed order; only keys that are set are written. */

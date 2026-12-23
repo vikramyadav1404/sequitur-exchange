@@ -242,6 +242,8 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
 | G10 | Amend has newPrice and/or newQty; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
 | G11 | ConfigSet writes only set keys in a fixed order; bad configs are rejected with line numbers (D33) | `test/log/logVersions.test.ts` > "rejects bad configs with line numbers" |
+| G12 | A v3 record can have a ref, the sender's own number: 1-32 letters, digits, _ or -, written only when there is one (D59) | `test/log/logVersions.test.ts` > "is refused if it is not a valid one, and in v1 and v2" |
+| G13 | Refs change nothing that a replay gives (property) (D59) | `test/log/logVersions.test.ts` > "does not change anything that a replay gives: every ref on every command, or none (property)" |
 
 ## Engine and replay rules
 

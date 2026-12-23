@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { orderId, price, qty, seqNo } from "../../src/domain/types.js";
+import { orderId, price, qty, ref, seqNo } from "../../src/domain/types.js";
 
 describe("validating constructors", () => {
   it("accept positive integers", () => {
@@ -20,6 +20,12 @@ describe("validating constructors", () => {
     expect(seqNo(0)).toEqual({ ok: true, value: 0 });
     expect(seqNo(-1).ok).toBe(false);
     expect(seqNo(0.5).ok).toBe(false);
+  });
+
+  it("a ref is 1 to 32 letters, digits, _ or -", () => {
+    for (const good of ["a", "Z", "0", "_", "-", "k7Qz_-", "a".repeat(32)]) expect(ref(good)).toEqual({ ok: true, value: good });
+    for (const bad of ["", " a", "a ", "a.b", "a/b", "a\n", "\u00e9", "a".repeat(33), 5, null, undefined, ["a"]]) expect(ref(bad).ok).toBe(false);
+    expect(ref("a b")).toEqual({ ok: false, error: 'invalid ref: "a b" (1-32 letters, digits, _ or -)' });
   });
 
   it("returns a readable error message", () => {

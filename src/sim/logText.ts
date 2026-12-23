@@ -1,9 +1,9 @@
 // RANDOM LOG TEXTS (D54): what the TypeScript and the OCaml engine are compared on. One seed gives one log with
-// every command type, small or very large numbers, and records in the versions the reader knows (v1, v2, v3).
-// Some are spelled in a way our own writer never uses, and half of the logs are damaged somewhere. Both engines
+// every command type, small or very large numbers, and records in the versions the reader knows (v1, v2, v3), some with
+// a ref. Some are spelled in a way our own writer never uses, and half of the logs are damaged somewhere. Both engines
 // must read the same events from it, stop at the same byte and end in the same state.
 
-import { assertNever, price, qty, type EngineCommand, type Price, type Qty, type RiskLimits, type SeqNo, type SequencedEvent } from "../domain/types.js";
+import { assertNever, price, qty, ref, type EngineCommand, type Price, type Qty, type Ref, type RiskLimits, type SeqNo, type SequencedEvent } from "../domain/types.js";
 import { crc32 } from "../log/crc32.js";
 import { encodeEventV2 } from "../log/eventLog.js";
 import { CommandSource, valid } from "./commands.js";
@@ -15,6 +15,7 @@ type Version = 1 | 2 | 3;
 export const ODD_VALUES = [
   "0", "-0", "-1", "1.5", "1.0", "1e0", "1e2", "01", "+1", ".5", "1.", "0x1", "1e400", "NaN", "Infinity", "9007199254740991", "9007199254740992", "9007199254740991.4", "99999999999999999999",
   "null", "true", "false", '""', '"1"', '"Buy"', '"buy"', '"P1"', '" P1"', '"P\\u0031"', '"\\ud83d"', '"P1\\n"', '"P\t1"', "'P1'", "P1", "[]", "[1]", "{}", "/**/1", "1/**/", "",
+  '"P.1"', '"P_-1"', `"${"P".repeat(32)}"`, `"${"P".repeat(33)}"`,
 ];
 
 /** Most lots that one command from CommandSource brings. */
@@ -81,10 +82,12 @@ export function randomLog(seed: number, commands: readonly EngineCommand[]): str
 export function writeLog(commands: readonly EngineCommand[], rand: Rand): string {
   const versions = rand.pick<readonly Version[]>([[3], [2], [1, 2, 3]]);
   const unusual = rand.pick([0, 0, 20]); // percent of the records
+  const withRef = rand.pick([0, 0, 50]); // percent of the v3 records
   const lines = commands.map((command, i) => {
     const wanted = rand.pick(versions);
     const version = wanted === 1 && !existedInV1(command) ? 2 : wanted;
-    const record = plainRecord({ seq: (i + 1) as SeqNo, ts: 1000 + i, command }, version);
+    const own = version === 3 && rand.chance(withRef) ? { ref: randomRef(rand) } : {};
+    const record = plainRecord({ seq: (i + 1) as SeqNo, ts: 1000 + i, ...own, command }, version);
     const body = rand.chance(unusual) ? respell(record, rand) : JSON.stringify(record);
     return version === 3 ? withChecksum(body) : body;
   });
@@ -93,10 +96,17 @@ export function writeLog(commands: readonly EngineCommand[], rand: Rand): string
 
 const existedInV1 = (c: EngineCommand): boolean => ["NewLimit", "NewMarket", "NewIOC", "Cancel"].includes(c.type);
 
-/** The record as a plain object. A v1 record has no version, participant or optional fields. */
+/** A ref of any length and with any character that is allowed. */
+function randomRef(rand: Rand): Ref {
+  const letters = [..."abcxyzABCXYZ0189_-"];
+  return valid(ref(Array.from({ length: rand.pick([1, 32, rand.int(1, 32)]) }, () => rand.pick(letters)).join("")));
+}
+
+/** The record as a plain object. A v1 record has no version, participant or optional fields. Only v3 knows refs. */
 function plainRecord(event: SequencedEvent, version: Version): Record<string, unknown> {
   const v2 = JSON.parse(encodeEventV2(event)) as { seq: number; ts: number; command: Record<string, unknown> };
-  if (version !== 1) return { ...v2, v: version };
+  if (version === 3) return { v: version, seq: v2.seq, ts: v2.ts, ...(event.ref === undefined ? {} : { ref: event.ref }), command: v2.command };
+  if (version === 2) return v2;
   const { participant: _participant, stp: _stp, postOnly: _postOnly, ...command } = v2.command;
   return { seq: v2.seq, ts: v2.ts, command };
 }

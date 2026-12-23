@@ -72,7 +72,7 @@ branches with the old one, so this costs O(log R) per order and not a copy (R = 
 | A change of phase without the data of the phase before | a table says what is allowed; then the code checks again and throws "unreachable" | one `match` on (phase, change) both allows a change and hands over its data |
 | An amend with neither a price nor a quantity | the type allows it, the reader refuses it | the type has three cases: new price, new quantity, or both |
 | A command or an output that a `switch` forgets | every `switch` must end in `assertNever` | the compiler refuses it. In the core also a wildcard that would hide a new case is an error |
-| The time of an event deciding something | a comment says that the engine must not use it | the reader checks it and leaves it out: the engine never gets it |
+| The time of an event, or the sender's ref, deciding something | a comment says that the engine must not use them | the reader checks them and leaves them out: the engine never gets them |
 
 ## How the engines are compared
 

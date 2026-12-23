@@ -1,6 +1,7 @@
 (** Reading the event log: the OCaml side of the reader in [src/log/eventLog.ts]. One JSON record per line:
     - v3 [{"v":3,"seq":1,"ts":1000,"command":{...},"crc":"..."}], where [crc] is the CRC-32 of the line without
-      the [crc] field;
+      the [crc] field. Next to [command] there can be a [ref], the sender's own number for it. It has to be a valid
+      one, and then it is left out: the engine does not need it;
     - v2: the same without [crc];
     - v1: without [v], and new orders have no participant. *)
 

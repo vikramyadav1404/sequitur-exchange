@@ -641,9 +641,16 @@ before, with one exchange per tab.
 - **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
   connected, so that the log does not grow for nobody. It is quiet in an auction.
 
-## D59 - Recovery never cuts a record that a newer version has written (extends D41)
-The next field of the log showed a gap in D41 (BUG_DIARY B11). A record that this version can't read counted as damage,
-so an older version cut a newer log at the first new record and deleted good events.
+## D59 - A number for every command, and no version cuts a newer log (extends D38 and D41)
+Whoever sends a command can give it a number of his own, the ref. The log keeps it, so a command that comes twice can be
+recognised, also after a restart.
+- **The ref is a field of the record, next to the command.** It says something about the sending, not about the order. So the
+  engine never sees it, and books, snapshots, state hashes and checkpoint files are as before.
+- **The log version stays 3.** The field is only written when there is a ref, so old lines keep their bytes, as with the
+  optional fields before (D28, D30). Both readers know it, and the random logs of `ocaml:diff` have good and bad ones.
+
+The new field showed a gap in D41 (BUG_DIARY B11). A record that a version can't read counted as damage, so an older version
+cut a newer log at the first new record and deleted good events.
 - **The checksum tells the two apart.** If it is right, the record is exactly what somebody has written, so it is not
   damaged; this reader just does not know it. Recovery then throws `UnknownRecordError` and changes no file: it does not
   cut the log, sets no snapshot aside and does not fsync. The commands print the reason in one line.

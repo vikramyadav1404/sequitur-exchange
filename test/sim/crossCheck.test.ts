@@ -2,12 +2,12 @@
 // OCaml, so it takes part in `npm run ocaml:diff`, not here. Here a changed TypeScript engine plays the other one.
 
 import { describe, expect, it } from "vitest";
-import { encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
+import { encodeEvent, encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { canonicalReplay } from "../../src/replay/canonical.js";
 import { checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
 import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
-import { LEGACY_PARTICIPANT, participantId, price, type EngineCommand } from "../../src/domain/types.js";
+import { LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand } from "../../src/domain/types.js";
 import { amend, buy, cancel, fokBuy, iocSell, marketBuy, must, postBuy, sell, withStp } from "../support/builders.js";
 
 const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
@@ -66,6 +66,8 @@ describe("random logs", () => {
   it("a log that is not damaged is valid to the end and gives back its commands, in every version and spelling", () => {
     const versions = new Set<number>();
     const typesInV1 = new Set<string>();
+    const refs: string[] = [];
+    let withoutRef = 0;
     let reordered = 0;
     allCommands().forEach((commands, i) => {
       const text = writeLog(commands, new Rand(i));
@@ -77,13 +79,19 @@ describe("random logs", () => {
         if (!["v", "seq"].includes(Object.keys(record)[0] ?? "")) reordered++;
         const command = commands[k] as EngineCommand;
         if (record["v"] === undefined) typesInV1.add(command.type);
-        expect(events[k]).toEqual({ seq: k + 1, ts: 1000 + k, command: record["v"] === undefined ? inV1(command) : command });
+        const own = "ref" in record ? { ref: record["ref"] } : {};
+        if (record["v"] === 3 && "ref" in record) refs.push(record["ref"] as string);
+        else withoutRef++;
+        expect(events[k]).toEqual({ seq: k + 1, ts: 1000 + k, ...own, command: record["v"] === undefined ? inV1(command) : command });
         expect(line.split(":").length).toBe(JSON.stringify(record).split(":").length); // no field is written twice
       });
     });
     expect(versions).toEqual(new Set([1, 2, 3]));
     expect(typesInV1).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "Cancel"]));
     expect(reordered).toBeGreaterThan(100);
+    expect(withoutRef).toBeGreaterThan(refs.length);
+    expect(new Set(refs.map((r) => r.length)).size).toBe(32); // every length that is allowed
+    expect(new Set(refs.join("")).size).toBe(18); // and all the letters that the generator has
   });
 
   it("have records of all three versions, unusual spelling, and damage in about half of them", () => {
@@ -149,13 +157,14 @@ describe("damage", () => {
 
   it("value and twice: one field of one record, with a checksum that is right again", () => {
     const body = (line: string) => line.replace(/,"crc":"\w+"\}$/, "}");
-    for (const of of [lines, v2]) {
+    const withRefs = lines.map((l, i) => encodeEvent({ ...must(parseEventLine(l)), ref: must(ref(`ref-${i}`)) }));
+    for (const of of [lines, v2, withRefs]) {
       for (const kind of ["value", "twice"] as const) {
         const seen = new Set<string>();
         for (const [at, now] of oneLineChanged(kind, of)) {
           const read = parseEventLine(now);
           if (!read.ok) expect(read.error).not.toBe("checksum mismatch");
-          expect(now.includes('"crc"')).toBe(of === lines);
+          expect(now.includes('"crc"')).toBe(of !== v2);
           // What is the same at the start and at the end stays; one field is between them.
           const [before, after] = [body(of[at] as string), body(now)];
           const field = /"(\w+)":("[^"]*"|[-\d]+|true)/g;
@@ -172,7 +181,7 @@ describe("damage", () => {
           expect(whole, now).toBeDefined();
           seen.add(whole?.[1] ?? "");
         }
-        expect([...seen]).toEqual(expect.arrayContaining(["orderId", "participant", "price", "qty", "seq", "side", "ts", "type", "v"]));
+        expect([...seen]).toEqual(expect.arrayContaining(["orderId", "participant", "price", "qty", "seq", "side", "ts", "type", "v", ...(of === withRefs ? ["ref"] : [])]));
       }
     }
   });

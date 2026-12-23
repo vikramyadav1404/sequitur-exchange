@@ -58,6 +58,12 @@ let as_stp =
       ("DecrementAndCancel", Decrement_and_cancel);
     ]
 
+(** The sender's own number for a command: 1 to 32 letters, digits, [_] or [-]. *)
+let as_ref json =
+  let is_ref_char = function 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' | '-' -> true | _ -> false in
+  let is_ref s = String.length s >= 1 && String.length s <= 32 && String.for_all is_ref_char s in
+  Option.bind (as_string json) (fun s -> if is_ref s then Some s else None)
+
 (* ---------- fields of an object ---------- *)
 
 (** Refuse unknown names and missing ones. *)
@@ -224,9 +230,11 @@ let parse_line line =
     | Some _, _ -> Error "unknown log version"
   in
   let v = match version with V1 -> [] | V2 | V3 -> [ "v" ] in
-  let* () = check_names fields ~required:(v @ [ "seq"; "ts"; "command" ]) ~optional:[] in
+  let optional = match version with V1 | V2 -> [] | V3 -> [ "ref" ] in
+  let* () = check_names fields ~required:(v @ [ "seq"; "ts"; "command" ]) ~optional in
   let* seq = get fields "seq" positive in
   let* _time = get fields "ts" whole_number in
+  let* _ref = get_optional fields "ref" as_ref in
   let* command_fields = get fields "command" as_object in
   let* command = command version command_fields in
   Ok { seq; command }

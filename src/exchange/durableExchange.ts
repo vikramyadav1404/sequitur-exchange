@@ -7,7 +7,7 @@ import { Sequencer, type Clock } from "../sequencer/sequencer.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, recover, type Recovered } from "../storage/recovery.js";
 import { writeSnapshot } from "../storage/snapshot.js";
-import type { EngineCommand, Output, SequencedEvent } from "../domain/types.js";
+import type { EngineCommand, Output, Ref, SequencedEvent } from "../domain/types.js";
 
 export type DurableOptions = {
   readonly durability: Durability;
@@ -38,9 +38,9 @@ export class DurableExchange {
   }
 
   /** Log first (durable per the policy), then apply. Any error is thrown and stops the exchange. */
-  submit(command: EngineCommand): { event: SequencedEvent; outputs: Output[] } {
+  submit(command: EngineCommand, ref?: Ref): { event: SequencedEvent; outputs: Output[] } {
     return this.unlessStopped(() => {
-      const event = this.sequencer.sequence(command);
+      const event = this.sequencer.sequence(command, ref);
       const r = stepInPlace(this.state, event);
       this.state = r.state;
       const every = this.opts.snapshotEvery;

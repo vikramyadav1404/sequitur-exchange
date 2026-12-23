@@ -1,14 +1,17 @@
 // Log format versions (D22, D38): the writer always writes v3; the reader also accepts v1 and v2.
 
 import { readFileSync } from "node:fs";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { crc32 } from "../../src/log/crc32.js";
 import { encodeEvent, encodeEventV2, LEGACY_PARTICIPANT, parseEventLine, parseLog, readLog } from "../../src/log/eventLog.js";
+import { canonicalReplay } from "../../src/replay/canonical.js";
 import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.js";
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
-import { checkCommands, commandsArb } from "../gen/commands.js";
-import { amend, buy, fokSell, marketSell, postBuy, who, withStp } from "../support/builders.js";
-import type { EngineCommand } from "../../src/domain/types.js";
+import { checkCommands, commandsArb, engineCommandsArb } from "../gen/commands.js";
+import { amend, buy, cancel, fokSell, marketSell, must, postBuy, who, withStp } from "../support/builders.js";
+import { ref, type EngineCommand } from "../../src/domain/types.js";
 
 const readCheckpoints = (path: string): Checkpoint[] =>
   readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Checkpoint);
@@ -234,5 +237,61 @@ describe("ConfigSet in the log (D33)", () => {
         "line 15: command: unexpected field(s): x, y",
       ]
     `);
+  });
+});
+
+describe("the sender's own number in the log (D59)", () => {
+  const event = (n: number, own?: string) => ({ seq: n as never, ts: 0, ...(own === undefined ? {} : { ref: must(ref(own)) }), command: cancel(n) });
+
+  it("is written next to the command, only if there is one, and is read back", () => {
+    const lines = [event(1, "k7Qz_-0"), event(2)].map(encodeEvent);
+    expect(lines).toMatchInlineSnapshot(`
+      [
+        "{"v":3,"seq":1,"ts":0,"ref":"k7Qz_-0","command":{"type":"Cancel","orderId":1},"crc":"f8e50305"}",
+        "{"v":3,"seq":2,"ts":0,"command":{"type":"Cancel","orderId":2},"crc":"79c28e26"}",
+      ]
+    `);
+    const back = parseLog(lines.join("\n"));
+    expect(back.ok && back.value).toEqual([event(1, "k7Qz_-0"), event(2)]);
+    expect(back.ok && back.value.map((e) => "ref" in e)).toEqual([true, false]);
+  });
+
+  it("is refused if it is not a valid one, and in v1 and v2", () => {
+    const withCrc = (body: string) => `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
+    const v3 = (own: string) => withCrc(`{"v":3,"seq":1,"ts":0,"ref":${own},"command":{"type":"Cancel","orderId":1}}`);
+    const problems = [
+      ...['""', '"a b"', `"${"a".repeat(33)}"`, "7", "null"].map(v3),
+      '{"v":2,"seq":1,"ts":0,"ref":"a","command":{"type":"Cancel","orderId":1}}',
+      '{"seq":1,"ts":0,"ref":"a","command":{"type":"Cancel","orderId":1}}',
+      withCrc('{"v":3,"seq":1,"ts":0,"command":{"type":"Cancel","orderId":1,"ref":"a"}}'),
+    ].map((line) => parseEventLine(line));
+    expect(problems.map((p) => (p.ok ? "read" : p.error))).toMatchInlineSnapshot(`
+      [
+        "invalid ref: "" (1-32 letters, digits, _ or -)",
+        "invalid ref: "a b" (1-32 letters, digits, _ or -)",
+        "invalid ref: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" (1-32 letters, digits, _ or -)",
+        "invalid ref: 7 (1-32 letters, digits, _ or -)",
+        "invalid ref: null (1-32 letters, digits, _ or -)",
+        "unexpected field(s): ref",
+        "unexpected field(s): ref",
+        "command: unexpected field(s): ref",
+      ]
+    `);
+  });
+
+  it("does not change anything that a replay gives: every ref on every command, or none (property)", () => {
+    const refs = fc.array(fc.option(fc.stringMatching(/^[A-Za-z0-9_-]{1,32}$/), { nil: undefined }), { minLength: 60, maxLength: 60 });
+    fc.assert(
+      fc.property(engineCommandsArb(60), refs, (cmds, own) => {
+        const log = (which: (i: number) => string | undefined) => cmds.map((command, i) => encodeEvent({ ...event(i + 1, which(i)), command }) + "\n").join("");
+        const [plain, numbered] = [log(() => undefined), log((i) => own[i])];
+        const events = parseLog(numbered);
+        if (!events.ok) throw new Error(events.error.join("\n"));
+        expect(events.value.map((e) => e.ref)).toEqual(cmds.map((_, i) => own[i]));
+        const [a, b] = [plain, numbered].map((text) => canonicalReplay(text, 1).replace(/"validBytes":\d+/, ""));
+        expect(b).toBe(a);
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 100) },
+    );
   });
 });

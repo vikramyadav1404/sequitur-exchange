@@ -10,6 +10,10 @@ let show line =
 (** A v2 record around a command. *)
 let v2 command = Printf.sprintf {|{"v":2,"seq":1,"ts":1000,"command":%s}|} command
 
+(** The line of a v3 record with the checksum that belongs to it. *)
+let with_checksum body =
+  String.sub body 0 (String.length body - 1) ^ Printf.sprintf {|,"crc":"%s"}|} (Crc32.hex body)
+
 let%expect_test "all three versions" =
   show {|{"seq":1,"ts":1000,"command":{"type":"NewLimit","orderId":1,"side":"Buy","price":100,"qty":5}}|};
   show (v2 {|{"type":"NewLimit","orderId":1,"participant":"bob","side":"Buy","price":100,"qty":5,"postOnly":true}|});
@@ -26,6 +30,27 @@ let%expect_test "all three versions" =
     refused: checksum mismatch
     refused: v3 records have a checksum, older ones do not
     crc32 of 123456789: cbf43926
+    |}]
+
+let%expect_test "a v3 record can have a ref: 1 to 32 letters, digits, _ or -; the engine does not get it" =
+  let cancel = {|"command":{"type":"Cancel","orderId":1}|} in
+  let v3 ref = show (with_checksum (Printf.sprintf {|{"v":3,"seq":1,"ts":1000,"ref":%s,%s}|} ref cancel)) in
+  List.iter v3 [ {|"a"|}; {|"azAZ09_-"|}; Printf.sprintf "%S" (String.make 32 'a') ];
+  List.iter v3 [ {|""|}; {|"a b"|}; {|"a.b"|}; Printf.sprintf "%S" (String.make 33 'a'); "7"; "null" ];
+  show (Printf.sprintf {|{"v":2,"seq":1,"ts":1000,"ref":"a",%s}|} cancel);
+  show (Printf.sprintf {|{"seq":1,"ts":1000,"ref":"a",%s}|} cancel);
+  [%expect {|
+    1: cancel #1
+    1: cancel #1
+    1: cancel #1
+    refused: wrong value for ref
+    refused: wrong value for ref
+    refused: wrong value for ref
+    refused: wrong value for ref
+    refused: wrong value for ref
+    refused: wrong value for ref
+    refused: unexpected field: ref
+    refused: unexpected field: ref
     |}]
 
 let%expect_test "every command" =

@@ -63,6 +63,18 @@ export function participantId(s: string): Result<ParticipantId> {
     : err(`invalid participant: ${JSON.stringify(s)} (1-32 chars: letters, digits, space, _ . -; no space at the ends)`);
 }
 
+/**
+ * The sender's own number for a command (D59): 1-32 letters, digits, `_` or `-`. It is in the log next to the command,
+ * so that a command that comes a second time can be recognised. The engine never reads it.
+ */
+export type Ref = Brand<string, "Ref">;
+
+const REF_RULE = /^[A-Za-z0-9_-]{1,32}$/;
+
+export function ref(x: unknown): Result<Ref> {
+  return typeof x === "string" && REF_RULE.test(x) ? ok(x as Ref) : err(`invalid ref: ${JSON.stringify(x)} (1-32 letters, digits, _ or -)`);
+}
+
 // ---------- Side ----------
 
 export type Side = "Buy" | "Sell";
@@ -257,6 +269,7 @@ export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced 
 export type SequencedEvent = {
   readonly seq: SeqNo; // 1, 2, 3, ... with no gaps
   readonly ts: number; // integer ms from the injected clock; informational only, never used for matching
+  readonly ref?: Ref; // the sender's own number, if there is one; never used for matching (D59)
   readonly command: EngineCommand;
 };
 

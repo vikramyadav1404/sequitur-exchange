@@ -2,7 +2,7 @@
 // then appends it to the log. Once logged, the event's place in the order is final.
 
 import type { LogWriter } from "../log/eventLog.js";
-import type { EngineCommand, SeqNo, SequencedEvent } from "../domain/types.js";
+import type { EngineCommand, Ref, SeqNo, SequencedEvent } from "../domain/types.js";
 
 /** Time is injected, so tests and replays never depend on the real clock. */
 export interface Clock {
@@ -36,10 +36,11 @@ export class Sequencer {
     this.lastSeq = lastSeq;
   }
 
-  sequence(command: EngineCommand): SequencedEvent {
+  /** `ref`: the sender's own number for this command, if there is one (D59). */
+  sequence(command: EngineCommand, ref?: Ref): SequencedEvent {
     const ts = this.clock.now();
     if (!Number.isSafeInteger(ts)) throw new Error(`clock returned a non-integer time: ${ts}`);
-    const event: SequencedEvent = { seq: (this.lastSeq + 1) as SeqNo, ts, command };
+    const event: SequencedEvent = { seq: (this.lastSeq + 1) as SeqNo, ts, ...(ref === undefined ? {} : { ref }), command };
     this.log.append(event); // log first: an event exists only once it is durable
     this.lastSeq = event.seq;
     return event;
