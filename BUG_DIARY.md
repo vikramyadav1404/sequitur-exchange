@@ -12,6 +12,8 @@ How to add an entry when a property fails:
 2. Reproduce: `PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop`
 3. Write: counterexample · root cause · fix · which test now covers it.
 
+When the simulator fails, it prints the shrunk steps and the command that runs the same seed again.
+
 Property tests use a random seed per run, so which property shrinks first can differ between runs;
 each planted entry lists every test that failed in the recorded run.
 
@@ -41,6 +43,69 @@ each planted entry lists every test that failed in the recorded run.
 - **Fix**: `resize(resting(cmd.qty), remaining, filled)` - the `filled` count comes from `sweep()`.
 - **Covered by**: invariant V14 in `test/book/book.prop.test.ts` > "hold after every command" and "hold on fixed
   amend and self-match sequences...".
+
+## B3 to B7: found by the simulator
+
+The first run of `npm run sim`, on the code as it was then, failed on most seeds. The five causes below
+were fixed one at a time, with a run after each fix. Every sequence is the shrunk list for one seed. To see a
+bug again, undo its fix and run `npm run sim -- --seed <seed> --trace`. All five were also reproduced by
+hand on that code, without the simulator.
+
+### B3 - REAL: the exchange went on working after a failed fsync
+- **Sequence** (seed 9): `make fsync number 3 from now fail`, `snapshot`, then any command is accepted.
+- **Effect**: the failed command's record is already in the log, but the engine never applied it. The next
+  command gets the same seq again. It is acknowledged, but recovery stops at the second record with that
+  seq: the acknowledged event is lost and the failed one is applied in its place.
+- **Root cause**: "a failed fsync stops the exchange" (D39) was only a rule for the caller. `submit` threw,
+  but nothing remembered it.
+- **Fix**: `DurableExchange.unlessStopped()`: after any error `submit`, `snapshot` and `flush` refuse.
+- **Covered by**: `test/storage/durability.test.ts` > "after a failed fsync the exchange refuses everything
+  until it is reopened".
+
+### B4 - REAL: a snapshot from a cut-off history came back and gave a wrong state
+- **Sequence** (seed 33 and by hand): two events and a snapshot at seq 2; a flipped bit in the first log
+  record; restart (the log is cut to 0 events, the snapshot is skipped as "beyond the log"); two different
+  events; restart. The log now has 2 events again, so the old snapshot 2 was accepted.
+- **Effect**: recovery returned the state of the old events. Its hash was valid, so nothing looked wrong.
+- **Root cause**: `recover()` skipped such a snapshot but left it in place. "Not beyond the log" was taken
+  to mean "belongs to this log", which stops being true once the log has been cut and has grown again.
+- **Fix**: `recover()` renames every snapshot beyond the valid log to `<name>.stale` and fsyncs the directory
+  before the exchange goes on.
+- **Covered by**: > "a snapshot beyond a cut log is set aside for good, so it can't come back when the log
+  has grown past it".
+
+### B5 - REAL: a restart forgot which records were not fsynced yet
+- **Sequence** (seed 558): one event with policy `none`, `restart` (the process dies, no power cut),
+  `snapshot`, `power cut`: the snapshot is on the disk, its log record is not.
+- **Effect**: with `batch:N` more than N-1 acknowledged events could be lost, once for every restart. A
+  snapshot could be ahead of the durable log, which is one way into B4 without any damaged data.
+- **Root cause**: recovery read records that were only in the operating system's cache. The new
+  `FileLogWriter` starts with "nothing to sync", so its next `flush()` did nothing.
+- **Fix**: `recover()` always fsyncs the log, not only after cutting it.
+- **Covered by**: > "batch(3): events that a restart brought back are durable, so the next power cut loses at
+  most 2" and > "a snapshot right after a restart is not ahead of the durable log".
+
+### B6 - REAL: the log file itself could disappear in a power cut
+- **Sequence**: the very first fsync fails while the empty log is being created; restart; one event with
+  `per-event`; `power cut`. Seed 557 finds the same with only `submit`, `power cut` when the directory is
+  never fsynced.
+- **Effect**: every acknowledged event is lost, although each one was fsynced.
+- **Root cause**: a new file name is durable only after an fsync of its directory. `open()` did that only
+  when it created the file. If the creator died in between, the next `open()` found the file and skipped it.
+- **Fix**: `recover()` fsyncs the directory every time.
+- **Covered by**: > "the log's own name is durable even if the process that created it died before the
+  directory fsync".
+
+### B7 - REAL: a snapshot with a damaged owner list was trusted
+- **Sequence** (seed 1775): seven commands with fills, `snapshot`, one flipped bit that turns `[10,"P4"]`
+  into `[10,"P5"]` in the snapshot's `owners`, restart.
+- **Effect**: the state hash matched, but from then on the fills of order 10 were booked on participant
+  `P5`, so positions and risk limits were wrong.
+- **Root cause**: `owners` and `filled` are not part of the state hash, and D40 wrongly said they can't
+  change results. The risk gate reads the owner of every filled maker.
+- **Fix**: snapshots carry a `detailsHash` over both lists (D50).
+- **Covered by**: > "a snapshot with a changed owner or filled quantity is rejected; an unknown field is
+  rejected".
 
 ## P-a - PLANTED: cancel forgets to subtract from level.totalQty
 - **Changed**: `src/book/orderBook.ts` `cancel()`: removed `node.level.totalQty -= done.cancelled;`.
@@ -106,6 +171,26 @@ each planted entry lists every test that failed in the recorded run.
   outputs and snapshots after every command; invariants hold on the ladder book", and the unit tests
   in the same file.
 - **Report**: `step 4 cancel(#1): Buy: index best undefined but best walked level 98`.
+- **Fix**: revert.
+
+## P-h - PLANTED: recovery trusts a snapshot ahead of the log
+- **Changed**: `recover()` in `src/storage/recovery.ts`: `seq <= scan.events.length` -> `seq <= Infinity`, so
+  every snapshot is usable.
+- **Caught by**: `npm run sim -- --seeds 500`, on many seeds. Reproduced with the printed command
+  `npm run sim -- --seed 58 --steps 200 --trace`. Also by `test/sim`, `test/storage` and the older
+  fault-injection properties.
+- **Shrunk steps** (seed 58, a snapshot after every event): `submit Cancel #86`, `flip a bit of log char 29` ->
+  `recovered 1 events, but the log holds 0 good records`.
+- **Fix**: revert.
+
+## P-i - PLANTED: the log reader skips the CRC check
+- **Changed**: `parseEventLine()` in `src/log/eventLog.ts`: removed the `checksum mismatch` line.
+- **Caught by**: `npm run sim -- --seeds 500`. Reproduced with the printed command
+  `npm run sim -- --seed 380 --steps 200 --trace` (two runs printed the same trace). Also by `test/sim` and
+  the CRC tests in `test/storage/durability.test.ts`.
+- **Shrunk steps** (seed 380): `submit NewLimit #91`, `flip a bit of log char 124` ->
+  `recovered 1 events, but the log holds 0 good records` (the changed record still parsed, with another
+  value in it).
 - **Fix**: revert.
 
 All planted bugs were caught; no planted bug went unnoticed, so no new gap was logged here
