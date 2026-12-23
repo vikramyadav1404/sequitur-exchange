@@ -16,8 +16,8 @@ that came first. Then the questions start.
   bigger one it goes to the back](../test/stories/amendStp.stories.test.ts "A2. qty increase loses priority: the order moves to the tail of its level").
 - A trader's new order would trade with an older order of the same trader. There are [four answers](../DECISIONS.md#d30---self-match-prevention-stp), and the
   order says which one it wants.
-- A fill-or-kill order would fill completely, but one of its own orders is in the way. [It is killed and
-  nothing changes](../test/stories/amendStp.stories.test.ts "T8. FOK with CancelAggressing that would meet its own order first is killed and changes nothing").
+- A fill-or-kill order could fill completely, but the first order it meets is from the same trader. If it asked to
+  be cancelled in that case, [it is killed and nothing changes](../test/stories/amendStp.stories.test.ts "T8. FOK with CancelAggressing that would meet its own order first is killed and changes nothing").
 
 A mistake in one of these does not crash anything. The engine just gives a trade to the wrong person. So I
 wanted three things: a written answer to every question, a second opinion on every result, and a way to test
@@ -40,8 +40,8 @@ simple that I can read it and believe it. It must never be optimised.
 
 Both get the same generated commands, and [after every single command their outputs and their whole books
 must be the same](../test/book/book.prop.test.ts "gives identical outputs and snapshots after every command"). If they differ, fast-check drops commands as long as the difference stays. I tried this
-with bugs that I planted on purpose. For a cancel that forgot to update a total, [the report is three
-commands long](../BUG_DIARY.md#p-a---planted-cancel-forgets-to-subtract-from-leveltotalqty). That is something you can debug on paper.
+with bugs that I planted on purpose. When orders at exactly the same price no longer traded (`<` instead of `<=`),
+[the report was two commands long](../BUG_DIARY.md#p-c---planted-crossing-check-uses--instead-of--and--instead-of-): one order to buy, one to sell. That is something you can debug on paper.
 
 ```mermaid
 flowchart LR
@@ -70,9 +70,10 @@ orders](../BUG_DIARY.md#b8---real-an-auction-with-very-large-orders-crashed-the-
 
 ## Rules that can't rot
 
-Two books can agree on a wrong answer. So after every generated command the tests also check [a list of
-statements that must always hold](../test/support/invariants.ts): the book is not crossed, no lot appears or disappears, orders at one
-price are in arrival order, a fill-or-kill order fills completely or changes nothing, and so on ([the test](../test/book/book.prop.test.ts "hold after every command")).
+Two books can agree on a wrong answer, and a comparison sees only what the books show. So after every generated
+command the tests also check [a list of statements that must always hold](../test/support/invariants.ts): the book is not crossed, no lot appears or disappears, orders at one
+price are in arrival order, a fill-or-kill order fills completely or changes nothing, and so on ([the test](../test/book/book.prop.test.ts "hold after every command")). When I planted a
+cancel that forgot to update the total of a price level, [only this list noticed it](../BUG_DIARY.md#p-a---planted-cancel-forgets-to-subtract-from-leveltotalqty), because no output shows that total.
 
 All rules are in one table, [SPEC.md](../SPEC.md). Each row is one rule and the name of the test that checks it.
 [Another test reads the table](../test/spec.test.ts "every rule links to an existing test file and test name") and fails if a row names a test that is gone, or if [an invariant is missing
