@@ -1,0 +1,18 @@
+// What the programs that open a market directory have in common: take its lock first (D64), and say what recovery has done (D63).
+
+import { lock } from "../server/lock.js";
+import { nodeFs } from "../storage/nodeFs.js";
+import type { Recovered } from "../storage/recovery.js";
+import { fail } from "./args.js";
+
+/** Take the market in `dir` for this program until it ends. If that is not possible, say why, with `hint` if another one has it, and stop. */
+export async function takeMarket(dir: string, hint: string): Promise<void> {
+  const locked = await lock(nodeFs, dir).catch((e: Error) => fail(e.message));
+  if (!locked.ok) fail(`${locked.error}. ${hint}`);
+}
+
+/** What recovery had to do that somebody should know about, one line each. Nothing after a normal stop. */
+export function recoveryNotes(r: Recovered): string[] {
+  const cut = `the last write was not finished: ${r.truncatedChars} character(s) after event ${r.events.length} were cut off and kept in ${r.keptIn}`;
+  return [...(r.keptIn === undefined ? [] : [cut]), ...r.skippedSnapshots.map((s) => `not used: ${s}`)];
+}

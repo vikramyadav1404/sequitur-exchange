@@ -14,10 +14,10 @@ import { systemClock } from "../sequencer/sequencer.js";
 import { usualFolder } from "../server/folder.js";
 import { House } from "../server/house.js";
 import { createMarketServer } from "../server/http.js";
-import { lock } from "../server/lock.js";
 import { Market } from "../server/market.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
+import { recoveryNotes, takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), ["port", "host", "dir", "seed", "durability"], ["lan", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
@@ -32,8 +32,7 @@ const dir = folder.value;
 const page = nodeFs.read(fileURLToPath(new URL("../../web/dist/single/index.html", import.meta.url)));
 if (page === undefined) fail("the web app is not built: run `npm run serve`, or `npm run serve:build` once");
 
-const locked = await lock(nodeFs, dir);
-if (!locked.ok) fail(`${locked.error}. Is the server already running?`);
+await takeMarket(dir, "Is the server already running?");
 
 const market = openLog(() =>
   Market.open({
@@ -60,12 +59,14 @@ server.on("error", (e: NodeJS.ErrnoException) => {
   broken(e);
 });
 server.listen(port, host, () => {
-  const { events, from, replayed } = market.recovered();
+  const recovered = market.recovered();
+  const { events, from, replayed } = recovered;
   console.log("Sequitur is live.\n");
   console.log(`  open:        http://localhost:${port}`);
   if (args.switches.has("lan")) for (const a of lanAddresses()) console.log(`  same Wi-Fi:  http://${a}:${port}`);
   console.log(`  operator:    http://localhost:${port}/#operator=${operatorKey}   (may change the market phase; keep it to yourself)`);
   console.log(`  market:      ${dir}, ${events.length === 0 ? "new" : `${events.length} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
+  for (const note of recoveryNotes(recovered)) console.log(`  recovery:    ${note}`);
   console.log("\nCtrl+C stops it. The market is kept.");
 });
 

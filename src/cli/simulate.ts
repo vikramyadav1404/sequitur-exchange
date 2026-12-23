@@ -12,6 +12,7 @@ import { stateHash } from "../replay/replay.js";
 import { FakeClock } from "../sequencer/sequencer.js";
 import type { Command, OrderId, ParticipantId, Price, Qty, Side } from "../domain/types.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
+import { takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), ["out", "n", "seed", "every", "checkpoints-out", "dir", "durability", "snapshot-every"]);
 const dir = args.flags.get("dir");
@@ -48,6 +49,7 @@ if (out !== undefined) {
   lw = new LiveExchange(new FakeClock(1_000, 1), new FileLogWriter(out), every);
   live = lw;
 } else {
+  await takeMarket(dir as string, "Use an empty directory.");
   const snapshotEvery = intFlag(args, "snapshot-every");
   const options = { durability: durabilityFlag(args) ?? { kind: "per-event" as const }, ...(snapshotEvery === undefined ? {} : { snapshotEvery }) };
   dw = openLog(() => DurableExchange.open(nodeFs, dir as string, new FakeClock(1_000, 1), options));

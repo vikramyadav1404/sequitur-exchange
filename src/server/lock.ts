@@ -1,16 +1,23 @@
-// ONE SERVER PER MARKET (D58). Two servers on the same directory would both append to its log and use every seq twice, and
-// recovery would then drop everything after the first double one. So a server listens on a local address
-// (a named pipe on Windows, a socket file elsewhere) that belongs to its directory. The operating system takes the address
-// back when the process ends, however it ends. A file with a process id would stay behind after a crash, and in a
-// container another process soon has the same id.
+// ONE PROGRAM PER MARKET (D58, D64). Two programs that write to the same directory would use every seq twice, and a recovery
+// next to a running server could cut off what the server is just writing. So everything that may change a market takes its
+// lock first: `serve`, `recover` and `simulate --dir`.
+//
+// The lock that counts is on the file `market.lock` in the directory (src/storage/lockFile.ts). It is the same file whatever
+// the directory is called: through a link, a mount, or from another container.
+// The versions before this one do not know that file. They listen on a local address (a named pipe on Windows, a socket file
+// elsewhere) that is made from the path of the directory. So this version takes that address as well, and two versions keep
+// each other out, as far as the path and the folder for temporary files are the same.
 
 import { createHash } from "node:crypto";
 import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { err, ok, type Result } from "../domain/types.js";
-import type { FileSystem } from "../storage/fs.js";
+import { joinPath, type FileSystem } from "../storage/fs.js";
+import { lockFile } from "../storage/lockFile.js";
+import { LOG_NAME } from "../storage/recovery.js";
 
+export const LOCK_NAME = "market.lock";
 const WINDOWS = process.platform === "win32";
 
 /** The local address of a market directory. */
@@ -20,17 +27,42 @@ export function lockAddress(dir: string): string {
   return WINDOWS ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `${name}.sock`);
 }
 
-/** Take the market in `dir` for this process, until it ends or calls the function in the result. */
+/**
+ * Take the market in `dir` for this process, until it ends or calls the function in the result. The directory is made if
+ * there is none. Throws if the lock can't be used at all; then nobody may open the market.
+ */
 export async function lock(fs: FileSystem, dir: string): Promise<Result<() => void>> {
-  const address = lockAddress(dir);
-  let server = await listen(address);
-  if (server === undefined && !WINDOWS && !(await answers(address))) {
-    fs.remove(address); // the socket file of a server that was killed
-    server = await listen(address);
+  const taken = err(`the market in ${dir} is already open in another process`);
+  const address = await takeAddress(fs, lockAddress(dir));
+  if (address === undefined) return taken;
+  try {
+    fs.mkdir(dir);
+    const release = lockFile(joinPath(dir, LOCK_NAME));
+    if (release === undefined) {
+      address.close();
+      return taken;
+    }
+    // With two names in two directories one log would have two locks.
+    if (fs.hasOtherName(joinPath(dir, LOG_NAME))) {
+      release();
+      throw new Error(`${joinPath(dir, LOG_NAME)} is a link, or there is a second hard link to it. Then another market could write to the same log. Put a real copy in its place.`);
+    }
+    return ok(() => {
+      release();
+      address.close();
+    });
+  } catch (e) {
+    address.close();
+    throw e;
   }
-  if (server === undefined) return err(`the market in ${dir} is already open in another process`);
-  const mine = server;
-  return ok(() => void mine.close());
+}
+
+/** Listen on the address, so that older versions see that the market is open. Undefined if it is taken. */
+async function takeAddress(fs: FileSystem, address: string): Promise<Server | undefined> {
+  const server = await listen(address);
+  if (server !== undefined || WINDOWS || (await answers(address))) return server;
+  fs.remove(address); // the socket file of a server that was killed
+  return listen(address);
 }
 
 /** Undefined if the address is taken. */

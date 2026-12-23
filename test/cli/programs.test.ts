@@ -1,0 +1,150 @@
+// The real programs as real processes (D63, D64): the ones that may change a market keep each other out, a damaged market is
+// refused with a message and an exit code, and what the operator accepts is done. The other tests call functions; this one
+// shows that every program really uses them. It compiles the sources to a folder of its own first.
+
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
+const root = mkdtempSync(join(tmpdir(), "seq-programs-"));
+const running = new Set<ChildProcess>();
+
+beforeAll(() => {
+  const r = spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.build.json", "--outDir", join(root, "dist")], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`the sources do not compile:\n${r.stdout}${r.stderr}`);
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
+  mkdirSync(join(root, "web/dist/single"), { recursive: true });
+  writeFileSync(join(root, "web/dist/single/index.html"), "<p>the page</p>");
+}, 120_000);
+afterEach(async () => {
+  for (const p of running) await kill(p);
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const program = (name: string): string => join(root, "dist/cli", `${name}.js`);
+function run(name: string, ...args: string[]): { code: number | null; out: string; err: string } {
+  const r = spawnSync(process.execPath, [program(name), ...args], { encoding: "utf8" });
+  return { code: r.status, out: r.stdout, err: r.stderr.replace(/^\(.*\n/gm, "") }; // Node 24.0 warns that its SQLite is new
+}
+
+async function kill(p: ChildProcess): Promise<void> {
+  running.delete(p);
+  if (p.exitCode !== null || p.signalCode !== null) return;
+  p.kill("SIGKILL");
+  await once(p, "exit");
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  await once(server, "close");
+  return port;
+}
+
+/** Start `serve`. Resolves with everything that it has printed once it is up. */
+async function serve(dir: string): Promise<{ process: ChildProcess; printed: string; port: number }> {
+  const port = await freePort();
+  const p = spawn(process.execPath, [program("serve"), "--dir", dir, "--port", String(port), "--no-house"], { stdio: ["ignore", "pipe", "pipe"] });
+  running.add(p);
+  let printed = "";
+  await new Promise<void>((up, down) => {
+    p.stdout?.on("data", (d) => (printed += String(d)).includes("Ctrl+C") && up());
+    p.stderr?.on("data", (d) => (printed += String(d)));
+    p.once("exit", (code) => down(new Error(`serve ended with ${code}: ${printed}`)));
+  });
+  return { process: p, printed, port };
+}
+
+let n = 0;
+/** A market folder with `events` events and a snapshot after every tenth one, made by `simulate --dir`. */
+function market(events: number): string {
+  const dir = join(root, `market${++n}`);
+  expect(run("simulate", "--dir", dir, "--n", String(events), "--snapshot-every", "10")).toMatchObject({ code: 0, err: "" });
+  return dir;
+}
+const log = (dir: string): string => join(dir, "log.ndjson");
+const files = (dir: string): [string, string][] => readdirSync(dir).filter((f) => f !== "market.lock").map((f) => [f, readFileSync(join(dir, f), "latin1")]);
+/** One bit of record `k` changes. */
+function damage(dir: string, k: number): void {
+  const bytes = readFileSync(log(dir));
+  const at = bytes.indexOf(`"seq":${k},`) + 30;
+  bytes[at] = (bytes[at] as number) ^ 1;
+  writeFileSync(log(dir), bytes);
+}
+
+describe("one program per market", () => {
+  it("while a server runs, no other program gets its market, not even through a link; after a kill the next one does", async () => {
+    const dir = market(5);
+    const link = `${dir}-link`;
+    symlinkSync(dir, link, "junction");
+    const server = await serve(dir);
+    const before = files(dir);
+    for (const name of [dir, link]) {
+      const taken = `error: the market in ${name} is already open in another process`;
+      expect(run("recover", name)).toEqual({ code: 2, out: "", err: `${taken}. Recovery may change its files, so stop that one first.\n` });
+      expect(run("recover", name, "--accept-loss").code).toBe(2);
+      expect(run("simulate", "--dir", name)).toEqual({ code: 2, out: "", err: `${taken}. Use an empty directory.\n` });
+      expect(run("serve", "--dir", name, "--port", String(await freePort()))).toEqual({ code: 2, out: "", err: `${taken}. Is the server already running?\n` });
+    }
+    expect(files(dir)).toEqual(before);
+    await kill(server.process);
+    expect(run("recover", link)).toMatchObject({ code: 0, err: "" });
+    expect((await serve(link)).printed).toContain("5 events recovered");
+  });
+});
+
+describe("a damaged market", () => {
+  it("is refused by every program, with a message and without a change; --accept-loss goes on and keeps what it cuts off", async () => {
+    const dir = market(25);
+    const good = run("recover", dir).out;
+    expect(good).toContain("log:       25 valid record(s)\nstart:     snap-000000000020.json\nreplayed:  5 event(s)\n");
+    cpSync(dir, `${dir}-backup`, { recursive: true });
+    damage(dir, 3);
+    const before = files(dir);
+    const refused = run("recover", dir);
+    expect([refused.code, refused.out]).toEqual([2, ""]);
+    expect(refused.err).toMatch(/^error: .*log\.ndjson is damaged: record 3: checksum mismatch\. No file was changed\.\n {2}Behind the damage there are 22 good record\(s\), number 4 to 25\.\n/);
+    expect(refused.err).toContain(`npm run recover -- ${dir} --accept-loss`);
+    expect(run("serve", "--dir", dir, "--port", String(await freePort()))).toEqual(refused);
+    expect(run("simulate", "--dir", dir)).toEqual(refused);
+    expect(files(dir)).toEqual(before);
+
+    const accepted = run("recover", dir, "--accept-loss");
+    expect([accepted.code, accepted.err]).toEqual([0, ""]);
+    expect(accepted.out).toMatch(/^log: {7}2 valid record\(s\), cut \d+ char\(s\) off the end\n {11}stopped at: record 3: checksum mismatch\n {11}kept in: log\.cut-000000000003\nskipped: {3}snap-000000000020\.json: lastSeq 20 is beyond the log \(2 events\)\n/);
+    expect(readFileSync(log(dir), "latin1") + readFileSync(join(dir, "log.cut-000000000003"), "latin1")).toBe(before.find(([f]) => f === "log.ndjson")?.[1]);
+    expect((await serve(dir)).printed).toContain("2 events recovered (all replayed)\n\n"); // nothing more to say
+
+    writeFileSync(log(`${dir}-backup`), readFileSync(log(`${dir}-backup`)));
+    expect(run("recover", `${dir}-backup`).out).toBe(good); // a good copy is as good as before
+  });
+
+  it("a write that was cut short does not stop the server; it says what it has cut off", async () => {
+    const dir = market(12);
+    const text = readFileSync(log(dir), "latin1");
+    writeFileSync(log(dir), text.slice(0, -50), "latin1");
+    const { printed } = await serve(dir);
+    expect(printed).toMatch(/11 events recovered \(snap-000000000010\.json and 1 replayed\)\n {2}recovery: {4}the last write was not finished: \d+ character\(s\) after event 11 were cut off and kept in log\.cut-000000000012\n/);
+    expect(readFileSync(log(dir), "latin1") + readFileSync(join(dir, "log.cut-000000000012"), "latin1")).toBe(text.slice(0, -50));
+  });
+
+  it("a snapshot that can't be used is named", async () => {
+    const dir = market(25);
+    const path = join(dir, "snap-000000000020.json");
+    writeFileSync(path, readFileSync(path, "utf8").replace('"hash":"', '"hash":"0'));
+    expect((await serve(dir)).printed).toContain("25 events recovered (snap-000000000010.json and 15 replayed)\n  recovery:    not used: snap-000000000020.json: hash does not match the state\n");
+  });
+
+  it("where there is nothing, `recover` makes nothing", () => {
+    const dir = join(root, "nothing");
+    expect(run("recover", dir)).toMatchObject({ code: 0, err: "", out: expect.stringMatching(/^log: {7}0 valid record\(s\)\nstart: {5}empty state\n/) });
+    expect(readdirSync(root)).not.toContain("nothing");
+    expect(run("recover")).toMatchObject({ code: 2, err: "error: usage: recover <dir> [--accept-loss]\n" });
+  });
+});

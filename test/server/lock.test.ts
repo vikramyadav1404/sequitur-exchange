@@ -1,12 +1,12 @@
-// Only one server at a time may have a market directory (D58). With real local addresses.
+// Only one server at a time may have a market directory (D58, D64). With real local addresses and real files.
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { lock, lockAddress } from "../../src/server/lock.js";
+import { lock, LOCK_NAME, lockAddress } from "../../src/server/lock.js";
 import { nodeFs } from "../../src/storage/nodeFs.js";
 
 describe("the lock of a market", () => {
@@ -46,5 +46,78 @@ describe("the lock of a market", () => {
       if (before === undefined) delete process.env["TMPDIR"];
       else process.env["TMPDIR"] = before;
     }
+  });
+
+  it("another name for the directory does not help, and neither does another place for temporary files (B17)", async () => {
+    const base = mkdtempSync(join(tmpdir(), "seq-"));
+    const [dir, link, other] = [join(base, "market"), join(base, "link"), join(base, "tmp")];
+    mkdirSync(other);
+    const first = await lock(nodeFs, dir); // makes the directory
+    expect([first.ok, readdirSync(dir)]).toEqual([true, [LOCK_NAME]]);
+    symlinkSync(dir, link, "junction"); // on Windows a junction needs no special rights
+    const taken = (name: string) => ({ ok: false, error: `the market in ${name} is already open in another process` });
+    expect(await lock(nodeFs, link)).toEqual(taken(link));
+    const variables = ["TMPDIR", "TEMP", "TMP"];
+    const before = variables.map((v) => process.env[v]);
+    try {
+      for (const v of variables) process.env[v] = other;
+      if (process.platform !== "win32") expect(lockAddress(dir).startsWith(other)).toBe(true); // the old address alone would say yes
+      expect(await lock(nodeFs, dir)).toEqual(taken(dir));
+    } finally {
+      variables.forEach((v, i) => (before[i] === undefined ? delete process.env[v] : (process.env[v] = before[i])));
+    }
+    if (first.ok) first.value();
+    const again = await lock(nodeFs, link);
+    expect(again.ok).toBe(true);
+    if (again.ok) again.value();
+    rmSync(base, { recursive: true });
+  });
+
+  it("a market whose log is a link, or has a second hard link, is not opened: the other name could be in another market (B17)", async () => {
+    const base = mkdtempSync(join(tmpdir(), "seq-"));
+    const [a, b] = [join(base, "a"), join(base, "b")];
+    for (const dir of [a, b]) mkdirSync(dir);
+    const log = (dir: string) => join(dir, "log.ndjson");
+    writeFileSync(log(a), "");
+    linkSync(log(a), log(b));
+    const problem = (dir: string) => `${dir}/log.ndjson is a link, or there is a second hard link to it. Then another market could write to the same log. Put a real copy in its place.`;
+    for (const dir of [a, b]) await expect(lock(nodeFs, dir)).rejects.toThrow(problem(dir));
+    rmSync(log(b));
+    const first = await lock(nodeFs, a); // the refusals have given everything back
+    expect(first.ok).toBe(true);
+    if (process.platform !== "win32") {
+      symlinkSync(log(a), log(b));
+      await expect(lock(nodeFs, b)).rejects.toThrow(problem(b));
+      rmSync(log(b));
+    }
+    copyFileSync(log(a), log(b)); // a real copy is a market of its own
+    const second = await lock(nodeFs, b);
+    expect(second.ok).toBe(true);
+    if (first.ok) first.value();
+    if (second.ok) second.value();
+    rmSync(base, { recursive: true });
+  });
+
+  it("if two servers start at the same moment after one was killed, one of them gets the market (B18)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seq-"));
+    const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(lockAddress(dir))}, () => console.log("ready"))`]);
+    await once(child.stdout, "data");
+    child.kill("SIGKILL"); // its socket file stays behind, and both find it
+    await once(child, "exit");
+    const both = await Promise.all([lock(nodeFs, dir), lock(nodeFs, dir)]);
+    expect(both.map((r) => r.ok).sort()).toEqual([false, true]);
+    for (const r of both) if (r.ok) r.value();
+    rmSync(dir, { recursive: true });
+  });
+
+  it("a lock file that can't be used is an error, and never taken for a market that is free", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seq-"));
+    mkdirSync(join(dir, LOCK_NAME));
+    await expect(lock(nodeFs, dir)).rejects.toThrow(`${dir}/${LOCK_NAME} can't be locked: `);
+    rmSync(join(dir, LOCK_NAME), { recursive: true });
+    const r = await lock(nodeFs, dir);
+    expect(r.ok).toBe(true);
+    if (r.ok) r.value();
+    rmSync(dir, { recursive: true });
   });
 });

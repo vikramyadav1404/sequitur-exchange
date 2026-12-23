@@ -4,18 +4,21 @@
 // it, and prints what it did plus the recovered state hash.
 // If the log is damaged, it only says so and changes nothing. With --accept-loss it then goes on without everything after the
 // damage: it cuts the log there and renames later snapshots to *.stale. What it cuts off is always kept, in log.cut-<seq>.
-// It also changes nothing if a newer version has written the log (D59).
+// It also changes nothing if a newer version has written the log (D59), or if another program has the market open (D64).
 
 import { renderBook } from "../book/render.js";
 import { stateHash } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { recover } from "../storage/recovery.js";
 import { fail, openLog, parseArgs } from "./args.js";
+import { takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), [], ["accept-loss"]);
 const dir = args.positional[0];
 if (dir === undefined || args.positional.length > 1) fail("usage: recover <dir> [--accept-loss]");
 
+// Where there is nothing, nothing can change, and nothing should be made either.
+if (nodeFs.list(dir).length > 0) await takeMarket(dir, "Recovery may change its files, so stop that one first.");
 const r = openLog(() => recover(nodeFs, dir, { acceptLoss: args.switches.has("accept-loss") }));
 console.log(`log:       ${r.events.length} valid record(s)${r.truncatedChars > 0 ? `, cut ${r.truncatedChars} char(s) off the end` : ""}`);
 if (r.logProblem !== undefined) console.log(`           stopped at: ${r.logProblem}`);
