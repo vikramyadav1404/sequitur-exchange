@@ -3,9 +3,8 @@
 //
 // Structure (D11):
 //   per side:  a LevelIndex (src/book/levelIndex.ts, D45) maps price -> level and knows the best
-//              level. Default: sorted array of prices (best LAST) + Map; option: a tick ladder.
-//              and removing it is a pop().
-//              `levels` = Map price -> Level, so finding a level by price is O(1).
+//              level. Default: a sorted array of prices (best LAST) and a Map, so finding a level by
+//              price is O(1) and removing the best one is a pop(). Option: a tick ladder.
 //   per level: doubly linked FIFO queue of order nodes (head = oldest).
 //   per book:  `byId` = Map orderId -> node, so cancel never scans the book.
 // Empty levels are removed immediately.

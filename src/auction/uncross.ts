@@ -27,8 +27,8 @@ export type UncrossResult = {
 
 const sumQty = (os: readonly AuctionOrder[]) => os.reduce((n, o) => n + o.qty, 0);
 
-/** Which candidate wins (rules 2-4), given the candidates with the maximum volume. Shared with the reference. */
-export function tieBreak(tied: readonly { price: number; surplus: number }[], referencePrice: number): number {
+/** Which candidate wins (rules 2-4), given the ones with the maximum volume. The reference has its own version. */
+function tieBreak(tied: readonly { price: number; surplus: number }[], referencePrice: number): number {
   const minAbs = Math.min(...tied.map((c) => Math.abs(c.surplus)));
   const left = tied.filter((c) => Math.abs(c.surplus) === minAbs);
   if (left.length === 1) return (left[0] as { price: number }).price;

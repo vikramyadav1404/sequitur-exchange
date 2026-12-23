@@ -1,4 +1,4 @@
-// Log format versions (D22): the writer always writes v2; the reader also accepts v1.
+// Log format versions (D22, D38): the writer always writes v3; the reader also accepts v1 and v2.
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

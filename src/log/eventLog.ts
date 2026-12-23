@@ -44,7 +44,7 @@ import {
 } from "../domain/types.js";
 
 /** Version the writer puts on every record. */
-export const LOG_VERSION = 3;
+const LOG_VERSION = 3;
 
 /** Participant given to new orders read from a v1 record (they had no participant field) (D22). */
 export { LEGACY_PARTICIPANT };
@@ -55,7 +55,7 @@ export interface LogWriter {
 
 /** Encode one event as one v3 line (without the trailing newline): the v2-style body plus its CRC-32. */
 export function encodeEvent(e: SequencedEvent): string {
-  const body = encodeBody(e, 3);
+  const body = encodeBody(e, LOG_VERSION);
   return `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
 }
 
@@ -177,7 +177,7 @@ export function readLog(path: string, fs: FileSystem = nodeFs): Result<Sequenced
   return text === undefined ? err([`no such file: ${path}`]) : parseLog(text);
 }
 
-/** Result of scanning a log for recovery: the longest valid prefix (D39). */
+/** Result of scanning a log for recovery: the longest valid prefix (D41). */
 export type ScanResult = {
   readonly events: SequencedEvent[]; // seq 1..n, in order
   readonly validLength: number; // characters of the text that hold those events (each with its newline)
@@ -262,7 +262,7 @@ function encodeConfig(c: RiskConfig): Record<string, unknown> {
 }
 
 /** Parse one command object. `version` decides whether new orders carry a participant (v2) or not (v1). */
-export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCommand> {
+function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCommand> {
   if (!isObject(raw)) return err("not an object");
   const type = raw["type"];
   if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);
@@ -372,7 +372,7 @@ function parseLimits(raw: Record<string, unknown>): Result<RiskLimits> {
   return ok(out);
 }
 
-export function parseConfig(raw: unknown): Result<RiskConfig> {
+function parseConfig(raw: unknown): Result<RiskConfig> {
   if (!isObject(raw)) return err("not an object");
   const extra = Object.keys(raw).filter((k) => !["collarTicks", "maxOrderQty", "maxAbsPosition", "overrides"].includes(k));
   if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);

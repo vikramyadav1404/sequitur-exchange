@@ -42,7 +42,6 @@ export function RealData() {
     }
     const t = window.setInterval(() => advance(1), 700);
     return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, current]);
 
   const change = (on: boolean) => {

@@ -23,7 +23,7 @@ const run = (buys: AuctionOrder[], sells: AuctionOrder[], ref: number) => {
 describe("uncross: each rule as a story", () => {
   it("U1. maximum executable volume wins", () => {
     nextId = 1;
-    // at 100: demand 8, supply 3 -> 3; at 101: demand 5, supply 7 -> 5; at 102: demand 5, supply 7 -> 5... max is 5
+    // at 100: demand 8, supply 3 -> volume 3; at 101 and 102: demand 5, supply 7 -> volume 5
     expect(run([o(102, 5), o(100, 3)], [o(99, 3), o(101, 4)], 100)).toMatchInlineSnapshot(`"price 101 volume 5 surplus -2 fills s#3/b#1x3 s#4/b#1x2"`);
   });
 

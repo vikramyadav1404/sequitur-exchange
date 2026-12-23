@@ -3,7 +3,7 @@
 // The trading phase (D42) decides which commands are accepted; the closing auction (D43) collects
 // orders without matching and uncrosses them at one price.
 
-import { canonicalPhase, closeAtFor, bandFor, initialPhase, phaseName, transitionAllowed, type AtAuctionOrder, type TradingPhase } from "../auction/phase.js";
+import { bandFor, closeAtFor, initialPhase, phaseName, transitionAllowed, type AtAuctionOrder, type TradingPhase } from "../auction/phase.js";
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
@@ -225,7 +225,7 @@ function changePhase(m: Mutable, cmd: PhaseChange, seq: number): void {
 }
 
 /** The orders taking part in the auction, each side in priority order: at-auction first, then the book (best price, FIFO). */
-export function auctionQueues(book: OrderBook, atAuction: readonly AtAuctionOrder[]): { buys: AuctionOrder[]; sells: AuctionOrder[] } {
+function auctionQueues(book: OrderBook, atAuction: readonly AtAuctionOrder[]): { buys: AuctionOrder[]; sells: AuctionOrder[] } {
   const snap = book.snapshot();
   const fromBook = (levels: typeof snap.bids) => levels.flatMap((l) => l.orders.map((o) => ({ orderId: o.orderId, price: l.price, qty: o.qty as number })));
   const market = (side: Side) => atAuction.filter((o) => o.side === side).map((o) => ({ orderId: o.orderId, price: undefined, qty: o.qty }));
@@ -270,6 +270,3 @@ function takerSide(cmd: NewOrder | Amend, outputs: readonly Output[]): Side | un
   if (cmd.type === "Amend") return outputs.find((o) => o.type === "Amended")?.side;
   return cmd.side;
 }
-
-/** Canonical form of the phase for the state hash (re-exported for replay). */
-export { canonicalPhase };

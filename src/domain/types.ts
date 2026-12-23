@@ -158,7 +158,6 @@ export type RiskConfig = RiskLimits & {
 /** Replaces the risk config. Logged like any command, so replay applies it at the same point. */
 export type ConfigSet = { readonly type: "ConfigSet"; readonly config: RiskConfig };
 
-/** Everything the sequencer can put in the log: order commands and control commands. */
 // ---------- Trading phases (D42) ----------
 
 /**

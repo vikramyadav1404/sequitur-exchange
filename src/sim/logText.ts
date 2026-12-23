@@ -126,7 +126,7 @@ function respell(value: unknown, rand: Rand): string {
  * cut: the text ends somewhere. flip: one bit of one character. value: a field gets an odd value. twice: a field is
  * written twice. drop, repeat, swap: whole records. blank: an empty line. extra: something behind a record.
  */
-export const DAMAGES = ["cut", "flip", "value", "twice", "drop", "repeat", "swap", "blank", "extra"] as const;
+const DAMAGES = ["cut", "flip", "value", "twice", "drop", "repeat", "swap", "blank", "extra"] as const;
 export type Damage = (typeof DAMAGES)[number];
 
 /** Change one thing somewhere in the log. */

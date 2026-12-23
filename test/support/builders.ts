@@ -86,7 +86,6 @@ export const cancelled = (id: number, remaining: number): Output => ({
   type: "Cancelled", orderId: must(orderId(id)), remainingQty: must(qty(remaining)),
 });
 export const rejectedDuplicate = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.DuplicateOrderId });
-export const rejectedPostOnly = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.PostOnlyWouldCross });
 export const rejectedUnknown = (id: number): Output => ({ type: "Rejected", orderId: must(orderId(id)), reason: RejectReason.UnknownOrderId });
 
 /** Apply commands in order; returns the outputs of each command. */
