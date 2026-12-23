@@ -44,6 +44,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
+| Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample when any one step is left out | `npm run tla` (needs Java) | D51 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
@@ -263,7 +264,8 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
    - replay the log records after the snapshot.
 
    The result is always the exact state after some prefix of the log, with the matching hash.
-   Recovery never throws on bad data and never invents events. Fault-injection tests check this by
+   Recovery never throws on bad data and never invents events. A TLA+ model of these steps is in
+   [docs/tla.md](docs/tla.md). Fault-injection tests check the code by
    cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
    power cuts on an in-memory file system that keeps only fsynced data.
 
@@ -512,7 +514,9 @@ src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, 
 src/cli/          replay, feed, simulate, recover, bench, sim
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.)
-docs/             design notes, mutation notes
+docs/             design notes, mutation notes, the TLA+ model
+spec/             TLA+ model of recovery
+scripts/          runs the model checker
 web/              browser app (Vite + React) on top of src/
 ```
 

@@ -13,3 +13,6 @@ desktop.ini
 # mutation testing (Stryker): sandbox + generated reports; reports/mutation-summary.md is committed
 .stryker-tmp/
 reports/mutation/
+
+# TLA+ tools, downloaded by scripts/tla.mjs
+.tools/

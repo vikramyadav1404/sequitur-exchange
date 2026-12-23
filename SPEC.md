@@ -149,6 +149,20 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S7 | The simulator reports one lost event more than the policy allows | `test/sim/simulator.test.ts` > "one event more lost than the policy allows" |
 | S8 | A flipped bit excuses only the damaged record and those after it | `test/sim/simulator.test.ts` > "lost events next to a flipped bit: only the damaged record and those after it are excused" |
 
+## Model rules (TLA+, D51)
+
+Checked by TLC in every reachable state of the model, within its bounds (`npm run tla`).
+
+| ID | Rule | Checked by |
+|---|---|---|
+| T1 | While the exchange is ready, its state is exactly the events of the log | `spec/Recovery.tla` > "StateIsTheLog" |
+| T2 | The events that the durability policy promised survive a power cut; all of them survive the death of the process | `spec/Recovery.tla` > "PromiseKept" |
+| T3 | After a power cut no snapshot is ahead of the log | `spec/Recovery.tla` > "NoSnapshotAhead" |
+| T4 | A torn or damaged record is never applied | `spec/Recovery.tla` > "NoGarbageApplied" |
+| T5 | A file under a real snapshot name is complete | `spec/Recovery.tla` > "SnapshotsAreWhole" |
+| T6 | Every action of the model maps to code that exists | `test/tla.test.ts` > "docs/tla.md maps every action to functions that exist" |
+| T7 | Leaving any step out breaks an invariant, and a test of the real code covers the same step | `test/tla.test.ts` > "every step that can be left out breaks an invariant of the model and has a test of the real code" |
+
 ## Trading phase and closing auction rules
 
 | ID | Rule | Checked by |

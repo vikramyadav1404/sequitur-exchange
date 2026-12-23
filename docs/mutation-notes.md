@@ -274,3 +274,9 @@ Remaining, **equivalent** or unreachable:
 | `shrink.ts` | first run length `steps.length * 2` | one more useless try, same result |
 | `recovery.ts` | "missing" branch | `list` and `read` agree, so a listed snapshot is never missing |
 | `snapshot.ts` | `sort()` of the list | `list` is already sorted |
+
+## TLA+ model
+
+No code in `src/` changed, so there was nothing for Stryker to do. The model has its own version of mutation
+testing: `npm run tla` leaves out one step at a time and fails if TLC finds no counterexample for the
+invariant that the step protects (docs/tla.md, "Can the model fail?"). All seven steps are caught.

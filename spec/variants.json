@@ -1,0 +1,9 @@
+[
+  { "skip": "fsync-temp-file", "breaks": "SnapshotsAreWhole" },
+  { "skip": "flush-before-snapshot", "breaks": "NoSnapshotAhead" },
+  { "skip": "check-records", "breaks": "NoGarbageApplied" },
+  { "skip": "stop-after-failed-fsync", "breaks": "PromiseKept" },
+  { "skip": "set-stale-aside", "breaks": "StateIsTheLog" },
+  { "skip": "fsync-log-on-recovery", "breaks": "PromiseKept" },
+  { "skip": "fsync-directory-on-recovery", "breaks": "PromiseKept" }
+]

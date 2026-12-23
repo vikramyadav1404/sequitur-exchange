@@ -500,3 +500,19 @@ rebuilt book like `hash`. Fields that are not known are refused, so a damaged fi
 the check off. The version stays 1, as for other optional additions (D28): snapshots without the field are
 still read, with the weaker check they were written with. The state hash and the log do not change, so
 every older log, checkpoint file and snapshot stays valid.
+
+## D51 - A TLA+ model of recovery, checked with TLC
+`spec/Recovery.tla` models D37 to D41 and D49: append, fsync by policy, snapshot (temp file, fsync, rename,
+fsync the directory), power cut, death of the process, one damaged record, and recovery step by step.
+`npm run tla` checks it with TLC. docs/tla.md maps every action to its function.
+- **The state is the list of applied events, not their count.** With a count, a snapshot from a cut-off
+  history (B4) looks the same as a right one.
+- **Every step can be left out** through the constant `Skip` (`spec/variants.json`). `npm run tla` runs the
+  model once as it is and once without each step, and fails if a broken variant has no counterexample or if
+  some action is never taken. So a model that says nothing would not pass.
+- The model was written after B3 to B6 were fixed. Leaving out the four fixes gives four counterexamples,
+  which shows that the steps are needed; it is not how the bugs were found.
+- Tools: Java, and `tla2tools.jar` 1.7.4 (TLC 2.19), downloaded by `scripts/tla.mjs` with a pinned SHA-256
+  and not committed. 1.7.4 is the newest release that is not marked as a pre-release.
+- It runs by hand (`npm run tla`, or the manual workflow `tla.yml`), not in `npm test` or in the normal CI
+  run, because it needs Java. `test/tla.test.ts` checks the documentation against the model and the code.
