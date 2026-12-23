@@ -14,11 +14,14 @@ sequencer and checksummed append-only event log, deterministic replay with state
 recovery from snapshots, a pre-trade risk gate, trading phases with a closing auction, positions
 and PnL rebuilt from the log, and public L2 and L3 market-data feeds.
 
-The goal is **correctness, not speed**. The interesting parts are how it is checked:
-illegal values are blocked by types, the real order book is tested against a deliberately naive
-reference book on generated command sequences, invariants are checked after every command,
-replaying the same log always reproduces the same state hash, every rule in [SPEC.md](SPEC.md)
-links to the test that checks it, and mutation testing looks for tests that would miss a bug.
+The goal is **correctness, not speed**. The interesting part is how it is checked: the real order book
+is compared with a deliberately naive reference book on generated commands, and the whole engine with a
+second one in OCaml; invariants hold after every command; a seeded simulator cuts the power, flips bits and
+restarts; a TLA+ model covers the steps of recovery; every rule in [SPEC.md](SPEC.md) links to the test that
+checks it; and mutation testing looks for tests that would miss a bug.
+
+**Read this first: [How I tested a matching engine](docs/writeup.md)**, on the ideas behind the tests and what each of
+them found.
 
 > *Sequitur* is Latin for "it follows": the same input log always gives the same final state.
 
@@ -512,6 +515,12 @@ incoming order, U = order ids accepted so far.
 - Durability is one log file and snapshots in one directory: no replication. A failed fsync stops the
   exchange. After a failed fsync some kernels drop the unwritten data but still show it to readers;
   reopening without a reboot then trusts data that is not on the disk (D49).
+- The TLA+ model is checked within small bounds (events, power cuts, process deaths), and that the code does what the
+  model says is checked by hand. It leaves out the engine and the bytes of a record ([docs/tla.md](docs/tla.md)).
+- The OCaml engine covers books, risk gate, phases, auction and reading logs. Snapshots, recovery, feeds and PnL
+  exist only in TypeScript.
+- The LOBSTER reader is tested on files written from generated runs and on a small hand-written pair. A file cannot
+  show orders from before it starts, hidden orders or anything below the published levels (D53).
 - The simulated disk models power cuts, torn writes, failed fsyncs and flipped bits, but not a disk that
   reports success for data it did not write.
 - The web app keeps its log in memory, so a page reload starts again from the sample log.

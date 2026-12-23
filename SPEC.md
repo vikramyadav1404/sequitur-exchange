@@ -270,3 +270,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | F11 | L3 seq has no gaps; every L3 Trade matches a Fill; a gap makes the client stale | `test/projection/projections.test.ts` > "L3 seq has no gaps; every Trade matches a Fill; a gap makes the client stale" |
 | F12 | The L3 client's level totals and lookups agree with its order lists and the engine's book (property) | `test/marketdata/l3.prop.test.ts` > "top(n) is the first n levels of l2(); order() and ordersAt() agree with book() (property)" |
 | F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |
+
+## Documentation
+
+| ID | Rule | Checked by |
+|---|---|---|
+| W1 | Every link in the documentation leads to a file, a heading or a test that exists | `test/docs.test.ts` > "every link leads to something that exists" |
+| W2 | Every npm command that the documentation names exists | `test/docs.test.ts` > "every npm command exists" |
