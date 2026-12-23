@@ -7,7 +7,7 @@ import { describeStep, exampleSeed, ifRestarted, lookAt, runPlan, shorten, STEPS
 const MANY = 200;
 
 const WHY: Record<Undoable, string> = {
-  B4: "Recovery renames a snapshot that is ahead of the log. Without that step the snapshot looks right again as soon as the log has grown back to the same length, but it belongs to other events.",
+  B4: "Recovery renames a snapshot that is ahead of the log. Without that step the snapshot looks right again as soon as the log has grown back to the same length, but it belongs to other events. (Today a snapshot also says to which log it belongs. That second check is off here, too.)",
   B5: "After a restart, some of the records that recovery reads may only be in the operating system's cache. If it does not make them durable, the next power cut takes back events that were already confirmed.",
   B6: "In a power cut a new file can lose its name until its directory is fsynced. Without that step the whole log can disappear.",
 };
@@ -268,6 +268,8 @@ export function CrashTest() {
               <li>After a restart the state is the one after some first part of the events, and the log holds exactly that part.</li>
               <li>No confirmed event is missing, except the few that the durability policy allows a power cut to take.</li>
               <li>After a failed fsync the exchange refuses everything until it is restarted.</li>
+              <li>A log with a damaged record is refused, and nothing in it changes. Every other log is opened.</li>
+              <li>What a start cuts off the log is in a file next to it, also after the next power cut.</li>
             </ul>
           </Panel>
         </div>
@@ -304,7 +306,7 @@ function StepPanel({ number, step, notes }: { number: number; step: SimStep | un
 
 function DiskPanel({ disk, wrong }: { disk: Parameters<typeof lookAt>[0]; wrong: boolean }) {
   const view = useMemo(() => ({ ...lookAt(disk), restart: ifRestarted(disk, false), cut: ifRestarted(disk, true) }), [disk]);
-  const { records, snapshots, restart, cut } = view;
+  const { records, snapshots, cuts, restart, cut } = view;
   return (
     <>
       <Panel title="On the disk" aside={<span className="muted small">log: {records.length} record(s)</span>}>
@@ -322,13 +324,19 @@ function DiskPanel({ disk, wrong }: { disk: Parameters<typeof lookAt>[0]; wrong:
           ))}
         </div>
         <ul className="snapshots">
-          {snapshots.map((s) => (
-            <li key={`${s.seq}${s.state}`} className={s.state}>
+          {snapshots.map((s, i) => (
+            <li key={`${s.seq}${s.state}${i}`} className={s.state}>
               <span className="mono">snapshot {s.seq}</span>
               <span>{SNAPSHOT_TEXT[s.state]}</span>
             </li>
           ))}
           {snapshots.length === 0 && <li className="muted">no snapshots</li>}
+          {cuts.map((c) => (
+            <li key={c.name} className="stale" title={c.name}>
+              <span className="mono">{c.characters} characters</span>
+              <span>cut off the log, kept</span>
+            </li>
+          ))}
         </ul>
       </Panel>
       <Panel title="What recovery would bring back now">
@@ -351,10 +359,11 @@ function DiskPanel({ disk, wrong }: { disk: Parameters<typeof lookAt>[0]; wrong:
 function RecoveryRow({ label, r }: { label: string; r: Recovery }) {
   const from = r.snapshot === undefined ? "all replayed from the log" : `from snapshot ${r.snapshot}, then ${r.replayed} replayed`;
   return (
-    <div className={`recovery ${r.same ? "ok" : "bad"}`}>
-      {r.same ? Icon.check : Icon.cross}
+    <div className={`recovery ${r.same && !r.refused ? "ok" : "bad"}`}>
+      {r.same && !r.refused ? Icon.check : Icon.cross}
       <span className="mono">
-        {r.events} event(s) <span className="muted">{label}</span>
+        {r.refused ? "refused" : `${r.events} event(s)`} <span className="muted">{label}</span>
+        {r.refused && <span className="muted small block">the log is damaged; if the loss is accepted: {r.events} event(s)</span>}
         <span className="muted small block">{r.events === 0 ? "an empty exchange" : from}</span>
       </span>
     </div>

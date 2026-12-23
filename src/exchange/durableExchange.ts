@@ -5,11 +5,11 @@ import { stepInPlace, type EngineState } from "../engine/engine.js";
 import { FileLogWriter, type Durability } from "../log/eventLog.js";
 import { Sequencer, type Clock } from "../sequencer/sequencer.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
-import { LOG_NAME, recover, type Recovered } from "../storage/recovery.js";
+import { LOG_NAME, recover, type Recovered, type RecoverOptions } from "../storage/recovery.js";
 import { writeSnapshot } from "../storage/snapshot.js";
 import type { EngineCommand, Output, Ref, SequencedEvent } from "../domain/types.js";
 
-export type DurableOptions = {
+export type DurableOptions = RecoverOptions & {
   readonly durability: Durability;
   readonly snapshotEvery?: number; // write a snapshot after every N-th event; absent = never
 };
@@ -27,13 +27,20 @@ export class DurableExchange {
     readonly recovered: Recovered,
   ) {}
 
-  /** Recover whatever is in `dir` (an empty dir is fine), then accept new commands after it. */
+  /**
+   * Recover whatever is in `dir` (an empty dir is fine), then accept new commands after it. Throws, and changes nothing, if
+   * the market there is damaged (D63). On a real disk the caller has to hold the market's lock (src/server/lock.ts, D64).
+   */
   static open(fs: FileSystem, dir: string, clock: Clock, opts: DurableOptions): DurableExchange {
     fs.mkdir(dir);
+    const r = recover(fs, dir, opts); // also makes the log and its name durable
     const logPath = joinPath(dir, LOG_NAME);
-    if (fs.read(logPath) === undefined) fs.create(logPath);
-    const r = recover(fs, dir); // also makes the log and its name durable
-    const writer = new FileLogWriter(logPath, fs, opts.durability);
+    if (!fs.list(dir).includes(LOG_NAME)) {
+      fs.create(logPath);
+      fs.fsync(logPath);
+      fs.fsyncDir(dir);
+    }
+    const writer = new FileLogWriter(logPath, fs, opts.durability, r.logEnd);
     return new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
   }
 
@@ -53,7 +60,7 @@ export class DurableExchange {
   snapshot(): string {
     return this.unlessStopped(() => {
       this.writer.flush(); // a snapshot must never be ahead of the durable log
-      return writeSnapshot(this.fs, this.dir, this.state);
+      return writeSnapshot(this.fs, this.dir, this.state, this.writer.sum());
     });
   }
 

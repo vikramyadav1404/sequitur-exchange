@@ -10,7 +10,7 @@ import { shrinkAlike } from "../../../src/sim/shrink.js";
 import { SimFileSystem } from "../../../src/sim/simFs.js";
 import { DIR, simulate, type SimResult } from "../../../src/sim/simulator.js";
 import { joinPath, type MemoryFileSystem } from "../../../src/storage/fs.js";
-import { LOG_NAME, recover, STALE_SUFFIX } from "../../../src/storage/recovery.js";
+import { CUT_PREFIX, DamagedLogError, LOG_NAME, recover, type Recovered } from "../../../src/storage/recovery.js";
 import { decodeSnapshot, snapshotSeq } from "../../../src/storage/snapshot.js";
 import { describeCommand } from "./session.js";
 
@@ -82,10 +82,12 @@ export function describeStep(step: SimStep | undefined): string {
 export type RecordState = "synced" | "cached" | "damaged" | "after";
 /** other: recovery would use it, but it holds the state of events that are not the ones in the log (B4). */
 export type SnapshotFile = { readonly seq: number; readonly state: "usable" | "other" | "ahead" | "damaged" | "stale" };
+/** A file with what recovery has cut off the log (D63). */
+export type CutFile = { readonly name: string; readonly characters: number };
 
 const readLog = (disk: MemoryFileSystem): string => disk.read(joinPath(DIR, LOG_NAME)) ?? "";
 
-export function lookAt(disk: MemoryFileSystem): { records: RecordState[]; snapshots: SnapshotFile[] } {
+export function lookAt(disk: MemoryFileSystem): { records: RecordState[]; snapshots: SnapshotFile[]; cuts: CutFile[] } {
   const text = readLog(disk);
   const { events } = scanLog(text);
   const good = events.length;
@@ -95,21 +97,22 @@ export function lookAt(disk: MemoryFileSystem): { records: RecordState[]; snapsh
   const count = text.split("\n").filter((l) => l !== "").length;
   const records = Array.from({ length: count }, (_, i): RecordState => (i > good ? "after" : i === good ? "damaged" : i < synced ? "synced" : "cached"));
   const snapshots = disk.list(DIR).flatMap((name): SnapshotFile[] => {
-    const stale = name.endsWith(STALE_SUFFIX);
-    const file = stale ? name.slice(0, -STALE_SUFFIX.length) : name;
-    if (!/^snap-\d+\.json$/.test(file)) return [];
+    const [, file, aside] = /^(snap-\d+\.json)((?:\.\d+)?\.stale)?$/.exec(name) ?? [];
+    if (file === undefined) return [];
     const seq = snapshotSeq(file);
-    if (stale) return [{ seq, state: "stale" }];
+    if (aside !== undefined) return [{ seq, state: "stale" }];
     const content = decodeSnapshot(disk.read(joinPath(DIR, name)) ?? "");
     if (!content.ok) return [{ seq, state: "damaged" }];
     if (seq > good) return [{ seq, state: "ahead" }];
     return [{ seq, state: stateHash(content.value) === stateHash(replayEvents(events, { until: seq }).state) ? "usable" : "other" }];
   });
-  return { records, snapshots };
+  const cuts = disk.list(DIR).filter((name) => name.startsWith(CUT_PREFIX) && !name.endsWith(".tmp"));
+  return { records, snapshots, cuts: cuts.map((name) => ({ name, characters: (disk.read(joinPath(DIR, name)) ?? "").length })) };
 }
 
 /** What the real recovery code would bring back from this disk now, and what the log on it says. */
 export type Recovery = {
+  readonly refused: boolean; // the log is damaged, so it only starts if somebody accepts the loss (D63); the rest is what comes then
   readonly events: number;
   readonly snapshot: number | undefined; // the event count of the snapshot it starts from
   readonly replayed: number;
@@ -121,9 +124,18 @@ export type Recovery = {
 export function ifRestarted(disk: MemoryFileSystem, powerCut: boolean): Recovery {
   const copy = disk.copy();
   if (powerCut) copy.crash();
-  const r = recover(copy, DIR);
+  let refused = false;
+  let r: Recovered;
+  try {
+    r = recover(copy, DIR);
+  } catch (e) {
+    if (!(e instanceof DamagedLogError)) throw e;
+    refused = true;
+    r = recover(copy, DIR, { acceptLoss: true });
+  }
   const log = replayEvents(r.events).state;
   return {
+    refused,
     events: r.events.length,
     snapshot: r.from === "empty" ? undefined : snapshotSeq(r.from),
     replayed: r.replayed,

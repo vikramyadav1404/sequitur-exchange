@@ -18,3 +18,6 @@ export const readdirSync: (...args: unknown[]) => string[] = noFs("readdirSync")
 export const renameSync: (...args: unknown[]) => void = noFs("renameSync");
 export const rmSync: (...args: unknown[]) => void = noFs("rmSync");
 export const truncateSync: (...args: unknown[]) => void = noFs("truncateSync");
+export const fstatSync: (...args: unknown[]) => { size: number } = noFs("fstatSync");
+export const lstatSync: (...args: unknown[]) => { isSymbolicLink(): boolean; nlink: number } | undefined = noFs("lstatSync");
+export const constants = { O_WRONLY: 0, O_APPEND: 0 };

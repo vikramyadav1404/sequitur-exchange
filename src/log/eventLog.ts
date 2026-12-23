@@ -43,6 +43,7 @@ import {
   type Price,
   type Qty,
   type Result,
+  type SeqNo,
   type SequencedEvent,
   type Side,
 } from "../domain/types.js";
@@ -108,6 +109,19 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
   return JSON.stringify({ v, seq: e.seq, ts: e.ts, ...(v === 3 && e.ref !== undefined ? { ref: e.ref } : {}), command });
 }
 
+/**
+ * Where a log ends (D64): its length, and a checksum over all of its records. Records are ASCII, so the length is the same
+ * in characters and in bytes.
+ */
+export type LogEnd = { readonly length: number; readonly sum: string };
+export const EMPTY_LOG: LogEnd = { length: 0, sum: "00000000" };
+
+/** The end of a log after one more record (its line, without the newline). */
+export const afterRecord = (end: LogEnd, line: string): LogEnd => ({
+  length: end.length + line.length + 1,
+  sum: crc32(end.sum + (CRC_SUFFIX.exec(line)?.[1] ?? crc32(line))),
+});
+
 /** When the log file is fsync'ed (D39). Any fsync error is fatal: it is thrown, never retried. */
 export type Durability = { readonly kind: "none" } | { readonly kind: "per-event" } | { readonly kind: "batch"; readonly every: number };
 
@@ -115,6 +129,7 @@ export type Durability = { readonly kind: "none" } | { readonly kind: "per-event
  * Appends each event to a file through a FileSystem. Never rewrites existing lines.
  * With "per-event", an event is durable before `append` returns (so before the engine applies it).
  * With "batch", every `every`-th append (and `flush()`) fsyncs; a crash can lose the unsynced tail.
+ * If it knows where the log ends, it writes only there: a file with another length has a second writer (D64).
  */
 export class FileLogWriter implements LogWriter {
   private sinceSync = 0;
@@ -122,13 +137,16 @@ export class FileLogWriter implements LogWriter {
     private readonly path: string,
     private readonly fs: FileSystem = nodeFs,
     private readonly durability: Durability = { kind: "none" },
+    private end?: LogEnd,
   ) {
     if (durability.kind === "batch" && (!Number.isSafeInteger(durability.every) || durability.every <= 0)) {
       throw new Error(`batch size must be a positive integer, got ${durability.every}`);
     }
   }
   append(event: SequencedEvent): void {
-    this.fs.append(this.path, encodeEvent(event) + "\n");
+    const line = encodeEvent(event);
+    this.fs.append(this.path, `${line}\n`, this.end?.length);
+    if (this.end !== undefined) this.end = afterRecord(this.end, line);
     this.sinceSync++;
     if (this.durability.kind === "per-event" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
   }
@@ -137,6 +155,10 @@ export class FileLogWriter implements LogWriter {
     if (this.sinceSync === 0) return;
     this.fs.fsync(this.path);
     this.sinceSync = 0;
+  }
+  /** The checksum over all records so far; undefined if the writer was not told where the log ends. */
+  sum(): string | undefined {
+    return this.end?.sum;
   }
 }
 
@@ -193,9 +215,9 @@ export type ScanResult = {
 /**
  * Read records until the first one that is partial (no newline: a torn write), invalid (bad JSON,
  * bad checksum, bad field) or out of sequence. Everything before it is the valid prefix.
- * Never throws.
+ * `each` gets the line of every record in it. Never throws.
  */
-export function scanLog(text: string): ScanResult {
+export function scanLog(text: string, each: (line: string, seq: SeqNo) => void = () => {}): ScanResult {
   const events: SequencedEvent[] = [];
   let pos = 0;
   while (pos < text.length) {
@@ -206,6 +228,7 @@ export function scanLog(text: string): ScanResult {
     if (!r.ok) return { events, validLength: pos, stop: `record ${events.length + 1}: ${r.error}`, unknownRecord: splitCrc(line).crc === "right" };
     if (r.value.seq !== events.length + 1) return { events, validLength: pos, stop: `record ${events.length + 1}: seq ${r.value.seq}`, unknownRecord: false };
     events.push(r.value);
+    each(line, r.value.seq);
     pos = nl + 1;
   }
   return { events, validLength: pos, stop: undefined, unknownRecord: false };

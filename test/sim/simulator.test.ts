@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrderBook } from "../../src/book/orderBook.js";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { encodeEvent, FileLogWriter } from "../../src/log/eventLog.js";
-import { LOG_NAME } from "../../src/storage/recovery.js";
+import { CUT_PREFIX, DamagedLogError, LOG_NAME } from "../../src/storage/recovery.js";
 import { planFor, type SimPlan, type SimStep } from "../../src/sim/plan.js";
 import { SimFileSystem } from "../../src/sim/simFs.js";
 import { shrink } from "../../src/sim/shrink.js";
@@ -89,6 +89,7 @@ describe("a run follows its plan", () => {
            5  flip bit 0 at 150 of the log
               log.ndjson: flipped a bit of char 150
            6  restart
+              refused: sim/log.ndjson is damaged: record 2: checksum mismatch. No file was changed. The loss is accepted.
               recovered 1 of 4 events, from empty, log cut: record 2: checksum mismatch
               skipped snap-000000000003.json: lastSeq 3 is beyond the log (1 events)
          end  restart and check
@@ -353,6 +354,76 @@ describe("the simulator notices a broken exchange", () => {
     const start = logLength(3);
     expect(simulate(plan([...orders(4), flipLog(start), powerCut()])).failure?.reason).toBe("lost acknowledged events: 3 had to survive, the log holds 0");
     expect(simulate(plan([...orders(2), { kind: "snapshot" }, flipSnapshot(0, 0), powerCut()])).failure?.reason).toContain("is ahead of the log");
+  });
+
+  it("a damaged log that is opened without a word (BUG_DIARY B14), wherever the damage is", () => {
+    vi.spyOn(DurableExchange, "open").mockImplementation((fs, dir, clock, o) => goodOpen(fs, dir, clock, { ...o, acceptLoss: true }));
+    const reason = "the log is damaged, but the exchange did not refuse it";
+    const [from, to] = [logLength(3), logLength(4)]; // the last record; its last character is the newline
+    for (const at of [0, from - 1, from, from + 40, to - 1]) expect(simulate(plan([...orders(4), flipLog(at)])).failure, String(at)).toEqual({ step: 6, reason });
+    expect(simulate(plan([...orders(2), { kind: "snapshot" }, flipLog(logLength(1) + 9), powerCut()])).failure).toEqual({ step: 6, reason });
+    expect(simulate(plan([...orders(4), powerCut(9)], { durability: { kind: "none" } })).failure).toBeUndefined(); // no damage, only a torn end
+    expect(reasons()).toBe(reason);
+  });
+
+  it("two damaged places in the last record, one of them the newline, look like a write that was cut short: both answers are right", () => {
+    const steps = [...orders(2), flipLog(logLength(2) - 1), flipLog(logLength(2) - 60)];
+    expect(simulate(plan(steps)).failure).toBeUndefined();
+    vi.spyOn(DurableExchange, "open").mockImplementation((fs, dir, clock, o) => {
+      if (o.acceptLoss !== true && (fs.read(`sim/${LOG_NAME}`) ?? "") !== "") throw new DamagedLogError("asks");
+      return goodOpen(fs, dir, clock, o);
+    });
+    expect(simulate(plan(steps)).failure).toBeUndefined();
+  });
+
+  it("a log that is refused although nothing has damaged it", () => {
+    vi.spyOn(DurableExchange, "open").mockImplementation((fs, dir, clock, o) => {
+      if (o.acceptLoss !== true && (fs.read(`sim/${LOG_NAME}`) ?? "") !== "") throw new DamagedLogError("no reason");
+      return goodOpen(fs, dir, clock, o);
+    });
+    expect(simulate(plan(orders(1))).failure).toEqual({ step: 2, reason: "the exchange refused a log that nothing has damaged: no reason" });
+    expect(simulate(plan([...orders(2), flipSnapshot(0)], { snapshotEvery: 1 })).failure?.reason).toContain("the exchange refused a log that nothing has damaged");
+  });
+
+  it("a refusal that changes a file", () => {
+    vi.spyOn(DurableExchange, "open").mockImplementation((fs, dir, clock, o) => {
+      try {
+        return goodOpen(fs, dir, clock, o);
+      } catch (e) {
+        if (e instanceof DamagedLogError) fs.create("sim/note");
+        throw e;
+      }
+    });
+    expect(simulate(plan([...orders(2), flipLog(5)])).failure).toEqual({ step: 4, reason: "the exchange refused the log, but changed a file" });
+  });
+
+  it("an end that is cut off and not kept, or kept under a name that a power cut takes away", () => {
+    const steps = [...orders(3), powerCut(20)];
+    const torn = plan(steps, { durability: { kind: "none" } });
+    const damaged = plan([...orders(3), flipLog(5)]);
+    expect([simulate(torn).failure, simulate(damaged).failure]).toEqual([undefined, undefined]);
+    vi.spyOn(SimFileSystem.prototype, "copyEnd").mockImplementation(function (this: SimFileSystem, _from, _start, to) {
+      this.create(to);
+    });
+    expect(simulate(torn).failure).toEqual({ step: 5, reason: "recovery cut 20 characters off the log and did not keep them" });
+    expect(simulate(damaged).failure?.reason).toBe(`recovery cut ${logLength(3)} characters off the log and did not keep them`);
+    vi.restoreAllMocks();
+    // The real thing (BUG_DIARY B20): the log is cut before the name of the other file is on the disk, and then the process dies.
+    const { rename, fsyncDir, truncate } = SimFileSystem.prototype;
+    let forKept = false;
+    vi.spyOn(SimFileSystem.prototype, "rename").mockImplementation(function (this: SimFileSystem, from, to) {
+      forKept = to.includes(CUT_PREFIX);
+      rename.call(this, from, to);
+    });
+    vi.spyOn(SimFileSystem.prototype, "fsyncDir").mockImplementation(function (this: SimFileSystem, dir) {
+      if (!forKept) fsyncDir.call(this, dir);
+      forKept = false;
+    });
+    vi.spyOn(SimFileSystem.prototype, "truncate").mockImplementation(function (this: SimFileSystem, path, length) {
+      truncate.call(this, path, length);
+      this.failFsync(1);
+    });
+    expect(simulate(torn).failure?.reason).toBe("recovery cut 20 characters off the log and did not keep them");
   });
 
   it("a snapshot under the wrong name", () => {

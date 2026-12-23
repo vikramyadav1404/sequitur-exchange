@@ -1,8 +1,10 @@
-// Usage: node dist/cli/recover.js <dir>
-// Crash recovery for a durable exchange directory (<dir>/log.ndjson + snap-*.json), see D41 and the
-// README section "How recovery works". Cuts a torn or corrupt log tail, renames snapshots beyond it to
-// *.stale, picks the newest valid snapshot, replays the log after it, and prints what it did plus the
-// recovered state hash. It changes nothing if a newer version has written the log (D59).
+// Usage: node dist/cli/recover.js <dir> [--accept-loss]
+// Crash recovery for a durable exchange directory (<dir>/log.ndjson + snap-*.json), see D41, D63 and the README section
+// "How recovery works". Cuts off a last write that was not finished, picks the newest valid snapshot, replays the log after
+// it, and prints what it did plus the recovered state hash.
+// If the log is damaged, it only says so and changes nothing. With --accept-loss it then goes on without everything after the
+// damage: it cuts the log there and renames later snapshots to *.stale. What it cuts off is always kept, in log.cut-<seq>.
+// It also changes nothing if a newer version has written the log (D59).
 
 import { renderBook } from "../book/render.js";
 import { stateHash } from "../replay/replay.js";
@@ -10,13 +12,14 @@ import { nodeFs } from "../storage/nodeFs.js";
 import { recover } from "../storage/recovery.js";
 import { fail, openLog, parseArgs } from "./args.js";
 
-const args = parseArgs(process.argv.slice(2), []);
+const args = parseArgs(process.argv.slice(2), [], ["accept-loss"]);
 const dir = args.positional[0];
-if (dir === undefined || args.positional.length > 1) fail("usage: recover <dir>");
+if (dir === undefined || args.positional.length > 1) fail("usage: recover <dir> [--accept-loss]");
 
-const r = openLog(() => recover(nodeFs, dir));
+const r = openLog(() => recover(nodeFs, dir, { acceptLoss: args.switches.has("accept-loss") }));
 console.log(`log:       ${r.events.length} valid record(s)${r.truncatedChars > 0 ? `, cut ${r.truncatedChars} char(s) off the end` : ""}`);
 if (r.logProblem !== undefined) console.log(`           stopped at: ${r.logProblem}`);
+if (r.keptIn !== undefined) console.log(`           kept in: ${r.keptIn}`);
 for (const s of r.skippedSnapshots) console.log(`skipped:   ${s}`);
 console.log(`start:     ${r.from === "empty" ? "empty state" : r.from}`);
 console.log(`replayed:  ${r.replayed} event(s)`);

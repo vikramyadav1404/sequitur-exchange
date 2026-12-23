@@ -3,8 +3,11 @@
 //
 // What is checked:
 // - while the exchange runs, every event and every output equals the oracle's, and so does the state;
-// - after every restart the recovered state is the oracle's state after the first k events, the log
-//   holds exactly those k records, and k is as large as the disk allows (no good record is dropped);
+// - a log in which a record was damaged that was complete before is refused, and then no file is changed; every other log
+//   is opened (D63);
+// - after every restart (if the log was refused, with the loss accepted) the recovered state is the oracle's state after the
+//   first k events, the log holds exactly those k records, and k is as large as the disk allows (no good record is dropped);
+// - what a restart cuts off the log is in a file next to it, and a power cut can't take it away;
 // - k is never less than promised: no acknowledged event is lost with per-event, at most the last N-1
 //   with batch:N, and none under any policy when only the process died;
 // - after a power cut no snapshot is ahead of the log;
@@ -16,7 +19,7 @@ import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent } from "../log/eventLog.js";
 import { replayEvents, stateHash } from "../replay/replay.js";
 import { joinPath } from "../storage/fs.js";
-import { LOG_NAME } from "../storage/recovery.js";
+import { CUT_PREFIX, DamagedLogError, LOG_NAME } from "../storage/recovery.js";
 import { listSnapshots, snapshotName } from "../storage/snapshot.js";
 import { assertNever, type EngineCommand, type SeqNo, type SequencedEvent } from "../domain/types.js";
 import { showStep, type SimPlan, type SimStep } from "./plan.js";
@@ -195,9 +198,9 @@ class Run {
     const promised = Math.min(this.promised, this.damagedFrom);
     if (good < promised) throw new Violation(`lost acknowledged events: ${promised} had to survive, the log holds ${good}`);
 
-    const { durability, snapshotEvery } = this.plan;
-    const exchange = this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery }));
-    if (exchange === undefined) return; // still down
+    const log = this.fs.read(LOG) ?? "";
+    const exchange = this.start(this.isDamaged(good));
+    if (exchange === undefined) return this.checkKept(log); // still down
 
     const { state, from, logProblem, skippedSnapshots } = exchange.recovered;
     const k = state.lastSeq;
@@ -205,6 +208,7 @@ class Run {
     for (const s of skippedSnapshots) this.note(`skipped ${s}`);
     if (k !== good) throw new Violation(`recovered ${k} events, but the log holds ${good} good records`);
     if (this.fs.read(LOG) !== this.records.slice(0, k).join("")) throw new Violation(`the log after recovery is not exactly records 1 to ${k}`);
+    this.checkKept(log);
     this.stats.recoveries++;
     if (from !== "empty") this.stats.fromSnapshot++;
     this.stats.lost += this.records.length - k;
@@ -217,6 +221,36 @@ class Run {
     this.acknowledged = k; // the exchange now answers with this state, so all of it counts as acknowledged
     this.flushed = k; // and recovery has made it durable (D49)
     this.damagedFrom = Infinity;
+  }
+
+  /** Open the exchange. A damaged log has to be refused; then somebody accepts the loss. Undefined if an fsync failed. */
+  private start(damaged: boolean): DurableExchange | undefined {
+    const { durability, snapshotEvery } = this.plan;
+    const open = (acceptLoss: boolean) =>
+      this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery, acceptLoss }));
+    const files = () => JSON.stringify(this.fs.list(DIR).map((name) => [name, this.fs.read(joinPath(DIR, name))]));
+    const before = files();
+    try {
+      const exchange = open(false);
+      if (damaged) throw new Violation("the log is damaged, but the exchange did not refuse it");
+      return exchange;
+    } catch (e) {
+      if (!(e instanceof DamagedLogError)) throw e;
+      if (this.damagedFrom === Infinity) throw new Violation(`the exchange refused a log that nothing has damaged: ${e.message}`);
+      if (files() !== before) throw new Violation("the exchange refused the log, but changed a file");
+      this.note(`refused: ${e.message.split("\n")[0]} The loss is accepted.`);
+    }
+    return open(true);
+  }
+
+  /** What a start has cut off the log has to be in another file, and a power cut must not take it away. */
+  private checkKept(before: string): void {
+    const cut = before.slice((this.fs.read(LOG) ?? "").length);
+    if (cut === "") return;
+    const disk = this.fs.copy();
+    disk.crash();
+    const isKept = disk.list(DIR).some((name) => name.startsWith(CUT_PREFIX) && disk.read(joinPath(DIR, name)) === cut);
+    if (!isKept) throw new Violation(`recovery cut ${cut.length} characters off the log and did not keep them`);
   }
 
   // ---------- helpers ----------
@@ -290,6 +324,20 @@ class Run {
       n++;
     }
     return n;
+  }
+
+  /**
+   * Is something wrong behind the good records that no crash can leave there? There is a snapshot ahead of them, or the next
+   * record has its full length but another text. (If its newline is damaged and its text, too, it can't be told from a write
+   * that was not finished, so then either answer is right.)
+   */
+  private isDamaged(good: number): boolean {
+    if (listSnapshots(this.fs, DIR).some((name) => name > snapshotName(good))) return true;
+    const record = this.records[good];
+    if (record === undefined) return false;
+    const end = record.length - 1;
+    const rest = (this.fs.read(LOG) ?? "").slice(this.records.slice(0, good).join("").length);
+    return rest.length > end && (rest[end] === "\n" || rest.startsWith(record.slice(0, end)));
   }
 
   /** Index of the record that holds character `at` of the log (the log never holds more than the records). */

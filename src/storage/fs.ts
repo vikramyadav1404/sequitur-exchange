@@ -6,8 +6,11 @@ export interface FileSystem {
   read(path: string): string | undefined;
   /** Create (or empty) a file. */
   create(path: string): void;
-  /** Append text at the end (the file must exist). */
-  append(path: string, data: string): void;
+  /**
+   * Append text at the end. The file must exist. `at` is the length that it should have: with another one somebody else has
+   * changed it, so nothing is written and this throws (D64).
+   */
+  append(path: string, data: string, at?: number): void;
   /** Cut the file to `length` characters. */
   truncate(path: string, length: number): void;
   /** Atomically replace `to` with `from`. */
@@ -19,11 +22,28 @@ export interface FileSystem {
   /** Names (not paths) in a directory; empty if it does not exist. */
   list(dir: string): string[];
   remove(path: string): void;
+  /** Make a directory, and the ones above it, if they are not there yet. Their names are durable then. */
   mkdir(dir: string): void;
+  /** Copy everything behind the first `start` characters of `from` to the file `to`, byte for byte. */
+  copyEnd(from: string, start: number, to: string): void;
+  /** Can this file be reached under a second name, too (a symbolic or a hard link)? */
+  hasOtherName(path: string): boolean;
 }
 
+/** Write a file so that it has its name only when all of it is on the disk: temp file -> fsync -> rename -> fsync the directory. */
+export function writeWhole(fs: FileSystem, dir: string, name: string, fill: (tmp: string) => void): void {
+  const tmp = joinPath(dir, `${name}.tmp`);
+  fill(tmp);
+  fs.fsync(tmp);
+  fs.rename(tmp, joinPath(dir, name));
+  fs.fsyncDir(dir);
+}
+
+export const changedBySomebodyElse = (path: string, size: number, at: number): Error =>
+  new Error(`${path} has ${size} bytes instead of ${at}: somebody else has changed it. Nothing was written.`);
+
 export const joinPath = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
-const dirOf = (path: string): string => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+export const dirOf = (path: string): string => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const nameOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 
 type MemFile = { data: string; synced: number }; // `synced` = how many leading chars are durable
@@ -48,9 +68,10 @@ export class MemoryFileSystem implements FileSystem {
   create(path: string): void {
     this.files.set(path, { data: "", synced: 0 });
   }
-  append(path: string, data: string): void {
+  append(path: string, data: string, at?: number): void {
     const f = this.files.get(path);
     if (f === undefined) throw new Error(`append: no such file ${path}`);
+    if (at !== undefined && f.data.length !== at) throw changedBySomebodyElse(path, f.data.length, at);
     f.data += data;
   }
   truncate(path: string, length: number): void {
@@ -84,6 +105,14 @@ export class MemoryFileSystem implements FileSystem {
   }
   /** Directories exist implicitly here (a path's directory is the part before the last "/"). */
   mkdir(_dir: string): void {}
+  copyEnd(from: string, start: number, to: string): void {
+    const f = this.files.get(from);
+    if (f === undefined) throw new Error(`copyEnd: no such file ${from}`);
+    this.files.set(to, { data: f.data.slice(start), synced: 0 });
+  }
+  hasOtherName(_path: string): boolean {
+    return false;
+  }
 
   /** Simulate a power cut. `keep(path, n)` = how many of the n unsynced chars survive (0..n). */
   crash(keep: (path: string, unsynced: number) => number = () => 0): void {

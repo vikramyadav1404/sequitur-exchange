@@ -119,6 +119,30 @@ describe("MemoryFileSystem", () => {
     expect([fs.read("d/a"), c.read("d/a")]).toEqual(["abcd", "WXcd"]);
   });
 
+  it("append with a length writes only to a file that has exactly this length (D64)", () => {
+    const fs = new MemoryFileSystem();
+    fs.create("a");
+    fs.append("a", "xy", 0);
+    expect(() => fs.append("a", "z", 1)).toThrow("a has 2 bytes instead of 1: somebody else has changed it. Nothing was written.");
+    expect(fs.read("a")).toBe("xy");
+  });
+
+  it("copyEnd makes or replaces a file, which is not durable yet; no file has a second name", () => {
+    const fs = new MemoryFileSystem();
+    fs.create("d/a");
+    fs.append("d/a", "12345");
+    fs.create("d/b");
+    fs.append("d/b", "old");
+    fs.fsync("d/b");
+    fs.fsyncDir("d");
+    fs.copyEnd("d/a", 3, "d/b");
+    expect([fs.read("d/b"), fs.hasOtherName("d/b")]).toEqual(["45", false]);
+    fs.fsyncDir("d");
+    fs.crash();
+    expect(fs.read("d/b")).toBe("");
+    expect(() => fs.copyEnd("x", 0, "y")).toThrow("copyEnd: no such file x");
+  });
+
   it("failNextFsync fails exactly one fsync or fsyncDir", () => {
     const fs = new MemoryFileSystem();
     fs.create("a");

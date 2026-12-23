@@ -2,11 +2,13 @@
 //
 // File `snap-<lastSeq, 12 digits>.json`, one JSON object:
 //   {"v":1,"lastSeq":N,"hash":"<sha256 of state>","state":"<canonical state JSON text>",
-//    "owners":[[id,participant],...],"filled":[[id,lots],...],"detailsHash":"<sha256 of [owners,filled]>"}
+//    "owners":[[id,participant],...],"filled":[[id,lots],...],"detailsHash":"<sha256 of [owners,filled]>",
+//    "log":"<checksum over the log's records 1 to lastSeq>"}
 // `state` is exactly canonicalState() (the text the state hash is computed from), so a snapshot whose
 // hash does not match its state is detected and ignored. `owners` and `filled` are not in the state
 // hash, but they matter: the risk gate books a maker's fill on the owner of its id. So they have a hash
-// of their own (D50). Snapshots written before D50 have no `detailsHash`; they are still read.
+// of their own (D50). `log` says which log the snapshot belongs to: if somebody puts another log next to it, for
+// example one from a backup, it must not be used (D63). Older snapshots do not have these two fields; they are still read.
 // Written as: temp file -> fsync -> rename -> fsync the directory, so a crash leaves either the old
 // set of snapshots or the new complete one, never a half-written snapshot under the real name.
 
@@ -26,7 +28,7 @@ import {
   type SeqNo,
   type Side,
 } from "../domain/types.js";
-import { joinPath, type FileSystem } from "./fs.js";
+import { writeWhole, type FileSystem } from "./fs.js";
 import { createHash } from "node:crypto";
 
 const NAME = /^snap-(\d{12})\.json$/;
@@ -38,9 +40,10 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 
 const detailsHash = (book: OrderBook): string => sha256(JSON.stringify([book.ownerList(), book.filledList()]));
 
-const FIELDS: readonly string[] = ["v", "lastSeq", "hash", "state", "owners", "filled", "detailsHash"];
+const FIELDS: readonly string[] = ["v", "lastSeq", "hash", "state", "owners", "filled", "detailsHash", "log"];
 
-export function encodeSnapshot(state: EngineState): string {
+/** `logSum`: the checksum over the records of the log up to this state (`LogEnd`). */
+export function encodeSnapshot(state: EngineState, logSum?: string): string {
   return JSON.stringify({
     v: 1,
     lastSeq: state.lastSeq,
@@ -49,18 +52,17 @@ export function encodeSnapshot(state: EngineState): string {
     owners: state.book.ownerList(),
     filled: state.book.filledList(),
     detailsHash: detailsHash(state.book),
+    ...(logSum === undefined ? {} : { log: logSum }),
   });
 }
 
 /** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
-export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState): string {
+export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string): string {
   const name = snapshotName(state.lastSeq);
-  const tmp = joinPath(dir, `${name}.tmp`);
-  fs.create(tmp);
-  fs.append(tmp, encodeSnapshot(state));
-  fs.fsync(tmp);
-  fs.rename(tmp, joinPath(dir, name));
-  fs.fsyncDir(dir);
+  writeWhole(fs, dir, name, (tmp) => {
+    fs.create(tmp);
+    fs.append(tmp, encodeSnapshot(state, logSum));
+  });
   return name;
 }
 
@@ -82,10 +84,13 @@ type Canonical = {
   phase: unknown;
 };
 
-/** Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. */
-export function decodeSnapshot(text: string): Result<EngineState> {
+/**
+ * Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. `sumAt` gives the
+ * checksum over the first records of the log next to it, if the caller has one: then the snapshot has to belong to that log.
+ */
+export function decodeSnapshot(text: string, sumAt: (lastSeq: number) => string | undefined = () => undefined): Result<EngineState> {
   try {
-    const f = JSON.parse(text) as { v?: unknown; lastSeq?: unknown; hash?: unknown; state?: unknown; owners?: unknown; filled?: unknown; detailsHash?: unknown };
+    const f = JSON.parse(text) as { v?: unknown; lastSeq?: unknown; hash?: unknown; state?: unknown; owners?: unknown; filled?: unknown; detailsHash?: unknown; log?: unknown };
     if (f.v !== 1 || typeof f.state !== "string" || typeof f.hash !== "string" || typeof f.lastSeq !== "number") return err("not a v1 snapshot");
     const extra = Object.keys(f).filter((k) => !FIELDS.includes(k)); // e.g. a damaged "detailsHash" key
     if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
@@ -125,6 +130,8 @@ export function decodeSnapshot(text: string): Result<EngineState> {
     // The rebuilt state must hash to the same values, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");
     if (f.detailsHash !== undefined && detailsHash(book) !== f.detailsHash) return err("detailsHash does not match owners and filled");
+    const sum = sumAt(f.lastSeq);
+    if (f.log !== undefined && sum !== undefined && f.log !== sum) return err("it was made from another log than the one next to it");
     return ok(state);
   } catch (e) {
     return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`);

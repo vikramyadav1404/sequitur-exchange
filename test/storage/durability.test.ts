@@ -10,7 +10,7 @@ import { encodeEvent, encodeEventV2, FileLogWriter, parseEventLine, scanLog } fr
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { LOG_NAME, recover, UnknownRecordError } from "../../src/storage/recovery.js";
+import { DamagedLogError, LOG_NAME, recover, UnknownRecordError } from "../../src/storage/recovery.js";
 import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, snapshotSeq, writeSnapshot } from "../../src/storage/snapshot.js";
 import type { EngineCommand, RiskConfig, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, engineCommandsArb, propParams } from "../gen/commands.js";
@@ -33,9 +33,23 @@ function runDurable(cmds: readonly EngineCommand[], opts: { snapshotEvery?: numb
   return { fs, ex, hashes };
 }
 
+const contents = (fs: MemoryFileSystem) => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
+
+/** What recovery gives after somebody has accepted the loss. If the market is damaged it must first refuse, and change nothing (D63). */
+function recoverAnyway(fs: MemoryFileSystem) {
+  const before = contents(fs);
+  try {
+    return recover(fs, DIR);
+  } catch (e) {
+    if (!(e instanceof DamagedLogError)) throw e;
+    expect(contents(fs)).toEqual(before);
+  }
+  return recover(fs, DIR, { acceptLoss: true }); // must not throw
+}
+
 /** Recovery must give exactly the state after some prefix k of the events, and say k. */
 function expectPrefix(fs: MemoryFileSystem, hashes: readonly string[]): number {
-  const r = recover(fs, DIR); // must not throw
+  const r = recoverAnyway(fs);
   const k = r.state.lastSeq;
   if (k > hashes.length - 1) throw new Error(`recovered seq ${k} but only ${hashes.length - 1} events were ever written`);
   if (stateHash(r.state) !== hashes[k]) throw new Error(`recovered state at seq ${k} has the wrong hash (from ${r.from})`);
@@ -283,7 +297,8 @@ describe("recovery (D41)", () => {
     const { fs, hashes } = runDurable(cmds, { snapshotEvery: 6 });
     const text = fs.read(LOG) as string;
     fs.truncate(LOG, text.indexOf('"seq":5') - 6); // keep records 1..4
-    const r = recover(fs, DIR);
+    expect(() => recover(fs, DIR)).toThrow(DamagedLogError); // the log was flushed before the snapshot, so events are missing
+    const r = recover(fs, DIR, { acceptLoss: true });
     expect(r.state.lastSeq).toBe(4);
     expect(r.skippedSnapshots).toEqual([`${snapshotName(6)}: lastSeq 6 is beyond the log (4 events)`]);
     expect(stateHash(r.state)).toBe(hashes[4]);
@@ -332,12 +347,12 @@ describe("promises that broke around a restart (D49, D50)", () => {
     first.submit(buy(1, 100, 1));
     first.submit(buy(2, 101, 2)); // writes snapshot 2
     fs.corrupt(LOG, 10, "#"); // the log is cut to nothing, so event 2 will be another one
-    const second = open(fs);
+    const second = open(fs, { ...perEvent, acceptLoss: true });
     expect(second.recovered.skippedSnapshots).toEqual([`${snapshotName(2)}: lastSeq 2 is beyond the log (0 events)`]);
     second.submit(buy(3, 90, 3));
     second.submit(buy(4, 91, 4));
     fs.crash();
-    expect(fs.list(DIR)).toEqual([LOG_NAME, `${snapshotName(2)}.stale`]);
+    expect(fs.list(DIR)).toEqual(["log.cut-000000000001", LOG_NAME, `${snapshotName(2)}.stale`]);
     const r = recover(fs, DIR);
     expect(r.from).toBe("empty");
     expect(stateHash(r.state)).toBe(stateHash(second.current()));
@@ -347,10 +362,10 @@ describe("promises that broke around a restart (D49, D50)", () => {
     const { fs } = runDurable([buy(1, 100, 1), buy(2, 100, 1), buy(3, 100, 1)], { snapshotEvery: 1 });
     fs.corrupt(`${DIR}/${snapshotName(3)}`, 40, "#");
     fs.truncate(LOG, (fs.read(LOG) as string).indexOf("\n") + 1);
-    expect(recover(fs, DIR).from).toBe(snapshotName(1));
+    expect(recoverAnyway(fs).from).toBe(snapshotName(1));
     expect(listSnapshots(fs, DIR)).toEqual([snapshotName(1)]);
     fs.remove(LOG);
-    expect(recover(fs, DIR).state.lastSeq).toBe(0);
+    expect(recoverAnyway(fs).state.lastSeq).toBe(0);
     fs.crash();
     expect(listSnapshots(fs, DIR)).toEqual([]);
   });
@@ -431,7 +446,7 @@ describe("a log that a newer version has written (D59)", () => {
     const body = change(line.replace(/,"crc":"\w{8}"\}$/, "}"));
     return `${body.slice(0, -1)},"crc":"${crc32(body)}"}`;
   };
-  const files = (fs: MemoryFileSystem) => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
+  const files = contents;
   /** A log of five events with snapshots after 2 and 4, and with another line in place of record 3. */
   const withThird = (change: (line: string) => string) => {
     const run = runDurable([buy(1, 100, 1), buy(2, 100, 1), buy(3, 100, 1), buy(4, 100, 1), cancel(1)], { snapshotEvery: 2 });
