@@ -236,3 +236,41 @@ Remaining, **equivalent**:
 | `orderBook` DecrementAndCancel `m > remaining` -> `>=` | | as in the amend section |
 | `orderBook` FOK pre-check `return false` after `enough = true` -> `true` | | `enough` stays true; only extra walking |
 | `orderBook` `internals().linked` -> `true`; `default:` of exhaustive switches | | as in the risk gate section |
+
+## Simulation: `src/sim`, and the changed `recovery.ts`, `snapshot.ts`, `durableExchange.ts`
+
+`npx stryker run --mutate "src/sim/**/*.ts"` and the same for the three changed files. `src/sim` is now
+part of the default list in `stryker.config.json`: a check in the simulator that can never fail would
+prove nothing, and a surviving mutant shows exactly that.
+
+**Gaps** found and fixed:
+- The simulator's own checks could be weakened unseen: the promise after a periodic snapshot, the exact
+  `batch:N` bound (N-1 or N+1), the state comparison right after a recovery and right before a kill,
+  and which record a flipped bit belongs to. `test/sim/simulator.test.ts` now breaks the exchange once
+  for each of them.
+- After a failed fsync the simulator sends one more command; with an invalid one it would have been
+  refused for the wrong reason. A test now lets the stopped exchange really go on (B3).
+- Bits 1 to 6 of a flip, a power cut that keeps the whole unsynced tail, flipping an older snapshot.
+- Shrinking stopped after one pass over single steps; it must go round again when dropping a later step
+  makes an earlier one unnecessary.
+- The generator could have stopped producing plain limit orders, real duplicates or non-empty overrides,
+  and the market could have stayed closed most of the time. The command stream is now run through a plain
+  engine and measured.
+- `listSnapshots` accepted a name with something in front of `snap-` (listed as equivalent in the durability section).
+- Code that no test could tell apart because it was not needed was removed: a weight check in
+  `Rand.weighted`, a fallback in `recordAt`.
+- "`fs.fsync` after the truncate removed" was equivalent in the durability section. It no longer is: the log is now always
+  fsynced, and dropping that is bug B5.
+
+Remaining, **equivalent** or unreachable:
+| Where | Mutant | Why |
+|---|---|---|
+| `default:` of exhaustive switches in `commands.ts`, `plan.ts`, `simulator.ts` | removed | `assertNever`, unreachable while the switch is exhaustive |
+| `commands.ts` `valid()` | the check or the throw removed | the generator only makes valid numbers; the check is there for whoever changes it |
+| `simulator.ts` | `events` starts with a junk element | the first restart cuts the list to 0 before it is read |
+| `simulator.ts`, `durableExchange.ts` | `every !== undefined` -> `true` | `n % undefined` is `NaN`, never `0` |
+| `simulator.ts` `flip` | `name === undefined` -> `false`; the file name used when there is none | that file does not exist, so its text is empty and the next check answers |
+| `simulator.ts` `goodRecords` | text used when there is no log | no record starts with it, so the count is 0 as well |
+| `shrink.ts` | first run length `steps.length * 2` | one more useless try, same result |
+| `recovery.ts` | "missing" branch | `list` and `read` agree, so a listed snapshot is never missing |
+| `snapshot.ts` | `sort()` of the list | `list` is already sorted |

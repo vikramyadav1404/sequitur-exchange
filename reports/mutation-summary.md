@@ -18,3 +18,20 @@ written to `reports/mutation/` (gitignored). Every mutant that is not killed is 
 | **all** | 676 | 6 | 19 | 5 |
 
 Timed-out mutants count as detected (the mutant made a loop never end, e.g. the matching loop).
+
+## The simulator and the code it changed
+
+Run per group of files with `npx stryker run --mutate "<files>"`. All mutants that are left are explained in
+the simulation section of `docs/mutation-notes.md`.
+
+| File | Killed | Timed out | Survived | No coverage |
+|---|---|---|---|---|
+| `src/exchange/durableExchange.ts` | 31 | 0 | 1 | 0 |
+| `src/sim/commands.ts` | 132 | 0 | 1 | 3 |
+| `src/sim/plan.ts` | 80 | 0 | 0 | 2 |
+| `src/sim/rand.ts` | 23 | 0 | 0 | 0 |
+| `src/sim/shrink.ts` | 22 | 14 | 1 | 0 |
+| `src/sim/simFs.ts` | 21 | 0 | 0 | 0 |
+| `src/sim/simulator.ts` | 276 | 0 | 5 | 2 |
+| `src/storage/recovery.ts` | 51 | 0 | 1 | 2 |
+| `src/storage/snapshot.ts` | 140 | 0 | 1 | 0 |

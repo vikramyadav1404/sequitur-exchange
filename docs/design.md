@@ -169,6 +169,10 @@ Modelled on HKEX's closing auction session (D42, D43). Phase state:
   out-of-sequence record), load the newest snapshot that verifies and is not beyond that prefix,
   replay the rest. Fault-injection properties check that the result is always the state after some
   log prefix, with its hash.
+- A restart keeps the promises too (D49): any error stops the exchange until it is reopened; recovery
+  fsyncs the log and the directory before the exchange goes on; a snapshot beyond the valid log is
+  renamed to `<name>.stale`, because the log goes on along another history. `owners` and `filled` in a
+  snapshot have their own hash (D50).
 
 ## 8. Positions and PnL
 
@@ -176,3 +180,22 @@ Modelled on HKEX's closing auction session (D42, D43). Phase state:
 realised PnL per participant using FIFO lots. Average entry is an exact fraction; realised PnL is an
 integer. It reads only the log and the replay outputs, so it can be rebuilt at any time; a property
 checks it agrees with the risk gate's own position count.
+
+## 9. Simulation
+
+`src/sim` (D48) runs `DurableExchange` on a simulated disk under a seeded mix of commands and faults.
+- `rand.ts`, `commands.ts`, `plan.ts`: seed -> `SimPlan` (durability policy, snapshot interval, list of
+  `SimStep`). The plan is complete before the run starts, and any part of it is a valid plan.
+- `simFs.ts`: `MemoryFileSystem` plus "fail the n-th fsync from now".
+- `simulator.ts`: `simulate(plan, trace)` takes the steps one by one. It keeps the oracle's state, the text
+  of every record that should be in the log, and how many events may not be lost
+  (`survivesPowerCut()`: per-event all, batch:N all but N-1, none up to the last snapshot). Every restart
+  compares the recovered state, the log file and the number of recovered events with these. The first
+  difference ends the run and is returned as `{ step, reason }`.
+- `shrink.ts`: drops runs of steps, half of them first, then smaller ones, until no single step can be
+  dropped any more.
+
+Why the oracle can be trusted: it never asks recovery what should have survived. It compares the log file
+with the records it caused, character by character, and it replays them from the start, without snapshots.
+The same engine code runs on both sides, so an engine bug would not show here; that is what the reference
+book and the other properties are for.

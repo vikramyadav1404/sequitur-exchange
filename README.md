@@ -43,6 +43,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
+| Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
@@ -138,6 +139,7 @@ flowchart LR
     FEED["cli/feed.ts"]
     REC["cli/recover.ts"]
     BEN["cli/bench.ts"]
+    SMR["cli/sim.ts"]
     WEB["web/src/exchange/session.ts"]
   end
   subgraph core["src/ (shared core)"]
@@ -155,6 +157,8 @@ flowchart LR
   SIM --> SH
   SIM -->|"--dir"| DX
   REC --> DX
+  SMR -->|"seeded plan on a simulated disk"| DX
+  SMR -->|"oracle"| ST
   BEN -->|"apply() per command"| OB
   RPL -->|"replay()"| RE
   RPL --> SH
@@ -181,7 +185,7 @@ flowchart LR
   class FP,MDC2 feed
   class RE,SH,FM2 replay
   class WEB,SHIM web
-  class SIM,RPL,FEED,REC,BEN,NC cli
+  class SIM,RPL,FEED,REC,BEN,SMR,NC cli
   style entry fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   style core fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   linkStyle default stroke:#64748B,stroke-width:1.5px
@@ -243,21 +247,54 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
 1. **Log first, then apply.** Every command is appended to the log before the engine applies it.
    Each record carries a CRC-32 of its own text (log format v3). The durability policy decides when
    the log is fsync'ed: `per-event` (before the event is applied), `batch:N` (every N events), or
-   `none`. A failed fsync stops the exchange; it is never retried.
+   `none`. A failed fsync stops the exchange; it is never retried, and the stopped exchange refuses
+   everything until it is reopened.
 2. **Snapshots.** Every N events the state is written as a snapshot: temp file -> fsync -> rename ->
    fsync the directory. A snapshot holds the canonical state, its SHA-256 hash and the sequence
    number it belongs to. The log is flushed before a snapshot, so a snapshot is never ahead of the log.
 3. **Recovery** (`npm run recover -- <dir>`, also run by `DurableExchange.open`):
    - scan the log and keep its longest valid prefix - stop at the first record that is torn (no
      newline), fails its checksum, does not parse, or is out of sequence - and cut the file there;
-   - take the newest snapshot that decodes, whose hash matches its state, and whose sequence number
-     is not beyond that log prefix (older snapshots are tried if the newest is bad);
+   - rename every snapshot beyond that prefix to `<name>.stale`: the log goes on along another history
+     from here, so such a snapshot must not look usable later;
+   - fsync the log and the directory, so everything that was just read is really on the disk;
+   - take the newest remaining snapshot that decodes and whose hashes match its content (older ones are
+     tried if the newest is bad);
    - replay the log records after the snapshot.
 
    The result is always the exact state after some prefix of the log, with the matching hash.
    Recovery never throws on bad data and never invents events. Fault-injection tests check this by
    cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
    power cuts on an in-memory file system that keeps only fsynced data.
+
+## How the simulator works
+
+```bash
+npm run sim -- --seeds 500
+```
+
+This runs the real durable exchange against a simulated disk, once per seed (`src/sim`). `npm run
+simulate` is something else: it only writes a sample workload to a log.
+
+1. **Plan.** A seeded generator (mulberry32) picks the durability policy, the snapshot interval and a list
+   of steps: submit a command (any type, risk configs and phase changes included), take a snapshot, cut
+   the power, make the n-th fsync from now fail, flip a bit in the log or in a snapshot, or kill and
+   restart the process. Each seed also decides how often each fault happens. Nothing else is random, and
+   the clock is the step number, so a seed always gives the same run.
+2. **Oracle.** A plain in-memory engine is fed the same events. While the exchange runs, every output and
+   the state must be the same in both.
+3. **After every restart** the recovered state must be the oracle's state after some prefix of the events,
+   and the log must hold exactly those records. That prefix must be the longest one that is still undamaged
+   on the disk. No acknowledged event may be missing with `per-event`, at most the last N-1 with `batch:N`,
+   and none under any policy if the process died without a power cut. After a power cut no snapshot may be
+   ahead of the log, and after a failed fsync the exchange must refuse to go on.
+4. **When a seed fails**, the simulator drops steps from its plan as long as it still fails, then prints the
+   steps that are left with what happened at each one, and the command that runs the seed again:
+   `npm run sim -- --seed <seed> --steps <steps> --trace`.
+
+The tests also break the exchange on purpose, one promise at a time, and check that the simulator
+notices. The bugs it found are B3 to B7 in [BUG_DIARY.md](BUG_DIARY.md). CI runs a fixed range of seeds on
+every push; a larger range is a manual GitHub Actions workflow. (D48)
 
 ## What is tested and how
 
@@ -275,6 +312,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Log and versions | exact round trip, append-only writes, bad lines reported with line numbers, v1/v2/v3 logs load (CRC mismatches: see durability) | G | `npx vitest run test/log` |
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
+| Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
 | Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
@@ -287,6 +325,7 @@ npm test                 # all tests: unit, stories, snapshots, properties, faul
 npm run test:prop        # property tests only
 PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
 PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
+npm run sim -- --seeds 500                            # simulate the durable exchange under faults
 npm run test:mutation    # slow; also a manual GitHub Actions workflow
 ```
 
@@ -375,9 +414,9 @@ npm run dev
 ## Bug diary
 
 Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited
-property; B2: a limit order that traded on arrival rested in the wrong lifecycle state) and bugs
-planted on purpose to check that the tests catch them, each with the minimal failing sequence and
-the fix: [BUG_DIARY.md](BUG_DIARY.md).
+property; B2: a limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability
+promises that broke around a restart, found by the simulator) and bugs planted on purpose to check
+that the tests catch them, each with the minimal failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
 
@@ -436,7 +475,11 @@ incoming order, U = order ids accepted so far.
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).
 - Durability is one log file and snapshots in one directory: no replication. A failed fsync stops the
-  exchange. The web app keeps its log in memory, so a page reload starts again from the sample log.
+  exchange. After a failed fsync some kernels drop the unwritten data but still show it to readers;
+  reopening without a reboot then trusts data that is not on the disk (D49).
+- The simulated disk models power cuts, torn writes, failed fsyncs and flipped bits, but not a disk that
+  reports success for data it did not write.
+- The web app keeps its log in memory, so a page reload starts again from the sample log.
 - With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
   (array insert/remove shifts entries). The tick ladder avoids that inside its band but needs memory
   for the whole band.
@@ -464,7 +507,8 @@ src/replay/       replay, state hash, checkpoints
 src/marketdata/   L2 and L3 feed publishers and clients
 src/projection/   positions and PnL
 src/bench/        seeded benchmark workload
-src/cli/          replay, feed, simulate, recover, bench
+src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
+src/cli/          replay, feed, simulate, recover, bench, sim
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.)
 docs/             design notes, mutation notes

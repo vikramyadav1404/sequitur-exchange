@@ -33,7 +33,7 @@ export const nodeFs: FileSystem = {
   rename: (from, to) => renameSync(from, to),
   fsync: (path) => fsyncPath(path, "r+"),
   fsyncDir: (dir) => {
-    if (process.platform === "win32") return; // Windows refuses to fsync a directory (D49)
+    if (process.platform === "win32") return; // a directory can't be fsynced there (D49)
     fsyncPath(dir === "" ? "." : dir, "r");
   },
   list: (dir) => (existsSync(dir === "" ? "." : dir) ? readdirSync(dir === "" ? "." : dir).sort() : []),

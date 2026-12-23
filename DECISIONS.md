@@ -335,7 +335,7 @@ success for data that is gone (the PostgreSQL "fsyncgate" lesson).
 
 ## D40 - Snapshots: canonical state + hash, written atomically
 `snap-<lastSeq 12 digits>.json` = `{v:1, lastSeq, hash, state, owners, filled}` where `state` is
-the exact canonical JSON the state hash is computed from. On load: check `sha256(state) == hash`,
+the exact canonical JSON the state hash is computed from (D50 adds a hash for the other two). On load: check `sha256(state) == hash`,
 rebuild the engine state, and check that the rebuilt state hashes to the same value (so a state
 text that parses but would rebuild differently is rejected). `owners` (participant of every used id)
 and `filled` (lifecycle counts) are not in the hash but make the restored book identical inside.
@@ -440,3 +440,63 @@ CI (`ci.yml`) already ran typecheck, all tests, the sample replay verify and the
 build on every push; it is unchanged. Mutation testing stays a manual workflow (D25). The Pages
 workflow builds `web/` alone, without the root `node_modules`; the new code keeps that working
 (the benchmark's `hdr-histogram-js` is imported only by `src/cli/bench.ts`).
+
+## D48 - Deterministic simulation of the durable exchange
+`npm run sim` runs the real `DurableExchange` on a simulated disk. One seed decides everything: the
+commands (every type), power cuts, failed fsyncs, flipped bits, restarts, the durability policy and the
+periodic snapshots. So a failure is reproduced by its seed alone. The idea is the one FoundationDB and
+TigerBeetle use, reduced to one process and one directory.
+- **The plan comes first** (`src/sim/plan.ts`): `planFor(seed, steps)` makes the whole list of steps
+  before anything runs. A longer plan of a seed starts with the shorter one. Any part of a plan is a
+  valid plan (a step that makes no sense at some point does nothing), so a failing plan can be
+  shortened by dropping steps (`src/sim/shrink.ts`). The result is 1-minimal: every step that is left
+  is needed. It is not always the shortest list that exists.
+- **Each seed also picks how often each fault happens**, sometimes never. With all faults in every run
+  the log would always be short, because a flipped bit in the log cuts it.
+- **The oracle** (`src/sim/simulator.ts`) is a plain in-memory engine that is fed the same events. How
+  many records should survive is not taken from recovery: the simulator keeps the text of every record
+  it caused and compares it with the file, without looking at checksums.
+- **What counts as acknowledged**: an event whose `submit` returned, and every event that a reopened
+  exchange answers with, because a client can see it from then on.
+- A failed fsync can be set to hit the n-th fsync from now, so it also lands inside a snapshot or
+  inside recovery. A failed fsync followed by a power cut is the same as a power cut at that point.
+- The code is in `src/sim` and not in `test/`, because the CLI runs compiled code (D18). It uses the
+  mulberry32 PRNG of `src/bench/workload.ts`; `test/purity.test.ts` checks that it uses no clock and no
+  other randomness.
+- CI runs a fixed range of seeds on every push; `.github/workflows/simulation.yml` runs a larger range
+  by hand.
+Not simulated: a disk that reports success for data it did not write, a write that lands in the wrong
+place, more than one process on the directory. The in-memory disk is kinder than a real one in two ways: a
+truncate is durable at once, and data survives in the cache after a failed fsync (see D49).
+
+## D49 - A restart keeps the promises too (extends D39 and D41)
+The simulator found four cases where each part did its job but a promise was broken across a restart
+(BUG_DIARY B3 to B6). The rules since then:
+- **Any error stops the exchange.** After `submit`, `snapshot` or `flush` throws, the `DurableExchange`
+  refuses all further work until `open()` has recovered. The log may hold a record that this object never
+  applied, so its next seq would be used twice.
+- **What recovery returns is durable.** `recover()` always fsyncs the log and then the directory. The
+  records it read may only have been in the operating system's cache, and the new log writer does not
+  know about them, so neither `batch:N` nor a snapshot would have flushed them.
+- **The log's name is durable before the first event**, also when the process that created the file died
+  before its directory fsync.
+- **A snapshot beyond the valid log is set aside**: `recover()` renames it to `<name>.stale`. The log
+  goes on along another history from the cut, and once it was long enough the old snapshot was accepted
+  again and gave a wrong state. It is renamed and not deleted, because after a damaged log it may be the
+  only copy of those events' effect. Its seq is read from the file name, so an unreadable snapshot is set
+  aside as well; a snapshot whose content is from another seq than its name says is skipped.
+- On Windows `nodeFs.fsyncDir` does nothing, because a directory can't be fsynced there the way it can on
+  Linux and macOS. The guarantees about file names are then those of the file system itself.
+Known limit: after a failed fsync some kernels mark the lost pages as clean, so a later fsync reports
+success for data that never reached the disk. A restart without a reboot reads those pages from the cache
+and trusts them. Closing this would need recovery to rewrite the log to a new file; it does not.
+
+## D50 - Snapshots hash the owners and filled quantities too (extends D40)
+`owners` and `filled` are not part of the state hash. D40 left them unprotected because they never change
+the outputs of the book. But the risk gate books a maker's fill on the owner of its order id (D32), so one
+changed character in `owners` moved a position to another participant after recovery (BUG_DIARY B7).
+A snapshot now has a last field `detailsHash`, the SHA-256 of `[owners, filled]`, checked against the
+rebuilt book like `hash`. Fields that are not known are refused, so a damaged field name does not switch
+the check off. The version stays 1, as for other optional additions (D28): snapshots without the field are
+still read, with the weaker check they were written with. The state hash and the log do not change, so
+every older log, checkpoint file and snapshot stays valid.

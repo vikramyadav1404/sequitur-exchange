@@ -127,6 +127,27 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D10 | Corrupting the log or a snapshot recovers a prefix (property) | `test/storage/durability.test.ts` > "corrupting one character of the log or of a snapshot (seeded offsets) recovers a prefix" |
 | D11 | A crash loses at most what the durability policy allows (property) | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
 | D12 | Recovery never throws, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
+| D13 | After any error the exchange refuses all work until it is reopened (D49) | `test/storage/durability.test.ts` > "after a failed fsync the exchange refuses everything until it is reopened" |
+| D14 | Everything recovery returns is durable, so a restart never adds to what a power cut can lose (D49) | `test/storage/durability.test.ts` > "batch(3): events that a restart brought back are durable, so the next power cut loses at most 2" |
+| D15 | The log's name is durable before the first event is accepted (D49) | `test/storage/durability.test.ts` > "the log's own name is durable even if the process that created it died before the directory fsync" |
+| D16 | A snapshot beyond the valid log is renamed to .stale and never used again (D49) | `test/storage/durability.test.ts` > "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it" |
+| D17 | A snapshot with changed owners or filled quantities is rejected (D50) | `test/storage/durability.test.ts` > "a snapshot with a changed owner or filled quantity is rejected; an unknown field is rejected" |
+| D18 | Snapshots without detailsHash (written before D50) still load | `test/storage/durability.test.ts` > "a snapshot from before D50, without detailsHash, still loads" |
+| D19 | A snapshot whose content is from another seq than its name says is skipped (D49) | `test/storage/durability.test.ts` > "a snapshot whose content is from another seq than its name says is skipped" |
+| D20 | The durable exchange works the same on the real file system | `test/storage/nodeFs.test.ts` > "runs, recovers from a snapshot, and sets a snapshot beyond a torn log aside" |
+
+## Simulation rules (D48)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| S1 | Under every seeded mix of commands and faults: outputs and state equal the oracle's, recovery gives the longest prefix the disk holds, and no more is lost than the policy allows (property) | `test/sim/sim.prop.test.ts` > "the durable exchange keeps its promises under every seeded mix of commands and faults" |
+| S2 | The same seed gives the same run, line by line (property) | `test/sim/sim.prop.test.ts` > "the same seed gives the same run, line by line" |
+| S3 | A longer plan of a seed starts with the shorter one | `test/sim/plan.test.ts` > "a seed always gives the same plan, and a longer plan starts with the shorter one" |
+| S4 | Any part of a plan is a valid plan (property) | `test/sim/sim.prop.test.ts` > "any part of a plan is a valid plan, so dropping steps never causes a failure by itself" |
+| S5 | Shrinking keeps exactly the steps a failure needs (property) | `test/sim/sim.prop.test.ts` > "shrink keeps exactly the steps a failure needs, in order, and leaves a passing plan alone" |
+| S6 | Every fault and every output type really occurs in the runs | `test/sim/simulator.test.ts` > "every fault, every output type and recoveries from a snapshot occur within a few seeds" |
+| S7 | The simulator reports one lost event more than the policy allows | `test/sim/simulator.test.ts` > "one event more lost than the policy allows" |
+| S8 | A flipped bit excuses only the damaged record and those after it | `test/sim/simulator.test.ts` > "lost events next to a flipped bit: only the damaged record and those after it are excused" |
 
 ## Trading phase and closing auction rules
 
