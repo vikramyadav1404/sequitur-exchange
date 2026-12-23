@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "./components/Bits.js";
 import { findServer, join, operatorKey, RemoteSession } from "./exchange/remote.js";
 import { LiveSession, loadSampleCheckpoints, loadSampleEvents, type MarketView } from "./exchange/session.js";
@@ -35,17 +35,29 @@ const TABS: readonly (readonly [Tab, string])[] = [
   ["real", "Real data"],
 ];
 
-/** The server's market for this trader. Starts again with an empty copy if the old one can't go on. */
-function useRemoteSession(trader: string | undefined, onRefused: (why: string) => void): RemoteSession | undefined {
+type Remote = { readonly session: RemoteSession | undefined; readonly stuck: string | undefined };
+
+/**
+ * The server's market for this trader. If the copy can't go on, a new one starts with an empty market. If that one stops at
+ * the same event, trying again would not help: `stuck` says why (D60).
+ */
+function useRemoteSession(trader: string | undefined, onRefused: (why: string) => void): Remote {
   const [session, setSession] = useState<RemoteSession | undefined>();
+  const [stuck, setStuck] = useState<string | undefined>();
   const [round, setRound] = useState(0);
+  const stoppedAt = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (trader === undefined) return;
     const stop = new AbortController();
+    const broken = (why: string, event?: number) => {
+      if (event !== undefined && event === stoppedAt.current) return setStuck(why);
+      stoppedAt.current = event;
+      setRound((n) => n + 1);
+    };
     void join(trader).then((r) => {
       if (stop.signal.aborted) return;
       if (!r.ok) return onRefused(r.error);
-      const next = new RemoteSession(r.value, operatorKey(), () => setRound((n) => n + 1));
+      const next = new RemoteSession(r.value, operatorKey(), broken);
       setSession(next);
       return next.follow(stop.signal);
     });
@@ -54,7 +66,22 @@ function useRemoteSession(trader: string | undefined, onRefused: (why: string) =
       setSession(undefined);
     };
   }, [trader, round]);
-  return session;
+  return { session, stuck };
+}
+
+function Stuck({ why }: { why: string }) {
+  return (
+    <div className="page">
+      <section className="panel stuck" role="alert">
+        <h2>This page can't go on</h2>
+        <p>Its copy of the market stopped: {why}.</p>
+        <p className="muted">Maybe the server has been updated since this page was loaded. Your orders are on the server, not in this page.</p>
+        <button type="button" className="btn primary" onClick={() => location.reload()}>
+          Load this page again
+        </button>
+      </section>
+    </div>
+  );
 }
 
 /** Where the market is, and if this page is up to date with it. */
@@ -62,7 +89,12 @@ function MarketStatus({ session }: { session: MarketView }) {
   useSyncExternalStore(session.subscribe, session.version);
   if (!(session instanceof RemoteSession)) return <span className="market-status" title="There is no server behind this page">only in this tab</span>;
   const { connection, behind, online } = session;
-  const text = connection === "lost" ? "connection lost, trying again" : connection === "connecting" ? "connecting" : behind > 0 ? `catching up, ${behind} events to go` : `live, ${online} online`;
+  const text = {
+    connecting: "connecting",
+    lost: "connection lost, trying again",
+    stopped: "stopped",
+    live: behind > 0 ? `catching up, ${behind} events to go` : `live, ${online} online`,
+  }[connection];
   return (
     <span className={`market-status ${connection === "live" ? "ok" : "wait"}`} role="status">
       <span className="market-dot" aria-hidden="true" />
@@ -88,7 +120,7 @@ export function App() {
   // Without a server there is one exchange per tab, started from the sample log so the book has liquidity.
   const own = useMemo(() => (shared === false ? new LiveSession(sampleEvents) : undefined), [shared, sampleEvents]);
   const remote = useRemoteSession(shared === true ? trader : undefined, (why) => enter(undefined, why));
-  const session = own ?? remote;
+  const session = own ?? remote.session;
 
   if (trader === undefined) return <Login shared={shared === true} refused={refused} onEnter={enter} />;
   if (shared === undefined) return null; // for a moment, until it is known which market this trader is in
@@ -123,7 +155,8 @@ export function App() {
         </div>
       </header>
       <main>
-        {tab === "trade" && session && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} />}
+        {tab === "trade" && remote.stuck !== undefined && <Stuck why={remote.stuck} />}
+        {tab === "trade" && remote.stuck === undefined && session && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} />}
         {tab === "replay" && <Replay sampleEvents={sampleEvents} sampleCheckpoints={sampleCheckpoints} />}
         {tab === "crash" && <CrashTest />}
         {tab === "real" && <RealData />}

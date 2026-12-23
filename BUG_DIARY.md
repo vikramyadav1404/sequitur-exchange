@@ -172,6 +172,16 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Covered by**: tried in a browser: a double click, and Enter twice, are one order; two clicks with a pause are two. There
   is no test in this repository, because browser tests would need another development dependency.
 
+## B13 - REAL: a page that was older than its server asked for the whole log, over and over
+- **Found by**: leaving a page open, putting a newer server in the place of the old one, and counting the requests.
+- **Effect**: the page could not read the new kind of line, started again with an empty copy, came to the same line, and so on
+  without a pause. The trader saw a market that flickered, and the server got request after request.
+- **Root cause**: "this copy can't go on" was always answered with a new copy. That helps if the server has another log now,
+  but not if the page is what does not fit.
+- **Fix**: if the second copy fails at the same event, the page stops and asks to be loaded again (D60).
+- **Covered by**: tried in a browser with a log that this version can't read: no further request, the reason is shown, and
+  loading the page again helps. There is no test in this repository, for the same reason.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
