@@ -2,7 +2,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { deliver, GIVE_UP_MS, newRef, TRY_MS, verdict, type Answer, type Outcome } from "../../src/server/sender.js";
+import { compose, deliver, GIVE_UP_MS, newRef, TRY_MS, verdict, type Answer, type Outcome } from "../../src/server/sender.js";
 import { BURST, type Market } from "../../src/server/market.js";
 import { START, type LogReply } from "../../src/server/protocol.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -40,12 +40,14 @@ async function sendWith(tries: (() => Promise<Answer>)[], inLog: (clock: Jumping
   const at: number[] = [];
   const aborted: boolean[] = [];
   let silences = 0;
-  const post = (signal: AbortSignal) => {
+  const message = compose({ type: "Cancel", orderId: 7 });
+  const post = (text: string, signal: AbortSignal) => {
+    expect(JSON.parse(text)).toEqual({ type: "Cancel", orderId: 7, ref: message.ref }); // the same ref every time
     const n = at.push(clock.ms - start) - 1;
     signal.addEventListener("abort", () => (aborted[n] = true));
     return (tries[n] ?? tries.at(-1) ?? (() => never))();
   };
-  const outcome = await clock.run(deliver({ post, inLog: inLog(clock), onSilence: () => silences++, clock }));
+  const outcome = await clock.run(deliver({ message, post, inLog: inLog(clock), onSilence: () => silences++, clock }));
   return { outcome, at, aborted, silences, took: clock.ms - start };
 }
 
@@ -145,9 +147,9 @@ async function live(clicks: readonly Click[], change: Change = {}) {
   const all = (async () => {
     for (const [i, { wait, kind, fates, log, powerCut }] of clicks.entries()) {
       await clock.sleep(wait);
-      const own = `click-${i}`;
       const command = kind === "bad" ? buy(0, 1) : kind === "amend" ? { type: "Amend", orderId: 1, newQty: 1 + (i % 9) } : buy(60 + i, 1);
-      const body = change.noRefs === true ? command : { ...command, ref: own };
+      const message = compose(command);
+      const own = message.ref;
       if (powerCut !== undefined) {
         later(powerCut, () => {
           fs.crash(() => 0);
@@ -156,7 +158,9 @@ async function live(clicks: readonly Click[], change: Change = {}) {
         later(powerCut + 700, () => (market = openMarket(fs, clock)));
       }
       let n = 0;
-      const post = async (): Promise<Answer> => {
+      const post = async (text: string): Promise<Answer> => {
+        const { ref: sent, ...rest } = JSON.parse(text) as { ref: string };
+        const body = change.noRefs === true ? rest : { ...rest, ref: sent };
         const { there, twice, back, instead } = fates[n++ % fates.length] as Click["fates"][number];
         if (twice !== undefined) later(twice, () => void arrive(body));
         if (there !== undefined && there > TRY_MS) later(there, () => void arrive(body)); // too late for an answer
@@ -170,7 +174,7 @@ async function live(clicks: readonly Click[], change: Change = {}) {
         throw new Error("the connection was closed");
       };
       const inLog = log === undefined ? never : clock.sleep(log).then(() => logged().find((e) => e.ref === own)?.seq ?? never);
-      told.push({ ref: own, outcome: await deliver({ post, inLog, onSilence: () => {}, clock }) });
+      told.push({ ref: own, outcome: await deliver({ message, post, inLog, onSilence: () => {}, clock }) });
     }
   })();
   await clock.run(all);

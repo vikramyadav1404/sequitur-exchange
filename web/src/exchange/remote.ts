@@ -6,7 +6,7 @@ import type { EngineState } from "../../../src/engine/engine.js";
 import { err, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
 import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
-import { deliver, newRef, type Answer } from "../../../src/server/sender.js";
+import { compose, deliver, type Answer } from "../../../src/server/sender.js";
 import { MarketView, type HistoryEntry, type OnItsWay } from "./session.js";
 
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
@@ -138,14 +138,13 @@ export class RemoteSession extends MarketView {
     if (this.onItsWay !== undefined) return err("Another command is still on its way.");
     const { orderId, participant, ...rest } = { orderId: undefined, participant: undefined, ...command };
     const body = participant === undefined && orderId !== undefined ? { ...rest, orderId } : rest; // the server numbers new orders
-    const ref = newRef();
-    const message = JSON.stringify({ ...body, ref });
-    const inLog = new Promise<number>((found) => (this.waitsFor = { ref, found }));
+    const message = compose(body);
+    const inLog = new Promise<number>((found) => (this.waitsFor = { ref: message.ref, found }));
     try {
       for (;;) {
         this.show(command, "sending");
-        const post = (signal: AbortSignal) => this.post(message, signal);
-        const outcome = await Promise.race([deliver({ post, inLog, onSilence: () => this.show(command, "asking again"), clock }), this.ended]);
+        const post = (text: string, signal: AbortSignal) => this.post(text, signal);
+        const outcome = await Promise.race([deliver({ message, post, inLog, onSilence: () => this.show(command, "asking again"), clock }), this.ended]);
         if (outcome === "ended") return err("The page had to load the market again. The event log shows if this got there.");
         if (outcome.kind === "logged") return this.entry(outcome.seq);
         if (outcome.kind === "refused") return err(outcome.error);
@@ -173,8 +172,8 @@ export class RemoteSession extends MarketView {
   }
 
   /** Send the command once. Throws if there is no answer, or one that is not from the server, like the error page of a tunnel. */
-  private async post(message: string, signal: AbortSignal): Promise<Answer> {
-    const res = await fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(), body: message, signal });
+  private async post(text: string, signal: AbortSignal): Promise<Answer> {
+    const res = await fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(), body: text, signal });
     const body = (await res.json()) as OrderReply | Problem;
     if ("lines" in body) this.take(body);
     return { status: res.status, body };

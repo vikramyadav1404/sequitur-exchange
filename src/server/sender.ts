@@ -20,9 +20,18 @@ const PAUSE_MS = [500, 4_000] as const;
 /** After this time nothing is sent any more: a much later order may not be what its sender wants. */
 export const GIVE_UP_MS = 10_000;
 
+/** A command as it goes over the network. It keeps its ref, however often it is sent. */
+export type Message = { readonly ref: string; readonly text: string };
+
+export function compose(command: object): Message {
+  const ref = newRef();
+  return { ref, text: JSON.stringify({ ...command, ref }) };
+}
+
 export type Delivery = {
-  /** Send the command once. Rejects if there is no answer. It should stop waiting when `signal` is aborted. */
-  readonly post: (signal: AbortSignal) => Promise<Answer>;
+  readonly message: Message;
+  /** Send the text once. Rejects if there is no answer. It should stop waiting when `signal` is aborted. */
+  readonly post: (text: string, signal: AbortSignal) => Promise<Answer>;
   /** Resolves with the seq of the command when it is seen in the log, which is an answer, too. */
   readonly inLog: Promise<number>;
   /** Called whenever a try has brought nothing for sure. */
@@ -30,8 +39,8 @@ export type Delivery = {
   readonly clock: { now(): number; sleep(ms: number): Promise<void> };
 };
 
-/** Send a command until it is known what has become of it, or until it is too late to send it. */
-export async function deliver({ post, inLog, onSilence, clock }: Delivery): Promise<Outcome> {
+/** Send a command until it is known what has become of it, or until it is too late to send it. It can be called again. */
+export async function deliver({ message, post, inLog, onSilence, clock }: Delivery): Promise<Outcome> {
   const seen = inLog.then((seq): Outcome => ({ kind: "logged", seq }));
   const until = clock.now() + GIVE_UP_MS;
   let pause: number = PAUSE_MS[0];
@@ -40,7 +49,7 @@ export async function deliver({ post, inLog, onSilence, clock }: Delivery): Prom
     if (left <= 0) return { kind: "not known" };
     const gone = new AbortController();
     const late = clock.sleep(Math.min(TRY_MS, left)).then(() => undefined);
-    const outcome = await Promise.race([seen, post(gone.signal).then(verdict, () => undefined), late]);
+    const outcome = await Promise.race([seen, post(message.text, gone.signal).then(verdict, () => undefined), late]);
     gone.abort();
     if (outcome !== undefined) return outcome;
     onSilence();
