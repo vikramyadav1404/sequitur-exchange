@@ -15,7 +15,10 @@
     "bench": "npm run build --silent && node dist/cli/bench.js",
     "sim": "npm run build --silent && node dist/cli/sim.js",
     "tla": "node scripts/tla.mjs",
-    "lobster": "npm run build --silent && node dist/cli/lobster.js"
+    "lobster": "npm run build --silent && node dist/cli/lobster.js",
+    "ocaml:test": "dune test --root ocaml",
+    "ocaml:diff": "npm run build --silent && dune build --root ocaml && node dist/cli/ocamlDiff.js",
+    "ocaml:mutants": "npm run build --silent && node scripts/ocaml-mutants.mjs"
   },
   "license": "MIT",
   "devDependencies": {

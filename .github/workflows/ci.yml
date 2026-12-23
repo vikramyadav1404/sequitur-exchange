@@ -20,3 +20,19 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+  ocaml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2.1
+          opam-pin: false
+      - run: npm ci
+      - run: opam install ./ocaml --deps-only --yes
+      - run: opam exec -- npm run ocaml:test
+      - run: opam exec -- npm run ocaml:diff -- --logs 1000
