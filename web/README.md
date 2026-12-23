@@ -3,7 +3,7 @@
 A browser front end for the engine in `../src`. It imports the engine, order book, feed and replay code directly; nothing is reimplemented.
 
 - **Sign in**: name only. There is no server and no password; the name labels your orders in this tab.
-- **Trade**: the exchange starts from `examples/sample.ndjson`, then you place limit, market and IOC orders as new events. The book is rebuilt from the public market-data feed; the queue at a price is the engine's own view.
+- **Trade**: the exchange starts from `examples/sample.ndjson`, then every order, amend, cancel and phase change is a new event. The book is rebuilt from the public market-data feed; the queue at a price is the engine's own view. The page also shows the market phase with the closing auction, and the positions of every trader.
 - **Replay & verify**: step through the sample log, see the book and state hash at any seq, and verify every checkpoint against `examples/sample.checkpoints.ndjson`. You can also load your own log and checkpoint files.
 - **Crash test**: the simulator of `npm run sim`, step by step, with the simulated disk after every step. One fix in recovery can be undone to see the bug come back.
 - **Real data**: the comparison of `npm run lobster`, row by row, with the hand-written example or with two real LOBSTER files that you choose.

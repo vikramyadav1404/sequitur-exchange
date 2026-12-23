@@ -158,7 +158,6 @@ Resting orders are hashed as `[id, qty, participant]`: the owner of an order cha
 Any later change to the hash format follows the same rule: rename the current file to the next free
 `.vN.` name, regenerate with the CLI, record it here.
 
-
 ## D24 - Expect-style stories and a checked SPEC.md
 - `test/support/story.ts` prints, after each command, the command, one line per output and the
   rendered book; pipeline stories also print feed messages and a 12-char hash prefix. Inline
@@ -173,7 +172,7 @@ Any later change to the hash format follows the same rule: rename the current fi
 `src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`; never `src/reference` (the oracle).
 New core code was added to the list as it was written: `src/risk`, `src/projection`,
 `src/storage` (not `nodeFs.ts`, the thin `node:fs` adapter), `src/exchange/durableExchange.ts`,
-`src/auction`. CLIs, the benchmark workload and the web app are not mutated.
+`src/auction`, `src/sim`, `src/adapters`. CLIs, the benchmark workload and the web app are not mutated.
 - The Vitest runner works with Vitest 5 (its peer range is `vitest >= 2`).
 - No `@stryker-mutator/typescript-checker`: TypeScript 7 (the native compiler) has no JS compiler API
   (`createProgram`/`createSolutionBuilder` are undefined), which the checker needs. Without it, mutants
@@ -430,7 +429,7 @@ measure instead. A test checks the workload is reproducible and gives identical 
 sorted array, the ladder and the reference book.
 
 ## D47 - The web app uses every engine feature through the same commands
-`web/` offers what the engine already had: FOK, post-only, the STP mode, amend, phase
+`web/` offers what the engine has: FOK, post-only, the STP mode, amend, phase
 changes (with the auction's reference price and band, and the random close's seed and window), the
 auction view and a positions panel. Nothing is reimplemented: the ticket builds the same domain
 commands with the same validating constructors (`buildCommand`, `amendCommand`, `phaseCommand` in
@@ -438,11 +437,8 @@ commands with the same validating constructors (`buildCommand`, `amendCommand`, 
 `indicative(state)` during the auction, and folds positions with `PositionProjection`. The STP
 field is written only when it is not the default, so default orders look the same in the log as
 before. The page keeps its log in memory (D37), so a reload starts again from the sample log.
-`docs/media/demo.gif` was not re-recorded.
-CI (`ci.yml`) already ran typecheck, all tests, the sample replay verify and the web typecheck and
-build on every push; it is unchanged. Mutation testing stays a manual workflow (D25). The Pages
-workflow builds `web/` alone, without the root `node_modules`; the new code keeps that working
-(the benchmark's `hdr-histogram-js` is imported only by `src/cli/bench.ts`).
+The Pages workflow builds `web/` alone, without the root `node_modules`. That works because the core has
+no runtime dependencies: the benchmark's `hdr-histogram-js` is imported only by `src/cli/bench.ts`.
 
 ## D48 - Deterministic simulation of the durable exchange
 `npm run sim` runs the real `DurableExchange` on a simulated disk. One seed decides everything: the

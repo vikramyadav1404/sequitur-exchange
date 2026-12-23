@@ -185,4 +185,4 @@ looks like its description.
 
 No single method found all of them. One came from mutation testing, one from a new invariant, five from the
 simulator, two from the second language and one from the first real file. [The diary](../BUG_DIARY.md) has each of them with a small
-example. 
+example.

@@ -1,9 +1,17 @@
 # Mutation testing summary
 
 Command: `npm run test:mutation` (Stryker 10.2.0, Vitest runner, `perTest` coverage, no TypeScript checker - D25).
-Mutated: `src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`. The full HTML report is
-written to `reports/mutation/` (gitignored). Every mutant that is not killed is explained in
-`docs/mutation-notes.md` (all remaining ones are equivalent or unreachable guards).
+It mutates the files that `stryker.config.json` lists. The full HTML report is written to `reports/mutation/`
+(gitignored).
+
+Every table is the record of one run, made when the code in it was new. Files have grown since, so a run today
+gives other counts. What such a run left alive is explained in `docs/mutation-notes.md`, in the section about that
+code: the remaining mutants are equivalent or unreachable guards.
+
+## The first version of the book, the engine, the log, replay and the L2 feed
+
+What these files got later (amend, self-match prevention, the auction, checksums, the level index) has its own
+sections in the notes, but no table here.
 
 | File | Killed | Timed out | Survived | No coverage |
 |---|---|---|---|---|
@@ -30,7 +38,6 @@ the simulation section of `docs/mutation-notes.md`.
 | `src/sim/commands.ts` | 132 | 0 | 1 | 3 |
 | `src/sim/plan.ts` | 80 | 0 | 0 | 2 |
 | `src/sim/rand.ts` | 23 | 0 | 0 | 0 |
-| `src/sim/shrink.ts` | 22 | 14 | 1 | 0 |
 | `src/sim/simFs.ts` | 21 | 0 | 0 | 0 |
 | `src/sim/simulator.ts` | 275 | 0 | 5 | 2 |
 | `src/storage/recovery.ts` | 51 | 0 | 1 | 2 |

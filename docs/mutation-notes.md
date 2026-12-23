@@ -1,8 +1,9 @@
 # Mutation testing notes
 
 How to run: `npm run test:mutation` (Stryker + Vitest runner, config in `stryker.config.json`).
-Mutated: `src/book`, `src/engine`, `src/log`, `src/replay`, `src/marketdata`.
+Mutated: the core; the list is in `stryker.config.json`.
 Not mutated: `src/reference` (it is the oracle the real book is tested against).
+Each section is about the code that was new at that time, and its line numbers are the ones of that time.
 No TypeScript checker: see D25. The HTML/JSON report goes to `reports/mutation/` (gitignored);
 `reports/mutation-summary.md` is the short committed summary.
 
@@ -25,6 +26,8 @@ Each one is either a **gap** (a test was added or strengthened to kill it) or **
 | 275 | `findIndex` guard removed / message | equivalent - unreachable guard (a level in the map is always in `prices`; invariant V7 checks it) |
 
 ### src/engine/engine.ts
+| Line | Mutant | Verdict |
+|---|---|---|
 | 46 | `if (!next.ok) throw` removed | equivalent - unreachable: `event.seq` was already checked to be `lastSeq + 1` |
 
 ### src/log/eventLog.ts
@@ -44,15 +47,21 @@ Each one is either a **gap** (a test was added or strengthened to kill it) or **
 | 172 | `typeof v === "number"` -> `true` | **gap** - killed by `"orderId":"1"` (message "expected a number") |
 
 ### src/marketdata/feed.ts
+| Line | Mutant | Verdict |
+|---|---|---|
 | 55 | "a Cancel produced a Fill" guard | equivalent - unreachable by construction (a Cancel never returns a Fill; the differential test checks outputs) |
 | 72 | level sort in `diffLevels` removed / comparator changed | **gap** - through the engine, changed levels on one side already come out best-first (a sweep removes from the top, a new level appears alone). Killed by a direct `FeedPublisher.publish` test with before/after books whose changed levels are out of order |
 
 ### src/marketdata/client.ts
+| Line | Mutant | Verdict |
+|---|---|---|
 | 13, 23, 24 | `trades` list not kept | **gap** - no test read `client.trades`. Killed by "the client keeps every Trade in order" |
 | 16 | "stale:" message emptied | **gap** - killed by checking the exact stale message |
 | 37 | `isStale()` -> `true` | **gap** - killed by "a fresh client is not stale" |
 
 ### src/replay/replay.ts
+| Line | Mutant | Verdict |
+|---|---|---|
 | 34-35 | checkpoint interval validation removed / weakened | **gap** - killed by "checkpoint interval must be a positive integer" |
 | 38 | checkpoint taken after every event | **gap** - live and replay were mutated the same way, and `firstMismatch` ignores extra checkpoints. Killed by "checkpoints are taken exactly at multiples of N" |
 | 57, 62 | `outputs` of a replay wrong or not collected | **gap** - killed by "replay outputs equal the live outputs" (property) |
@@ -60,6 +69,8 @@ Each one is either a **gap** (a test was added or strengthened to kill it) or **
 | 71 | "bad log" throw removed | **gap** - killed by "replay of a bad log throws with the line numbers" |
 
 ### src/book/lifecycle.ts
+| Line | Mutant | Verdict |
+|---|---|---|
 | 22 | `resting()` error message emptied | **gap** - killed by checking the message |
 
 ## Result after the fixes

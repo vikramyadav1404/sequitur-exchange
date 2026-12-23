@@ -49,7 +49,8 @@ each planted entry lists every test that failed in the recorded run.
 
 The first run of `npm run sim`, on the code as it was then, failed on most seeds. The five causes below
 were fixed one at a time, with a run after each fix. Every sequence is the shrunk list for one seed. To see a
-bug again, undo its fix and run `npm run sim -- --seed <seed> --trace`. All five were also reproduced by
+bug again, undo its fix and run `npm run sim -- --seed <seed> --trace` (for B7 also leave `detailsHash` out of the
+file: it makes the file longer, and then the bit is flipped in another place). All five were also reproduced by
 hand on that code, without the simulator. The Crash test page of the web app can undo the fixes of B4, B5 and B6.
 
 ### B3 - REAL: the exchange went on working after a failed fsync
@@ -185,7 +186,7 @@ Not a bug in the code, but in how it was tested.
 ## P-c - PLANTED: crossing check uses `<` instead of `<=` (and `>` instead of `>=`)
 - **Changed**: `newOrder()` in the real book only: a limit taker crosses only if the maker price is
   strictly better than its limit (the shared `crosses()` was left alone so the reference stays right).
-- **Caught by**: 28 tests, among them the differential property, the invariant property
+- **Caught by**: many tests, among them the differential property, the invariant property
   (`crossed book`), scenarios 3, 5, 6, 8, 9, 12, 14, 16, market/IOC 7, and the stories at the price boundary.
 - **Minimal sequence**: `buy(#1, 96, 1)`, `sell(#2, 96, 1)` -> real: `[Accepted]`, reference:
   `[Accepted, Fill #1 <- #2 1@96]`.
@@ -193,7 +194,7 @@ Not a bug in the code, but in how it was tested.
 
 ## P-d - PLANTED: removeNode leaves the id in byId
 - **Changed**: `removeNode()`: removed `this.byId.delete(node.orderId);`.
-- **Caught by**: 15 tests: differential, invariants (V8), clone, engine purity, replay, feed
+- **Caught by**: the differential property, the invariants (V8), clone, engine purity, replay, the feed
   properties, scenario 14, and the sample-log checkpoint tests.
 - **Minimal sequence**: `buy(#1, 95, 1)`, `cancel(#1)` -> `id map has #1 but it is not resting`;
   with one more `cancel(#1)` the stale node is unlinked again and the book throws
@@ -249,5 +250,4 @@ Not a bug in the code, but in how it was tested.
   value in it).
 - **Fix**: revert.
 
-All planted bugs were caught; no planted bug went unnoticed, so no new gap was logged here
-(the gaps found by mutation testing are in `docs/mutation-notes.md`).
+All planted bugs were caught. The gaps that mutation testing found are in `docs/mutation-notes.md`.
