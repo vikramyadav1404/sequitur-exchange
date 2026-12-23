@@ -6,6 +6,8 @@
 //   GET  /api/log?after=120&crc=cbf43926    -> {"lines":["{\"v\":3,\"seq\":121,...}",...],"last":123,"online":2,"check":{...}}
 //   POST /api/orders?after=120&crc=cbf43926 -> the same and "seq", the place of this command in the log
 //        {"type":"NewLimit","side":"Buy","price":100,"qty":5}   {"type":"Cancel","orderId":7}   (fields as in the log)
+//        With "ref":"k7Qz", a number of the sender's own, the same command can be sent again if the answer got lost: it is
+//        in the log only once, and the answer has the seq of the first one (D59).
 //
 // `after` and `crc` name the last event that the client has; /api/log answers at once if there are newer ones, and
 // otherwise waits for the next one, up to WAIT_MS. So a client that asks again and again sees every event exactly once,
@@ -33,6 +35,7 @@ const STATUS: Record<Why, number> = {
   "not allowed": 403,
   "unknown order": 404,
   taken: 409,
+  used: 409,
   "other log": 409,
   "too fast": 429,
   full: 503,

@@ -1,0 +1,9 @@
+{"v":3,"seq":1,"ts":1766500000250,"command":{"type":"ConfigSet","config":{"collarTicks":20,"maxOrderQty":100,"maxAbsPosition":1000,"overrides":[{"participant":"House maker","maxAbsPosition":1000000000},{"participant":"House taker","maxAbsPosition":1000000000}]}},"crc":"0a0fa68a"}
+{"v":3,"seq":2,"ts":1766500000750,"command":{"type":"NewLimit","orderId":1,"participant":"Asha","side":"Buy","price":99,"qty":5},"crc":"36e6c4d9"}
+{"v":3,"seq":3,"ts":1766500001250,"command":{"type":"NewLimit","orderId":2,"participant":"Asha","side":"Buy","price":98,"qty":7},"crc":"30475133"}
+{"v":3,"seq":4,"ts":1766500001750,"command":{"type":"NewLimit","orderId":3,"participant":"Ravi","side":"Sell","price":101,"qty":4},"crc":"41d13f3a"}
+{"v":3,"seq":5,"ts":1766500002250,"command":{"type":"NewLimit","orderId":4,"participant":"Ravi","side":"Sell","price":102,"qty":6},"crc":"1ed88f6a"}
+{"v":3,"seq":6,"ts":1766500002750,"command":{"type":"NewIOC","orderId":5,"participant":"Asha","side":"Buy","price":101,"qty":3},"crc":"dbcfebc1"}
+{"v":3,"seq":7,"ts":1766500003250,"command":{"type":"Amend","orderId":4,"newQty":2},"crc":"d4e4d476"}
+{"v":3,"seq":8,"ts":1766500003750,"command":{"type":"Cancel","orderId":2},"crc":"28c8697c"}
+{"v":3,"seq":9,"ts":1766500004250,"command":{"type":"NewLimit","orderId":6,"participant":"Ravi","side":"Sell","price":103,"qty":101},"crc":"7708a128"}

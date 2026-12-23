@@ -11,14 +11,17 @@ export type LogReply = {
   readonly online: number; // traders who are connected
 };
 
-/** `seq` is the place that the command got in the log; the engine's answer to it is computed from the lines. */
+/**
+ * `seq` is the place that the command has in the log; the engine's answer to it is computed from the lines. If the same
+ * command came before with the same ref, it is the place of the first one (D59).
+ */
 export type OrderReply = LogReply & { readonly seq: number };
 
 export type JoinReply = { readonly participant: string; readonly token: string };
 export type StatusReply = { readonly market: "sequitur"; readonly last: number; readonly online: number };
 
 /** Why something was refused. */
-export type Why = "bad request" | "not signed in" | "not allowed" | "taken" | "unknown order" | "too fast" | "full" | "other log" | "stopped";
+export type Why = "bad request" | "not signed in" | "not allowed" | "taken" | "used" | "unknown order" | "too fast" | "full" | "other log" | "stopped";
 export type Problem = { readonly why: Why; readonly error: string };
 
 /** The last event that a client has. The checksum tells the server if it is really an event of this log. */

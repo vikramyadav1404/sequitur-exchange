@@ -349,17 +349,20 @@ One market for everybody who opens the page. The server is the durable exchange 
 
 1. **Orders** go to `POST /api/orders`. The server checks who sends them and whose order is cancelled or amended, numbers
    new orders, and hands the command to the exchange: log it, fsync, then apply. Everything else is the engine's answer.
-2. **Every browser is a replica.** It gets the log, line by line as it is in the file, and replays it through the same
+2. **An order that is sent twice is still one order**, if it has a `ref`: a number that its sender chose. The log keeps it.
+   When the same command comes again with it, nothing happens, and the answer names the place of the first one, also after a
+   restart. So after a lost answer a client can simply ask again. (D59)
+3. **Every browser is a replica.** It gets the log, line by line as it is in the file, and replays it through the same
    engine (`src/server/replica.ts`). So the book, the queue, the positions and the chart come from the code that also runs
    without a server. The server adds its state hash now and then, and the page shows after which event both were equal.
-3. **New events come by long poll.** `GET /api/log?after=<seq>&crc=<its checksum>` answers at once if there are newer
+4. **New events come by long poll.** `GET /api/log?after=<seq>&crc=<its checksum>` answers at once if there are newer
    events and otherwise waits for the next one. Every request says where the client is, so after a lost connection it goes
    on from there, and no event is missed or applied twice.
-4. **Names**: whoever takes a name first has it. The answer is a token (an HMAC of the name) that later requests carry.
+5. **Names**: whoever takes a name first has it. The answer is a token (an HMAC of the name) that later requests carry.
    There are no passwords.
-5. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
+6. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
    Try it: kill it while you trade, and start it again.
-6. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
+7. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
    alone finds a market. They are seeded, and their orders are in the log like all others. `npm run serve -- --no-house`
    leaves them out, so that they do not take an order that was meant for somebody else.
 

@@ -307,6 +307,11 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N21 | The number of clients that wait at a time is limited | `test/server/http.test.ts` > "only so many clients can wait at a time" |
 | N22 | The ones who wait are told when another trader comes | `test/server/market.test.ts` > "the ones who wait are told when somebody comes, but not that somebody is still there" |
 | N23 | A client that does not know how many traders there are, for example after a lost connection, gets an answer at once | `test/server/http.test.ts` > "the answer also comes at once if the client does not know how many traders there are" |
+| N24 | A command with a ref is in the log at most once, and every repeat gets the seq of the first one, whatever is sent and whenever the power goes (property) (D59) | `test/server/refs.test.ts` > "whatever several traders send, whenever they repeat it, and when the power goes: a ref is in the log at most once, and every repeat gets the seq of the first one (property)" |
+| N25 | That is so for every kind of command, also if the engine's answer was a rejection (D59) | `test/server/refs.test.ts` > "with the same ref: nothing happens, and the answer is the seq of the first one, for every kind of command" |
+| N26 | A ref can't be used for another command; the ones of other traders and of refused commands are free (D59) | `test/server/refs.test.ts` > "another command with the same ref is refused, but a ref of somebody else is free, and so is the one of a refused command" |
+| N27 | A repeat gets its answer also after a power cut, and also when the limit is reached (D59) | `test/server/refs.test.ts` > "gets its answer also after a power cut, and also when the limit is reached" |
+| N28 | A market from before there were refs opens with all its orders, names and tokens (D59) | `test/server/refs.test.ts` > "opens with all its orders, names and tokens, and goes on" |
 
 ## Documentation
 

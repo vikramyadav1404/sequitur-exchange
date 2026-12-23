@@ -641,9 +641,20 @@ before, with one exchange per tab.
 - **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
   connected, so that the log does not grow for nobody. It is quiet in an auction.
 
-## D59 - A number for every command, and no version cuts a newer log (extends D38 and D41)
-Whoever sends a command can give it a number of his own, the ref. The log keeps it, so a command that comes twice can be
-recognised, also after a restart.
+## D59 - A number for every command, and no version cuts a newer log (extends D38, D41 and D58)
+If the server's answer to an order gets lost, the sender can't know whether the order is in the market. Sending it again
+could make two orders of it. So whoever sends a command can give it a number of his own, the ref. The log keeps it, and a
+command that comes twice is recognised, also after a restart.
+- **The same ref and the same command: nothing happens**, and the answer names the place of the first one in the log. The
+  same ref with another command is refused (`used`). Refs of two traders have nothing to do with each other.
+- **The ref is looked up before anything can refuse**, also before the limit on commands per second. A trader must not be told
+  "refused" about an order that is in the market.
+- **Cancel and Amend can have a ref, too.** The new quantity of an Amend is what is left after it (D29). Sent twice, with a
+  partial fill in between, it would bring lots back that are already traded.
+- **A number for every command, not a counter for every trader.** With a counter the server would only have to remember the
+  highest number of each trader. But a trader can have two windows open, and both would count on from the same number.
+- **Refs are kept as long as the log**, because they are in it. The memory for them grows with the log, like the rest of
+  the server's (D58).
 - **The ref is a field of the record, next to the command.** It says something about the sending, not about the order. So the
   engine never sees it, and books, snapshots, state hashes and checkpoint files are as before.
 - **The log version stays 3.** The field is only written when there is a ref, so old lines keep their bytes, as with the

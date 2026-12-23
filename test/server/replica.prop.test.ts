@@ -8,18 +8,12 @@ import type { LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import type { Command, ParticipantId } from "../../src/domain/types.js";
+import type { ParticipantId } from "../../src/domain/types.js";
 import { commandsArb } from "../gen/commands.js";
-import { join, ManualClock, openMarket } from "../support/server.js";
+import { bodyOf, join, ManualClock, openMarket } from "../support/server.js";
 
 const runs = Number(process.env["PROP_RUNS"] ?? 100);
 
-/** The command as its trader would send it. `ids` maps the order ids of the generator to the ones of the server. */
-function bodyOf(c: Command, ids: Map<number, number>): object {
-  if (c.type === "Cancel" || c.type === "Amend") return { ...c, orderId: ids.get(c.orderId) ?? 0 };
-  const { orderId: _id, participant: _who, ...rest } = c;
-  return rest;
-}
 
 /** Ask once, as a client does: everything new, at most `atMost` events of it. */
 function ask(m: Market, copy: Replica, atMost = Infinity): LogReply {

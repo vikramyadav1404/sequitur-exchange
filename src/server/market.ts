@@ -6,15 +6,16 @@
 //   - who it is: a name belongs to whoever took it first (src/server/names.ts);
 //   - whose order it is: only its owner can cancel or amend it (the engine lets anybody, D19);
 //   - the id: the server numbers new orders;
+//   - how often: a command that comes again with the same ref is not a new one (D59);
 //   - how much: a limit on commands per trader and second.
 // Everything else (prices, quantities, risk limits, phases) is the engine's answer, and it is in the log.
 
 import { phaseName } from "../auction/phase.js";
 import { DurableExchange } from "../exchange/durableExchange.js";
-import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, type Durability } from "../log/eventLog.js";
+import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Durability } from "../log/eventLog.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { participantId, type OrderId, type ParticipantId, type PhaseName } from "../domain/types.js";
+import { participantId, ref, type EngineCommand, type OrderId, type ParticipantId, type PhaseName } from "../domain/types.js";
 import type { FileSystem } from "../storage/fs.js";
 import { loadKey, Names } from "./names.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
@@ -58,6 +59,9 @@ export type MarketOptions = {
 
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
 const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet"];
+/** All operators together count as one more sender. No trader can have this name. */
+const OPERATOR = "";
+const refKey = (sender: string, ref: string): string => `${sender}/${ref}`; // no name has a "/"
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
 export class Market {
@@ -70,6 +74,8 @@ export class Market {
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
   /** In lower case: "vikram" and "Vikram" would look like the same trader. */
   private readonly taken = new Set<string>();
+  /** The seq of every command that came with a ref, by sender and ref. */
+  private readonly refs = new Map<string, number>();
   private nextId = 1;
   private closed = false;
 
@@ -90,6 +96,7 @@ export class Market {
     const { events, state } = exchange.recovered;
     this.lines = events.map(encodeEvent);
     for (const { command } of events) if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
+    for (const e of events) if (e.ref !== undefined) this.refs.set(refKey(this.senderOf(e.command), e.ref), e.seq);
     for (const [, owner] of state.book.ownerList()) this.taken.add(owner.toLowerCase());
     for (const name of [LEGACY_PARTICIPANT, HOUSE.maker, HOUSE.taker]) this.taken.add(name.toLowerCase());
   }
@@ -130,30 +137,59 @@ export class Market {
 
   // ---------- commands ----------
 
-  /** A command as a client sends it: the fields of the log, but a new order has no orderId and no participant. Returns its seq. */
-  submit(who: ParticipantId, body: unknown, operator = false): Answer<number> {
+  /**
+   * A command as a client sends it: the fields of the log, but a new order has no orderId and no participant. Returns its
+   * seq. It may have a ref, a number of the sender's own. If the same command comes again with it, nothing happens, and the
+   * answer is the seq of the first one, whatever has changed since then (D59).
+   */
+  submit(who: ParticipantId, sent: unknown, operator = false): Answer<number> {
     if (this.closed) return refuse("stopped", "the server is closing");
-    if (!isObject(body)) return refuse("bad request", "a command is a JSON object");
+    if (!isObject(sent)) return refuse("bad request", "a command is a JSON object");
+    const { ref: given, ...body } = sent;
+    const own = "ref" in sent ? ref(given) : undefined;
+    if (own?.ok === false) return refuse("bad request", own.error);
+    const isControl = CONTROL.includes(body["type"]);
+    if (isControl && !operator) return refuse("not allowed", "only the operator of this server can do this");
+    const key = own === undefined ? undefined : refKey(isControl ? OPERATOR : who, own.value);
+    const before = key === undefined ? undefined : this.refs.get(key);
+    // This comes before the limit and everything else that can refuse: the sender must not be told "refused" about a
+    // command that is in the log.
+    if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: before } : refuse("used", "this ref belongs to another command");
+
     if (!this.withinLimit(who)) return refuse("too fast", `at most ${PER_SECOND} commands a second`);
-    let raw = body;
+    let raw: Record<string, unknown> = body;
     if (NEW_ORDERS.includes(body["type"])) {
       if ("orderId" in body || "participant" in body) return refuse("bad request", "the server gives a new order its orderId and participant");
       raw = { ...body, orderId: this.nextId, participant: who };
-    } else if (CONTROL.includes(body["type"])) {
-      if (!operator) return refuse("not allowed", "only the operator of this server can do this");
-    } else if ("orderId" in body) {
+    } else if (!isControl && "orderId" in body) {
       const owner = this.exchange.current().book.ownerOf(body["orderId"] as OrderId);
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
       if (owner !== who) return refuse("not allowed", `order ${JSON.stringify(body["orderId"])} belongs to somebody else`);
     }
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
-    const { event } = this.exchange.submit(command.value); // throws if the disk fails; then the process has to end (D39, D49)
+    const { event } = this.exchange.submit(command.value, own?.value); // throws if the disk fails; then the process has to end (D39, D49)
     if (raw !== body) this.nextId++;
     this.lines.push(encodeEvent(event));
+    if (key !== undefined) this.refs.set(key, event.seq);
     if (event.seq % CHECK_EVERY === 0) this.check();
     this.wakeAll();
     return { ok: true, value: event.seq };
+  }
+
+  /** Is event `seq` what somebody gets who sends `body`? A new order has got its orderId and participant from the server. */
+  private isCommand(seq: number, body: Record<string, unknown>): boolean {
+    const event = parseEventLine(this.lines[seq - 1] as string);
+    if (!event.ok) return false;
+    const first = event.value.command;
+    const again = parseCommand("participant" in first ? { orderId: first.orderId, participant: first.participant, ...body } : body);
+    return again.ok && JSON.stringify(again.value) === JSON.stringify(first);
+  }
+
+  /** Who sent a command of the log. Only its owner can cancel or amend an order. */
+  private senderOf(command: EngineCommand): string {
+    if ("participant" in command) return command.participant;
+    return ("orderId" in command ? this.exchange.current().book.ownerOf(command.orderId) : undefined) ?? OPERATOR;
   }
 
   private withinLimit(who: ParticipantId): boolean {

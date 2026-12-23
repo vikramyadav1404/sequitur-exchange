@@ -209,6 +209,8 @@ book and the other properties are for.
 
 `src/server` (D58) puts one `DurableExchange` behind HTTP.
 - `market.ts`: names, ownership, order ids, limits per trader, and the log as a list of lines in memory. It knows no HTTP.
+  It also knows the refs of all commands (D59): the numbers that their senders gave them. A command that comes again with
+  its ref gets the seq of the first one and does not get to the exchange. The refs are read from the log at the start.
 - `http.ts`: the calls. `GET /api/log` answers at once or waits until `market.news()` resolves: at the next event, or when
   another trader comes, so that everybody sees how many there are.
 - `replica.ts`: the client's side. Applies lines in order, skips the ones it has, and stops at a gap, a bad checksum or a
@@ -221,7 +223,8 @@ browser applies it to its own copy and asks again.
 
 | Step | Cost | Why |
 |---|---|---|
-| An order | the engine's cost, plus one fsync | ids and owners are map lookups |
+| An order | the engine's cost, plus one fsync | ids, owners and refs are map lookups |
+| An order that comes again | O(1) | one lookup, and one line of the log is compared |
 | Waking the clients | O(waiting clients) | one answer for each |
 | A client that joins | O(events so far) | it replays the log |
 | State hash for the clients | O(R + U log U) | after every `CHECK_EVERY`-th event, and for a client that joins |

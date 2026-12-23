@@ -76,6 +76,18 @@ describe("the server", () => {
     expect(status).toEqual({ market: "sequitur", last: 4, online: 1 });
   });
 
+  it("an order that is sent again with its ref is in the log once, and both answers name the same place", async () => {
+    const { base, market } = await start();
+    const c = new Client(base);
+    await c.enter("Asha");
+    const order = buy(100, 5, { ref: "k7Qz_-0" });
+    expect(await c.order(order)).toMatchObject({ seq: 2, last: 2, lines: { length: 2 } });
+    market.submit(HOUSE.maker, buy(99, 1));
+    expect(await c.order(order)).toMatchObject({ seq: 2, last: 3, lines: { length: 1 } }); // and what is new since then
+    expect(await c.order({ ...order, qty: 6 })).toEqual({ why: "used", error: "this ref belongs to another command" });
+    expect(market.last()).toBe(3);
+  });
+
   it("a client that has everything waits, and gets the next event as soon as it happens", async () => {
     const { base, market } = await start();
     const [asha, ravi] = [new Client(base), new Client(base)];
@@ -173,6 +185,7 @@ describe("the server", () => {
     const c = new Client(base);
     await c.enter("Asha");
     const auth = { ...JSON_TYPE, authorization: `Bearer ${c.token}` };
+    market.submit("Asha" as never, buy(1, 1, { ref: "a" }));
     const post = (path: string, body: string, headers: Record<string, string>) => fetch(base + path, { method: "POST", headers, body });
     /** A good request of so many bytes. */
     const padded = (o: object, bytes: number) => JSON.stringify(o).padEnd(bytes, " ");
@@ -195,6 +208,7 @@ describe("the server", () => {
       [403, "not allowed", post("/api/orders", '{"type":"PhaseChange","to":"Closed"}', { ...auth, "x-operator": "op-kez" })],
       [404, "unknown order", post("/api/orders", '{"type":"Cancel","orderId":7}', auth)],
       [409, "taken", post("/api/join", '{"name":"asha"}', JSON_TYPE)],
+      [409, "used", post("/api/orders", JSON.stringify(buy(2, 1, { ref: "a" })), auth)],
       [409, "other log", fetch(`${base}/api/log?after=1&crc=00000000`)],
       [400, "bad request", fetch(`${base}/api/log?after=-1`)],
       [400, "bad request", fetch(`${base}/api/log?after=1x&crc=00000000`)],
@@ -208,7 +222,7 @@ describe("the server", () => {
       const body = (await res.json()) as Problem;
       expect([res.status, body.why, body.error]).toEqual([status, why, error ?? expect.stringMatching(/./)]);
     }
-    expect(market.last()).toBe(1);
+    expect(market.last()).toBe(2);
     expect((await post("/api/orders", padded(buy(1, 1), 2_000), auth)).status).toBe(200); // the longest one that is allowed
   });
 
