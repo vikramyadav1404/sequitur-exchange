@@ -51,7 +51,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
-| Real market data | reads NASDAQ data in the LOBSTER format, rebuilds the book through the L3 client and compares it with the published book after every row | `npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv` | D52, D53 |
+| Real market data | reads NASDAQ data in the LOBSTER format, rebuilds the book through the L3 client and compares it with the published book after every row | `npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv` | D52, D53, D56 |
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
 | Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
@@ -323,6 +323,9 @@ npm run lobster -- <messages.csv> <orderbook.csv> --levels 5
 - `--engine` also asks for every execution whether this project's matching engine would have filled the same
   resting order. It only reports; the engine is not changed to fit.
 
+With the free sample for Amazon of 2012-06-21 (10 levels), the rebuilt book equals the published one after every row.
+What else that file showed is in D56.
+
 The repository contains only a small hand-written example. Free samples of real data are on the
 [LOBSTER website](https://php.lobsterdata.com/info/DataSamples.php); keep them outside the repository, because no
 licence there allows passing them on.
@@ -447,11 +450,11 @@ npm run dev
 
 ## Bug diary
 
-Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited
-property; B2: a limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability
-promises that broke around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found
-by the OCaml engine) and bugs planted on purpose to check that the tests catch them, each with the minimal failing
-sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
+Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited property; B2: a
+limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability promises that broke
+around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found by the OCaml engine;
+B10: the LOBSTER reader and times with too many digits, found by the first real file) and bugs planted on purpose to
+check that the tests catch them, each with the minimal failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
 
@@ -519,9 +522,9 @@ incoming order, U = order ids accepted so far.
   model says is checked by hand. It leaves out the engine and the bytes of a record ([docs/tla.md](docs/tla.md)).
 - The OCaml engine covers books, risk gate, phases, auction and reading logs. Snapshots, recovery, feeds and PnL
   exist only in TypeScript.
-- The LOBSTER reader is tested on files written from generated runs and on a small hand-written pair, not yet on a
-  real file. A file cannot show orders from before it starts, hidden orders or anything below the published
-  levels (D53).
+- The LOBSTER reader has read one real day of one stock. That day has no trading halt and no cross trade; these
+  are only tested with written files. A file cannot show orders from before it starts, hidden orders or anything
+  below the published levels (D53).
 - The simulated disk models power cuts, torn writes, failed fsyncs and flipped bits, but not a disk that
   reports success for data it did not write.
 - The web app keeps its log in memory, so a page reload starts again from the sample log.

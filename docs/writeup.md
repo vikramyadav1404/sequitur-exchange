@@ -152,11 +152,26 @@ are left who could still trade, the price was wrong.
 The auction ends at a random moment, so that nobody can plan for it. The random number comes from a seed in
 the log. A replay therefore [closes at the same event](../test/auction/rules.test.ts "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later").
 
+## Somebody else's data
+
+All of this used data that my own code had made, so it contained only what I had thought of. LOBSTER has free samples
+of real NASDAQ days: one file with every order, cancel and execution, and one with the best levels of the book after
+each of them. [An adapter](../src/adapters/lobsterRebuild.ts) rebuilds the book from the first file and compares it with the second one after every
+row.
+
+It had passed [all tests with generated files](../test/adapters/lobster.prop.test.ts "a file with little depth that starts in the middle of a run matches on every row"). The first real file stopped it in the first hour of the day: a few
+times had [more digits than the format has](../BUG_DIARY.md#b10---real-the-lobster-reader-refused-times-with-more-than-9-decimals). My generated files never did, because I had written them from the same
+description of the format as the reader. With that fixed, the book is right after every row of the day.
+[How to run it](../README.md#real-market-data) with the free sample is in the README.
+
+The file also says which order every trade filled, so I can ask whether my engine would have picked the same one.
+Nearly always it would. Where it would not, [the file does not show enough to say why](../DECISIONS.md#d56---the-first-real-lobster-file-what-it-changed-extends-d52-d53). I did not change the engine to
+fit.
+
 ## What I would do next
 
-- **Real market data.** There is [a reader for NASDAQ files](../README.md#real-market-data) in the LOBSTER format, but so far it has only read
-  files that I wrote by hand or that a [separate writer](../test/support/lobsterWriter.ts) made from the engine's own runs. A full day of
-  somebody else's data is a harder test.
+- **More real data.** One day of one stock is one file. The next one should have a trading halt, which this one does
+  not have.
 - **A disk that lies.** The simulated disk can lose data and flip bits, but it never claims a write that did
   not happen.
 - **A second machine** that follows the log and takes over. The engine is ready for it, because the log is
@@ -165,7 +180,9 @@ the log. A replay therefore [closes at the same event](../test/auction/rules.tes
 ## What I take from it
 
 Most of the bugs were not in the matching. They were in what I had taken for granted: that my lists were
-long, that two books are two opinions, that a right hash means the right file, that a number is a number.
+long, that two books are two opinions, that a right hash means the right file, that a number is a number, that a file
+looks like its description.
 
 No single method found all of them. One came from mutation testing, one from a new invariant, five from the
-simulator and two from the second language. [The diary](../BUG_DIARY.md) has each of them with a small example. 
+simulator, two from the second language and one from the first real file. [The diary](../BUG_DIARY.md) has each of them with a small
+example. 
