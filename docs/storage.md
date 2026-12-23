@@ -91,9 +91,13 @@ as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.
 ## What is not covered
 
 - **A disk that dies.** There is one copy. A backup has to be on another disk, and the design for three machines is not built (D62).
+- **A log that is gone, empty, or ends too early, before there is a snapshot that shows it.** The server writes a snapshot at every
+  normal stop and after every thousandth event. Until the first one a log without its end looks like a shorter market.
 - **A sector at the very end of the log that is wiped**, if what is missing would fit into one record: it looks like an unfinished
   write, and is cut off with a note.
 - **Somebody who changes the files on purpose.** The checksums have no key.
+- **A full disk.** Nothing is lost, but the market does not open again until there is some space: an unfinished write has to be copied
+  before it is cut off.
 - **Pages that the system drops after a failed fsync** and still shows until the next reboot (D49).
 - **A log that is too long for one string of JavaScript**, and an event with more outputs than one call can take as arguments: such a
   market can't be opened. The files are whole, and nothing is changed.

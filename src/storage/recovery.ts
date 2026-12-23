@@ -53,6 +53,7 @@ export class UnknownRecordError extends Error {}
 /** Something that was complete once is damaged or gone. Nothing was changed. */
 export class DamagedLogError extends Error {}
 
+/** The steps are above. On a real disk the caller has to hold the lock of the market (src/server/lock.ts, D64). */
 export function recover(fs: FileSystem, dir: string, { acceptLoss = false }: RecoverOptions = {}): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
   const file = fs.read(logPath);

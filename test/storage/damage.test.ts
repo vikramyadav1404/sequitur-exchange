@@ -128,6 +128,15 @@ describe("a damaged market is refused", () => {
     expect(refusal(fs)).toContain("is damaged: record 4: seq 3. No file was changed.\n  Behind the damage there are 3 good record(s), number 3 to 5.");
   });
 
+  it("a log that some tool has saved again: with Windows line ends, with a mark at its start, with an empty line at its end", () => {
+    const text = read(market(3));
+    for (const saved of [text.replaceAll("\n", "\r\n"), `\ufeff${text}`, `${text}\n`]) {
+      const fs = market(3);
+      put(fs, saved);
+      refusal(fs);
+    }
+  });
+
   it("zeros over the end of the log are damage, unless they are just the last write that did not get to the disk", () => {
     const text = read(market(9));
     const wiped = (n: number) => {

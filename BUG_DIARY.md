@@ -187,7 +187,7 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Counterexample**: 1000 confirmed events, one bit of record 10 flips. The next start kept 9 events and cut 990 undamaged ones
   out of the file, without a copy. The newest snapshot still had the whole state and was set aside. The server printed
   "9 events recovered" and went on with event 10. The same with a log that had lost its end or was gone: the snapshots proved
-  that there had been more events, and nobody was told.
+  that there had been more events, and nobody was told. A log that some tool had saved with Windows line ends was emptied.
 - **Root cause**: recovery took everything behind the first bad record for the unfinished end that a crash leaves. But every
   record is durable before the next one is written, so a good record behind a bad one proves that the bad one was
   complete once. The simulator and the TLA+ model excused all records behind a damaged one, so neither could find it.
