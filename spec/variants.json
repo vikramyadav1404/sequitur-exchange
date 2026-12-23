@@ -3,6 +3,11 @@
   { "skip": "flush-before-snapshot", "breaks": "NoSnapshotAhead" },
   { "skip": "check-records", "breaks": "NoGarbageApplied" },
   { "skip": "stop-after-failed-fsync", "breaks": "PromiseKept" },
+  { "skip": "refuse-damage", "breaks": "PromiseKept" },
+  { "skip": "tell-torn-from-damaged", "breaks": "RefusesOnlyDamage" },
+  { "skip": "keep-end", "breaks": "CutIsKept" },
+  { "skip": "fsync-kept-end", "breaks": "CutIsKept" },
+  { "skip": "look-again", "breaks": "CutIsKept" },
   { "skip": "set-stale-aside", "breaks": "StateIsTheLog" },
   { "skip": "fsync-log-on-recovery", "breaks": "PromiseKept" },
   { "skip": "fsync-directory-on-recovery", "breaks": "PromiseKept" }

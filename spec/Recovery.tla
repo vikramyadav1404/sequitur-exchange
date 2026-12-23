@@ -1,10 +1,10 @@
 ------------------------------ MODULE Recovery ------------------------------
 (***************************************************************************)
-(* The durable exchange of Sequitur (DECISIONS D37-D41, D49): one process, *)
-(* a log file and snapshot files on a disk that forgets what was not       *)
-(* fsynced. TLC tries every order of commands, snapshots, power cuts,      *)
-(* process deaths and one damaged log record, within the bounds in         *)
-(* Recovery.cfg.                                                           *)
+(* The durable exchange of Sequitur (DECISIONS D37-D41, D49, D63): one     *)
+(* process, a log file and snapshot files on a disk that forgets what was  *)
+(* not fsynced, and an operator who may accept a loss. TLC tries every     *)
+(* order of commands, snapshots, power cuts, process deaths and one        *)
+(* damaged log record, within the bounds in Recovery.cfg.                  *)
 (*                                                                         *)
 (* Events are the numbers 1, 2, 3, ... in the order they are submitted;    *)
 (* each number is used once. The engine state is the list of events that   *)
@@ -26,13 +26,15 @@ CONSTANTS
 VARIABLES
   policy,        \* the policy of this run
   \* --- the disk, twice: as the process sees it, and what a power cut can't take away
-  log,           \* log records [seq, event, good]; good = FALSE: torn or damaged, the checksum fails
+  log,           \* log records [seq, event, good, whole]; good: the checksum fits; whole: it was written to its end
   diskLog,       \* the log at its last fsync
   logName,       \* "none", "created" (by this start), "cached" (by an earlier start), "durable"
   snaps,         \* snapshot files under their real name [at, state, synced, whole]
   diskSnaps,     \* the same at the last fsync of the directory
+  kept,          \* files with an end that was cut off the log, or will be [a sequence of records each]
+  diskKept,      \* the same at the last fsync of the directory
   \* --- the process
-  pc,            \* what it does next; "down" = not running
+  pc,            \* what it does next; "down" = not running, "refused" = not running, and it has said why
   state,         \* events applied
   pending,       \* records appended since the last fsync, as far as this process knows
   \* --- bookkeeping for the invariants; the exchange does not have these
@@ -40,12 +42,13 @@ VARIABLES
   acked,         \* events that a client knows to be accepted
   flushed,       \* how many of them the last snapshot or restart made durable
   promise,       \* while down: how many of them the next recovery must bring back
-  damagedFrom,   \* first damaged record since the last recovery, 0 = none
+  hit,           \* the places in the log where a record was damaged since the last recovery
+  gone,          \* TRUE: something was cut off the log and is not in a file that survives a power cut
   faults         \* faults so far [cuts, deaths, damage]
 
 process == <<pc, state, pending>>
-disk    == <<log, diskLog, logName, snaps, diskSnaps>>
-ghosts  == <<next, acked, flushed, promise, damagedFrom>>
+disk    == <<log, diskLog, logName, snaps, diskSnaps, kept, diskKept>>
+ghosts  == <<next, acked, flushed, promise, hit, gone>>
 vars    == <<policy, disk, process, ghosts, faults>>
 
 Garbage == 0     \* what a damaged record reads as when nobody checks it
@@ -68,17 +71,25 @@ ReadLog ==
   IF Does("check-records") THEN GoodPrefix(log)
   ELSE [i \in 1..Len(log) |-> [log[i] EXCEPT !.event = IF log[i].good THEN @ ELSE Garbage]]
 
-FirstBad(records) == IF GoodPrefix(records) = records THEN 0 ELSE Len(GoodPrefix(records)) + 1
+(* What comes after it. *)
+Rest == SubSeq(log, Len(ReadLog) + 1, Len(log))
 
-Recovering == pc \in {"sync-log", "set-aside", "sync-dir", "load"}
-Running    == pc # "down" /\ ~Recovering
+(* A crash can leave one record there that was not written to its end. Everything else is damage, and so *)
+(* is a snapshot that is ahead of the log, because the log is flushed before a snapshot                  *)
+(* (isUnfinishedWrite and recover).                                                                      *)
+Torn == Len(Rest) = 1 /\ ~Rest[1].whole /\ Does("tell-torn-from-damaged")
+IsDamaged == ~(Rest = <<>> \/ Torn) \/ \E s \in snaps : s.at > Len(ReadLog)
+Refuses == IsDamaged /\ Does("refuse-damage")
+
+Recovering == pc \in {"end-copied", "end-kept", "sync-log", "set-aside", "sync-dir", "load"}
+Running    == pc \notin {"down", "refused"} /\ ~Recovering
 
 Init ==
   /\ policy \in Policies
   /\ log = <<>> /\ diskLog = <<>> /\ logName = "none"
-  /\ snaps = {} /\ diskSnaps = {}
+  /\ snaps = {} /\ diskSnaps = {} /\ kept = {} /\ diskKept = {}
   /\ pc = "down" /\ state = <<>> /\ pending = 0
-  /\ next = 1 /\ acked = <<>> /\ flushed = 0 /\ promise = 0 /\ damagedFrom = 0
+  /\ next = 1 /\ acked = <<>> /\ flushed = 0 /\ promise = 0 /\ hit = {} /\ gone = FALSE
   /\ faults = [cuts |-> 0, deaths |-> 0, damage |-> 0]
 
 -----------------------------------------------------------------------------
@@ -86,11 +97,11 @@ Init ==
 
 Append1 ==
   /\ pc = "ready" /\ next <= MaxEvents
-  /\ log' = Append(log, [seq |-> Len(state) + 1, event |-> next, good |-> TRUE])
+  /\ log' = Append(log, [seq |-> Len(state) + 1, event |-> next, good |-> TRUE, whole |-> TRUE])
   /\ next' = next + 1
   /\ pending' = pending + 1
   /\ pc' = "logged"
-  /\ UNCHANGED <<policy, diskLog, logName, snaps, diskSnaps, state, acked, flushed, promise, damagedFrom, faults>>
+  /\ UNCHANGED <<policy, diskLog, logName, snaps, diskSnaps, kept, diskKept, state, acked, flushed, promise, hit, gone, faults>>
 
 FsyncIsDue == policy > 0 /\ pending >= policy
 
@@ -102,7 +113,7 @@ ApplyAndAnswer ==
   /\ state' = Append(state, log[Len(log)].event)
   /\ acked' = Append(acked, log[Len(log)].event)
   /\ pc' = "ready"
-  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, next, flushed, promise, damagedFrom, faults>>
+  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, kept, diskKept, next, flushed, promise, hit, gone, faults>>
 
 (* Broken variant only: the fsync fails, the command is not applied, and the exchange takes the next one. *)
 CarryOnAfterFailedFsync ==
@@ -120,7 +131,7 @@ FlushAndWriteTemp ==
        THEN diskLog' = log /\ pending' = 0
        ELSE UNCHANGED <<diskLog, pending>>
   /\ pc' = "temp-written"
-  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, state, ghosts, faults>>
+  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, kept, diskKept, state, ghosts, faults>>
 
 FsyncTemp ==
   /\ pc = "temp-written" /\ Does("fsync-temp-file")
@@ -132,43 +143,80 @@ RenameTemp ==
   /\ snaps' = {s \in snaps : s.at # Len(state)}
               \cup {[at |-> Len(state), state |-> state, synced |-> pc = "temp-synced", whole |-> TRUE]}
   /\ pc' = "renamed"
-  /\ UNCHANGED <<policy, log, diskLog, logName, diskSnaps, state, pending, ghosts, faults>>
+  /\ UNCHANGED <<policy, log, diskLog, logName, diskSnaps, kept, diskKept, state, pending, ghosts, faults>>
 
 FsyncDirectory ==
   /\ pc = "renamed"
   /\ diskSnaps' = snaps /\ logName' = "durable"
   /\ flushed' = Len(state)
   /\ pc' = "ready"
-  /\ UNCHANGED <<policy, log, diskLog, snaps, state, pending, next, acked, promise, damagedFrom, faults>>
+  /\ UNCHANGED <<policy, log, diskLog, snaps, kept, diskKept, state, pending, next, acked, promise, hit, gone, faults>>
 
 -----------------------------------------------------------------------------
 (* Recovery (recover): each step can be cut short by a power cut or by the death of the process. *)
 
+(* A damaged log: say so and stop. No file is changed. *)
+Refuse ==
+  /\ pc = "down" /\ Refuses
+  /\ pc' = "refused"
+  /\ UNCHANGED <<policy, disk, state, pending, ghosts, faults>>
+
+(* A start goes on if there is nothing to refuse, or if the operator starts it again and accepts the loss. *)
+(* Then only the records before the damage are still owed.                                                 *)
+GoesOn == pc = "refused" \/ (pc = "down" /\ ~Refuses)
+StillOwed == IF pc = "refused" THEN Min(promise, Len(ReadLog)) ELSE promise
+
+(* Copy the end of the log to a file of its own: temp file, fsync, rename (keepEnd, writeWhole). *)
+KeepEnd ==
+  /\ GoesOn /\ Rest # <<>> /\ Does("keep-end")
+  /\ kept' = kept \cup {Rest}
+  /\ promise' = StillOwed
+  /\ pc' = "end-copied"
+  /\ UNCHANGED <<policy, log, diskLog, logName, snaps, diskSnaps, diskKept, state, pending, next, acked, flushed, hit, gone, faults>>
+
+(* The fsync of the directory: the name of that file is durable, and so are all the others. *)
+FsyncKeptEnd ==
+  /\ pc = "end-copied"
+  /\ IF Does("fsync-kept-end")
+       THEN diskKept' = kept /\ diskSnaps' = snaps /\ logName' = "durable"
+       ELSE UNCHANGED <<diskKept, diskSnaps, logName>>
+  /\ pc' = "end-kept"
+  /\ UNCHANGED <<policy, log, diskLog, snaps, kept, state, pending, ghosts, faults>>
+
+(* The log is not the one any more that was read and copied (somebody writes to it, or it was damaged just now): stop. *)
+LogHasChanged == Rest \notin kept /\ Does("look-again")
+StopBeforeCut ==
+  /\ pc = "end-kept" /\ LogHasChanged
+  /\ pc' = "down"
+  /\ UNCHANGED <<policy, disk, state, pending, ghosts, faults>>
+
 CutLog ==
-  /\ pc = "down"
+  /\ (pc = "end-kept" /\ ~LogHasChanged) \/ (GoesOn /\ (Rest = <<>> \/ ~Does("keep-end")))
   /\ log' = ReadLog
+  /\ gone' = (gone \/ (Rest # <<>> /\ Rest \notin diskKept))
+  /\ promise' = StillOwed
   /\ logName' = IF logName = "none" THEN "created" ELSE logName
   /\ pc' = IF Does("fsync-log-on-recovery") \/ log # ReadLog THEN "sync-log" ELSE "set-aside"
-  /\ UNCHANGED <<policy, diskLog, snaps, diskSnaps, state, pending, ghosts, faults>>
+  /\ UNCHANGED <<policy, diskLog, snaps, diskSnaps, kept, diskKept, state, pending, next, acked, flushed, hit, faults>>
 
 FsyncLogAgain ==
   /\ pc = "sync-log"
   /\ diskLog' = log
   /\ pc' = "set-aside"
-  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, state, pending, ghosts, faults>>
+  /\ UNCHANGED <<policy, log, logName, snaps, diskSnaps, kept, diskKept, state, pending, ghosts, faults>>
 
 (* Rename every snapshot beyond the log to *.stale, which here means: it is gone from `snaps`. *)
 SetStaleAside ==
   /\ pc = "set-aside"
   /\ snaps' = IF Does("set-stale-aside") THEN {s \in snaps : s.at <= Len(log)} ELSE snaps
   /\ pc' = IF Does("fsync-directory-on-recovery") \/ logName = "created" \/ snaps' # snaps THEN "sync-dir" ELSE "load"
-  /\ UNCHANGED <<policy, log, diskLog, logName, diskSnaps, state, pending, ghosts, faults>>
+  /\ UNCHANGED <<policy, log, diskLog, logName, diskSnaps, kept, diskKept, state, pending, ghosts, faults>>
 
 FsyncDirectoryAgain ==
   /\ pc = "sync-dir"
-  /\ diskSnaps' = snaps /\ logName' = "durable"
+  /\ diskSnaps' = snaps /\ logName' = "durable" /\ diskKept' = kept
   /\ pc' = "load"
-  /\ UNCHANGED <<policy, log, diskLog, snaps, state, pending, ghosts, faults>>
+  /\ UNCHANGED <<policy, log, diskLog, snaps, kept, state, pending, ghosts, faults>>
 
 (* The newest whole snapshot that is not beyond the log, then the records after it. *)
 Recovered ==
@@ -184,9 +232,10 @@ LoadAndReplay ==
   /\ flushed' = Len(Recovered)
   /\ pending' = 0
   /\ promise' = 0
-  /\ damagedFrom' = FirstBad(log)   \* 0, unless a record was damaged after the log was read
+  /\ hit' = {i \in 1..Len(log) : ~log[i].good}   \* {}, unless a record was damaged after the log was read
+  /\ kept' = {} /\ diskKept' = {}   \* the files stay, but nothing needs them any more: fewer states
   /\ pc' = "ready"
-  /\ UNCHANGED <<policy, disk, next, faults>>
+  /\ UNCHANGED <<policy, log, diskLog, logName, snaps, diskSnaps, next, gone, faults>>
 
 -----------------------------------------------------------------------------
 (* Faults. *)
@@ -199,19 +248,19 @@ Protected ==
 
 (* The process dies (or an fsync failed and it stopped). The operating system still has all it wrote. *)
 Die ==
-  /\ pc # "down" /\ faults.deaths < MaxDeaths
+  /\ pc \notin {"down", "refused"} /\ faults.deaths < MaxDeaths
   /\ faults' = [faults EXCEPT !.deaths = @ + 1]
   /\ promise' = IF Running THEN Len(acked) ELSE promise
   /\ logName' = IF logName = "created" THEN "cached" ELSE logName
   /\ pc' = "down" /\ state' = <<>> /\ pending' = 0
-  /\ UNCHANGED <<policy, log, diskLog, snaps, diskSnaps, next, acked, flushed, damagedFrom>>
+  /\ UNCHANGED <<policy, log, diskLog, snaps, diskSnaps, kept, diskKept, next, acked, flushed, hit, gone>>
 
 (* The log after a power cut: what was fsynced, plus any part of the rest; the last record can be torn. *)
 (* If the log was cut and that was not fsynced yet, the old end can come back.                          *)
 LogsAfterPowerCut ==
   IF Len(log) >= Len(diskLog)
     THEN {SubSeq(log, 1, k) : k \in Len(diskLog)..Len(log)}
-         \cup {Append(SubSeq(log, 1, k - 1), [log[k] EXCEPT !.good = FALSE]) : k \in (Len(diskLog) + 1)..Len(log)}
+         \cup {Append(SubSeq(log, 1, k - 1), [log[k] EXCEPT !.good = FALSE, !.whole = FALSE]) : k \in (Len(diskLog) + 1)..Len(log)}
     ELSE {log, diskLog}
 
 (* Snapshot names after a power cut: a name that was changed since the last fsync of the directory is  *)
@@ -234,8 +283,9 @@ PowerCut ==
      \/ /\ logName # "durable"       \* the name of the file was never fsynced: the file is gone
         /\ log' = <<>> /\ diskLog' = <<>> /\ logName' = "none"
   /\ \E S \in SnapsAfterPowerCut : snaps' = S /\ diskSnaps' = S
+  /\ \E K \in SUBSET kept : diskKept \subseteq K /\ kept' = K /\ diskKept' = K
   /\ pc' = "down" /\ state' = <<>> /\ pending' = 0
-  /\ UNCHANGED <<policy, next, acked, flushed, damagedFrom>>
+  /\ UNCHANGED <<policy, next, acked, flushed, hit, gone>>
 
 (* A bit flips in log record i, on the disk and in the cache. *)
 Damage ==
@@ -245,13 +295,14 @@ Damage ==
        /\ log[i].good
        /\ log' = [log EXCEPT ![i].good = FALSE]
        /\ diskLog' = IF i <= Len(diskLog) THEN [diskLog EXCEPT ![i].good = FALSE] ELSE diskLog
-       /\ damagedFrom' = IF damagedFrom = 0 THEN i ELSE Min(damagedFrom, i)
-  /\ UNCHANGED <<policy, logName, snaps, diskSnaps, process, next, acked, flushed, promise>>
+       /\ hit' = hit \cup {i}
+  /\ UNCHANGED <<policy, logName, snaps, diskSnaps, kept, diskKept, process, next, acked, flushed, promise, gone>>
 
 -----------------------------------------------------------------------------
 Next ==
   \/ Append1 \/ ApplyAndAnswer \/ CarryOnAfterFailedFsync
   \/ FlushAndWriteTemp \/ FsyncTemp \/ RenameTemp \/ FsyncDirectory
+  \/ Refuse \/ KeepEnd \/ FsyncKeptEnd \/ StopBeforeCut
   \/ CutLog \/ FsyncLogAgain \/ SetStaleAside \/ FsyncDirectoryAgain \/ LoadAndReplay
   \/ Die \/ PowerCut \/ Damage
 
@@ -260,13 +311,15 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* What TLC checks. *)
 
-Records == [seq : 1..MaxEvents, event : 0..MaxEvents, good : BOOLEAN]
+Records == [seq : 1..MaxEvents, event : 0..MaxEvents, good : BOOLEAN, whole : BOOLEAN]
 TypeOK ==
   /\ log \in Seq(Records) /\ diskLog \in Seq(Records)
   /\ logName \in {"none", "created", "cached", "durable"}
   /\ \A s \in snaps \cup diskSnaps : s.at = Len(s.state) /\ s.synced \in BOOLEAN /\ s.whole \in BOOLEAN
   /\ \A a, b \in snaps : a.at = b.at => a = b
-  /\ pc \in {"down", "sync-log", "set-aside", "sync-dir", "load", "ready", "logged", "temp-written", "temp-synced", "renamed"}
+  /\ diskKept \subseteq kept
+  /\ pc \in {"down", "refused", "end-copied", "end-kept", "sync-log", "set-aside", "sync-dir", "load",
+            "ready", "logged", "temp-written", "temp-synced", "renamed"}
   /\ next \in 1..(MaxEvents + 1) /\ pending \in 0..MaxEvents
 
 (* After recovery, and as long as the exchange runs, the state is exactly the events of the log. *)
@@ -275,15 +328,19 @@ StateIsTheLog == pc = "ready" => state = Events(log)
 (* Recovery never applies a torn or damaged record. *)
 NoGarbageApplied == \A i \in 1..Len(state) : state[i] # Garbage
 
-(* The promised events are still in the log, unchanged and in order. A damaged record excuses itself   *)
-(* and everything after it.                                                                            *)
-Owed == IF damagedFrom = 0 THEN promise ELSE Min(promise, damagedFrom - 1)
+(* Every promised event is still in the log, unchanged and at its place, until the operator accepts a loss. *)
+(* A damaged record excuses only itself, not the ones after it.                                             *)
 PromiseKept ==
-  ~Running => LET onDisk == Events(GoodPrefix(log))
-              IN  Len(onDisk) >= Owed /\ \A i \in 1..Owed : onDisk[i] = acked[i]
+  ~Running => \A i \in 1..promise : i \in hit \/ (i <= Len(log) /\ Usable(log, i) /\ log[i].event = acked[i])
 
-(* After a power cut no snapshot is ahead of the log (unless the log was damaged and has to be cut). *)
-NoSnapshotAhead == pc = "down" /\ damagedFrom = 0 => \A s \in snaps : s.at <= Len(GoodPrefix(log))
+(* The exchange refuses to start only if a record was damaged. A crash alone never makes it do that. *)
+RefusesOnlyDamage == pc = "refused" => hit # {}
+
+(* What is cut off the log is in another file, and a power cut can't take it away. *)
+CutIsKept == ~gone
+
+(* After a power cut no snapshot is ahead of the log (unless a record was damaged). *)
+NoSnapshotAhead == pc = "down" /\ hit = {} => \A s \in snaps : s.at <= Len(GoodPrefix(log))
 
 (* A file under a real snapshot name is always complete. *)
 SnapshotsAreWhole == pc = "down" => \A s \in snaps : s.whole

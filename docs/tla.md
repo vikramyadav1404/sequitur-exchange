@@ -10,7 +10,7 @@ model can't see a bug below its level of detail.
 
 ```bash
 npm run tla                               # the model must pass, and every broken variant must fail
-npm run tla -- --skip set-stale-aside     # one broken variant: prints its counterexample, exit code 1
+npm run tla -- --skip refuse-damage       # one broken variant: prints its counterexample, exit code 1
 ```
 
 Needs Java 11 or newer. The script downloads the pinned TLA+ tools once into `.tools/` (not committed)
@@ -25,11 +25,14 @@ different histories, and that is exactly what one of the bugs was about (BUG_DIA
 | Variable | In the code |
 |---|---|
 | `policy` | `Durability` in `src/log/eventLog.ts`: 1 = `per-event`, N = `batch:N`, 0 = `none` |
-| `log`, `snaps` | the files as the running process sees them |
-| `diskLog`, `diskSnaps`, `logName` | what is on the disk for sure: content after an fsync of the file, names after an fsync of the directory |
-| `pc` | the next step of the process; `"down"` = not running |
+| `log`, `snaps`, `kept` | the files as the running process sees them: the log, the snapshots, and the ends that were cut off the log |
+| `diskLog`, `diskSnaps`, `diskKept`, `logName` | what is on the disk for sure: content after an fsync of the file, names after an fsync of the directory |
+| `pc` | the next step of the process; `"down"` = not running, `"refused"` = it has ended because the log is damaged |
 | `state`, `pending` | `DurableExchange.state`, `FileLogWriter.sinceSync` |
-| `next`, `acked`, `flushed`, `promise`, `damagedFrom`, `faults` | only for the invariants and the bounds; the exchange does not have them |
+| `next`, `acked`, `flushed`, `promise`, `hit`, `gone`, `faults` | only for the invariants and the bounds; the exchange does not have them |
+
+A record in the log is good or not (does its checksum fit?), and whole or not (was it written to its end?). A crash can leave one
+that is neither at the end of the log. Damage hits a record that was whole.
 
 ### Actions
 
@@ -39,9 +42,13 @@ different histories, and that is exactly what one of the bugs was about (BUG_DIA
 | `ApplyAndAnswer` | `src/log/eventLog.ts` > `append`, `src/exchange/durableExchange.ts` > `submit` | fsync if the policy asks for it, apply, answer |
 | `CarryOnAfterFailedFsync` | `src/exchange/durableExchange.ts` > `unlessStopped` | broken variant only: this function is what prevents it |
 | `FlushAndWriteTemp` | `src/exchange/durableExchange.ts` > `snapshot`, `src/storage/snapshot.ts` > `writeSnapshot` | flush the log, write the temp file |
-| `FsyncTemp` | `src/storage/snapshot.ts` > `writeSnapshot` | fsync the temp file |
-| `RenameTemp` | `src/storage/snapshot.ts` > `writeSnapshot` | give it its real name |
-| `FsyncDirectory` | `src/storage/snapshot.ts` > `writeSnapshot` | make the name durable |
+| `FsyncTemp` | `src/storage/fs.ts` > `writeWhole` | fsync the temp file |
+| `RenameTemp` | `src/storage/fs.ts` > `writeWhole` | give it its real name |
+| `FsyncDirectory` | `src/storage/fs.ts` > `writeWhole` | make the name durable |
+| `Refuse` | `src/storage/recovery.ts` > `recover`, `src/storage/logEnd.ts` > `isUnfinishedWrite` | the log is damaged: say so and end, and change nothing |
+| `KeepEnd` | `src/storage/recovery.ts` > `keepEnd` | copy the end of the log to a file of its own; after `Refuse`, this is the operator who accepts the loss |
+| `FsyncKeptEnd` | `src/storage/fs.ts` > `writeWhole` | make the name of that file durable |
+| `StopBeforeCut` | `src/storage/recovery.ts` > `recover` | the log is not the one any more that was read: stop, and change nothing |
 | `CutLog` | `src/log/eventLog.ts` > `scanLog`, `src/storage/recovery.ts` > `recover` | keep the longest good prefix of the log |
 | `FsyncLogAgain` | `src/storage/recovery.ts` > `recover` | fsync the log |
 | `SetStaleAside` | `src/storage/recovery.ts` > `recover` | rename snapshots beyond the log to `.stale` |
@@ -62,12 +69,15 @@ may or may not survive a power cut, and a log that was cut but not fsynced can c
 | Invariant | Meaning |
 |---|---|
 | `StateIsTheLog` | while the exchange is ready, its state is exactly the events of the log, so after recovery it is the state after some prefix of what was logged (D41) |
-| `PromiseKept` | with `per-event` every acknowledged event survives a power cut, with `batch:N` all but the last N-1, with `none` everything up to the last snapshot or restart; if only the process died, everything survives (D39, D49) |
+| `PromiseKept` | with `per-event` every acknowledged event survives a power cut, with `batch:N` all but the last N-1, with `none` everything up to the last snapshot or restart; if only the process died, everything survives (D39, D49). A damaged record costs only itself, until the operator accepts the loss (D63) |
+| `RefusesOnlyDamage` | a crash alone, wherever it comes, never makes a start refuse the log (D63) |
+| `CutIsKept` | what is cut off the log is in another file, and no power cut can take it away (D63) |
 | `NoSnapshotAhead` | after a power cut no snapshot is ahead of the log (D40) |
 | `NoGarbageApplied` | a torn or damaged record is never applied (D38, D41) |
 | `SnapshotsAreWhole` | a file under a real snapshot name is complete (D40) |
 
-`PromiseKept` leaves out records from the first damaged one on: no single log file can protect those.
+`PromiseKept` used to leave out all records from the first damaged one on. That was what the code did, and not what a trader
+wants, so the model was content with a recovery that deleted good records (BUG_DIARY B14).
 
 ## Can the model fail?
 
@@ -81,12 +91,19 @@ TLC never took. The last column is the test that checks the same step in the rea
 | `flush-before-snapshot` | `NoSnapshotAhead` | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
 | `check-records` | `NoGarbageApplied` | `test/storage/durability.test.ts` > "any changed character is caught by the checksum or the parser" |
 | `stop-after-failed-fsync` | `PromiseKept` | `test/storage/durability.test.ts` > "after a failed fsync the exchange refuses everything until it is reopened" |
+| `refuse-damage` | `PromiseKept` | `test/storage/damage.test.ts` > "one flipped bit, whichever it is, never costs an event without the operator's word" |
+| `tell-torn-from-damaged` | `RefusesOnlyDamage` | `test/storage/logEnd.test.ts` > "can end at any character of a record; the longest record is known" |
+| `keep-end` | `CutIsKept` | `test/storage/damage.test.ts` > "no byte is ever gone, and the next recovery comes to the same end" |
+| `fsync-kept-end` | `CutIsKept` | `test/sim/simulator.test.ts` > "an end that is cut off and not kept, or kept under a name that a power cut takes away" |
+| `look-again` | `CutIsKept` | `test/storage/damage.test.ts` > "a log that changes while recovery reads it is not cut" |
 | `set-stale-aside` | `StateIsTheLog` | `test/storage/durability.test.ts` > "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it" |
 | `fsync-log-on-recovery` | `PromiseKept` | `test/storage/durability.test.ts` > "batch(3): events that a restart brought back are durable, so the next power cut loses at most 2" |
 | `fsync-directory-on-recovery` | `PromiseKept` | `test/storage/durability.test.ts` > "the log's own name is durable even if the process that created it died before the directory fsync" |
 
-The last four are the real bugs B3 to B6 of the bug diary. The simulator found them first; the model
-finds each of them again from the missing step alone.
+Six of them are real bugs of the bug diary: `stop-after-failed-fsync` and the last three are B3 to B6, `refuse-damage` is B14, and
+`fsync-kept-end` is B20. The model finds each of them again from the missing step alone. Without `look-again` TLC tells a
+story that nobody had thought of: a record is damaged just between the copy and the cut. The code has the step for another
+reason, a second program that writes to the log.
 
 ### Counterexample: a snapshot is written before the log is flushed
 
@@ -104,6 +121,24 @@ out here.
 
 The snapshot survived and the event that it contains did not: `NoSnapshotAhead` is false.
 
+### Counterexample: a damaged log is cut instead of refused (B14)
+
+`npm run tla -- --skip refuse-damage`, policy `per-event`, again without the first start.
+
+```
+   6  Append1             log = <<event 1>>
+   7  ApplyAndAnswer      acked = <<1>>
+   8  Append1             log = <<event 1, event 2>>
+   9  ApplyAndAnswer      acked = <<1, 2>>
+  10  Die
+  11  Damage              record 1 is damaged
+  12  KeepEnd             both records are copied to another file
+  13  FsyncKeptEnd
+  14  CutLog              log = <<>>
+```
+
+Event 2 was confirmed, its record is undamaged, and it is not in the log any more: `PromiseKept` is false.
+
 ### Counterexample: a stale snapshot is left where it is (B4)
 
 `npm run tla -- --skip set-stale-aside`. Again without the first start and without the steps of recovery
@@ -115,13 +150,16 @@ that change nothing.
       ...                 a snapshot of <<1>> is written: snaps = {[at |-> 1, state |-> <<1>>]}
   11  Die
   12  Damage              record 1 is damaged
-  13  CutLog              log = <<>>
+  13  Refuse
+  14  KeepEnd             the operator accepts the loss: record 1 is copied to another file
+      ...
+  16  CutLog              log = <<>>
       ...                 recovery skips the snapshot (it is beyond the log) but leaves it there
-  17  LoadAndReplay       state = <<>>
-  18  Append1             log = <<event 2>>
-  19  Die                 (or a power cut that keeps the record)
+  20  LoadAndReplay       state = <<>>
+  21  Append1             log = <<event 2>>
+  22  Die                 (or a power cut that keeps the record)
       ...                 recovery: the log has one event, the snapshot is at 1, so it is used
-  24  LoadAndReplay       state = <<1>>, log = <<event 2>>
+  27  LoadAndReplay       state = <<1>>, log = <<event 2>>
 ```
 
 The log says that event 2 happened and the state says event 1: `StateIsTheLog` is false. TLC also shows when
@@ -145,7 +183,11 @@ change the numbers in the `.cfg` file.
 
 ## What the model leaves out
 
-- Bytes: a record is good or not. That the checksum notices every changed character is tested on the code.
+- Bytes: a record is good or not, and whole or not. That the checksum notices every changed character, and how the code sees that a
+  record is not whole, is tested on the code.
+- A second program with the same market: the lock (D64) is tested with real processes.
+- Files that somebody exchanges by hand. The checksum of the log in a snapshot is there for that (D63). The model is right without
+  it, as long as nobody touches the files.
 - Records that a newer version has written: recovery refuses such a log and changes nothing (D59).
 - The engine: applying an event only appends its number.
 - Damaged snapshots: their hash is checked, and a snapshot that is skipped is the same as one that does not
