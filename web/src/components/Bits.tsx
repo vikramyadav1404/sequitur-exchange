@@ -15,7 +15,7 @@ export function Panel({ title, aside, children, className }: { title: string; as
   );
 }
 
-export function Stat({ label, value, tone }: { label: string; value: ReactNode; tone?: "bid" | "ask" | "ok" }) {
+export function Stat({ label, value, tone }: { label: string; value: ReactNode; tone?: "bid" | "ask" | "ok" | "bad" }) {
   return (
     <div className={`stat${tone ? ` ${tone}` : ""}`}>
       <span className="stat-label">{label}</span>

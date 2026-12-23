@@ -867,6 +867,10 @@ code {
   font-family: var(--mono);
   font-size: 12px;
 }
+.track-labels span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .replay-seq {
   font-family: var(--mono);
   font-size: 14px;
@@ -991,4 +995,243 @@ code {
 }
 .table.positions tr.me td {
   font-weight: 600;
+}
+
+/* ---------- crash test, real data ---------- */
+a {
+  color: var(--bid);
+}
+.stat.bad .stat-value {
+  color: var(--bad);
+}
+.stat-value {
+  overflow-wrap: anywhere;
+}
+.track-marks .mark-cut,
+.legend .mark-cut::before {
+  background: var(--bad);
+}
+.track-marks .mark-fsync,
+.legend .mark-fsync::before {
+  background: var(--ask);
+}
+.track-marks .mark-flip,
+.legend .mark-flip::before {
+  background: #c297ff;
+}
+.track-marks .mark-restart,
+.legend .mark-restart::before {
+  background: var(--bid);
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.legend span::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.field-btn {
+  align-self: end;
+  min-height: 46px;
+}
+.batch {
+  margin-top: 14px;
+}
+.batch p {
+  margin: 8px 0;
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--panel-2);
+  accent-color: var(--bid);
+}
+progress::-webkit-progress-bar {
+  background: var(--panel-2);
+}
+progress::-webkit-progress-value {
+  background: var(--bid);
+}
+progress::-moz-progress-bar {
+  background: var(--bid);
+}
+.cells {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 24px;
+  margin-bottom: 10px;
+}
+.cell {
+  width: 14px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.cell.synced,
+.legend .cell-synced::before {
+  background: var(--bid);
+}
+.cell.cached,
+.legend .cell-cached::before {
+  background: var(--bid-soft);
+  border: 1px dashed var(--bid);
+}
+.cell.damaged,
+.legend .cell-damaged::before {
+  background: var(--bad);
+}
+.cell.after,
+.legend .cell-after::before {
+  background: var(--line-2);
+}
+.snapshots,
+.promises {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.snapshots {
+  max-height: 190px;
+  overflow-y: auto;
+}
+.snapshots li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.snapshots li.usable span:last-child {
+  color: var(--ok);
+}
+.snapshots li.ahead span:last-child,
+.snapshots li.damaged span:last-child,
+.snapshots li.other span:last-child {
+  color: var(--bad);
+  text-align: right;
+}
+.snapshots li.stale {
+  opacity: 0.6;
+}
+.promises li {
+  padding-left: 14px;
+  border-left: 2px solid var(--line-2);
+  color: var(--muted);
+}
+.notes {
+  font-family: var(--mono);
+}
+.notes li {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.violation {
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+.verdict svg,
+.recovery svg {
+  flex: none;
+}
+.recovery {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 13.5px;
+}
+.recovery + .recovery {
+  border-top: 1px solid var(--line);
+}
+.recovery.ok svg {
+  color: var(--ok);
+}
+.recovery.bad svg {
+  color: var(--bad);
+}
+.versus {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bad-soft);
+  font-size: 13.5px;
+}
+.short-list {
+  margin-bottom: 12px;
+}
+.short-list li {
+  grid-template-columns: 20px 1fr;
+}
+.col.wide {
+  flex-basis: 420px;
+}
+.table .num {
+  text-align: right;
+}
+.table .reason {
+  padding-left: 14px;
+  font-family: var(--sans);
+}
+.books .bar-cell {
+  width: 34%;
+  padding: 0 12px;
+}
+.books .bar-cell span {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+}
+.books .bar-cell .ask {
+  background: var(--ask);
+}
+.books .bar-cell .bid {
+  background: var(--bid);
+}
+.books .spread-row td {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.btn.chosen {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.verdict span {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .tabs {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+  }
+  .tabs button {
+    flex: 1 0 auto;
+  }
 }

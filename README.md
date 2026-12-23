@@ -55,7 +55,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
 | Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
-| Web app | trade, amend, cancel, change the market phase, see positions, replay and verify | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
+| Web app | trade, amend, cancel, change the market phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
 
 ## Design
 
@@ -439,6 +439,11 @@ directly. The live site is built and deployed by `.github/workflows/pages.yml` o
   verify every checkpoint against `examples/sample.checkpoints.ndjson`. A checkbox changes one event
   by one lot, and verify then fails at the first checkpoint after it. You can also load your own log
   and checkpoint files.
+- **Crash test**: run a seed of the simulator and step through its orders, power cuts, failed fsyncs and flipped
+  bits, with the log and the snapshots on the simulated disk after every step. Undo one fix in recovery (B4, B5 or
+  B6), and the same simulator finds the bug again and shortens it to a few steps. (D57)
+- **Real data**: rebuild the book from a LOBSTER file pair, next to the published book, row by row. It starts with the
+  hand-written example; you can choose two real files, which are read in the browser tab only.
 
 Run it locally:
 

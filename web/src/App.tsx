@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { Icon } from "./components/Bits.js";
 import { LiveSession, loadSampleCheckpoints, loadSampleEvents } from "./exchange/session.js";
+import { CrashTest } from "./pages/CrashTest.js";
 import { Login } from "./pages/Login.js";
+import { RealData } from "./pages/RealData.js";
 import { Replay } from "./pages/Replay.js";
 import { Trade } from "./pages/Trade.js";
 
@@ -24,7 +26,13 @@ function writeTrader(name: string | undefined): void {
   }
 }
 
-type Tab = "trade" | "replay";
+type Tab = "trade" | "replay" | "crash" | "real";
+const TABS: readonly (readonly [Tab, string])[] = [
+  ["trade", "Trade"],
+  ["replay", "Replay & verify"],
+  ["crash", "Crash test"],
+  ["real", "Real data"],
+];
 
 export function App() {
   const [trader, setTrader] = useState<string | undefined>(readTrader);
@@ -53,12 +61,11 @@ export function App() {
           <span>Sequitur</span>
         </div>
         <nav className="tabs" aria-label="Views">
-          <button type="button" className={tab === "trade" ? "on" : ""} aria-current={tab === "trade" ? "page" : undefined} onClick={() => setTab("trade")}>
-            Trade
-          </button>
-          <button type="button" className={tab === "replay" ? "on" : ""} aria-current={tab === "replay" ? "page" : undefined} onClick={() => setTab("replay")}>
-            Replay &amp; verify
-          </button>
+          {TABS.map(([t, name]) => (
+            <button key={t} type="button" className={tab === t ? "on" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
+              {name}
+            </button>
+          ))}
         </nav>
         <div className="user">
           <span className="avatar" aria-hidden="true">
@@ -78,11 +85,10 @@ export function App() {
         </div>
       </header>
       <main>
-        {tab === "trade" ? (
-          <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} />
-        ) : (
-          <Replay sampleEvents={sampleEvents} sampleCheckpoints={sampleCheckpoints} />
-        )}
+        {tab === "trade" && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} />}
+        {tab === "replay" && <Replay sampleEvents={sampleEvents} sampleCheckpoints={sampleCheckpoints} />}
+        {tab === "crash" && <CrashTest />}
+        {tab === "real" && <RealData />}
       </main>
     </div>
   );
