@@ -17,6 +17,7 @@
     "serve": "npm run serve:build --silent && node dist/cli/serve.js",
     "serve:build": "npm run build --silent && npm run build:single --prefix web --silent",
     "tla": "node scripts/tla.mjs",
+    "machines": "npm run build --silent && node dist/cli/machines.js",
     "lobster": "npm run build --silent && node dist/cli/lobster.js",
     "ocaml:test": "dune test --root ocaml",
     "ocaml:diff": "npm run build --silent && dune build --root ocaml && node dist/cli/ocamlDiff.js",

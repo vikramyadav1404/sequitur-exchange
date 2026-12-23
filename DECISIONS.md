@@ -696,3 +696,26 @@ stuck blocked the button.
 
 The last two and the messages of the page were tried in a browser. There is no test for them here: browser tests would
 need a new development dependency.
+
+## D61 - Three machines: a model before any code
+The market is on one machine, and the promises of D39 and D41 are about power cuts and damaged files on that machine. If it
+burns together with its disk, everything is gone. `src/machines` is a model of what one main machine and two helpers would
+have to do so that no confirmed order is lost. None of it is built.
+- **A model first**, because the mistakes here are not in one function but in the order of things: an old main that does not
+  know that it is old, a message that comes late, a machine that comes back empty. A test with real machines sees a few
+  orders of events. The model tries all of them within its bounds, and tells the shortest story of a mistake.
+- **Three promises and twelve rules** (SPEC.md, Q). Every rule can be left out by its name, and then a promise has to break;
+  otherwise nobody would need the rule. `npm run machines` fails if none does. A rule is one single thing: `higher` and `lock`
+  could be one sentence, and so could `empty` and `both`, but then a half that nobody needs would not show.
+- **In TypeScript, not in TLA+ like recovery (D51).** It runs in `npm test`, without Java, and its stories are sentences. The
+  price: many people have checked TLC, and nobody but these tests has checked this search. So one of them compares it with a
+  slow and simple search that knows nothing about names.
+- **The search compares whole situations, not hashes of them.** Two different situations can have the same hash, and then one
+  of them would be left out without a word.
+- **"Nothing goes wrong" means: not within these bounds.** It is not a proof. Every kind of trouble is in one of the large
+  searches (`src/machines/cases.ts`), and what goes wrong without a rule shows up within much smaller bounds.
+- **What the model leaves out**: the engine, and what an order does; how a helper finds the line from which it has to copy;
+  time, so it shows that nothing wrong happens, but not that something good happens in the end; two machines that burn at the
+  same time; a disk that changes or forgets what was written on it. Lost messages need no step of their own, because nothing
+  in the model has to happen. Only answers of a main to a helper are late as messages, one at a time; that the helper's word
+  comes late is the same as a main that confirms late, and it can do that whenever it likes.

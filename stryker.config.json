@@ -18,6 +18,7 @@
     "src/sim/**/*.ts",
     "src/adapters/**/*.ts",
     "src/server/**/*.ts",
+    "src/machines/**/*.ts",
     "!src/storage/nodeFs.ts"
   ],
   "coverageAnalysis": "perTest",

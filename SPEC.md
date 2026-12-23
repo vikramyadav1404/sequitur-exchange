@@ -318,6 +318,33 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N32 | Without a definite answer a command is sent again after a pause, but not after ten seconds (D60) | `test/server/sender.test.ts` > "sends again after 0.5, 1, 2 and 4 seconds, and gives up after 10" |
 | N33 | Only what the server says about the command itself is a definite answer (D60) | `test/server/sender.test.ts` > "everything else says nothing: a server that can't go on, a page from somewhere in between, an empty answer" |
 
+## Three machines (a model, D61)
+
+Not built: today the market is on one machine. The model says what one main machine and two helpers would have to do so that
+no confirmed order is lost if one of them burns. Checked in every situation within its bounds: small ones in `npm test`,
+larger ones with `npm run machines`. The first rows are the promises, then come the rules.
+
+| ID | Rule | Test |
+|---|---|---|
+| Q1 | `stays`: a confirmed line stays: every later main has it, at the same place | `test/machines/model.test.ts` > "with all rules no promise breaks, in whatever order things happen" |
+| Q2 | `once`: no order is confirmed twice | `test/machines/model.test.ts` > "with all rules no promise breaks, in whatever order things happen" |
+| Q3 | `seen`: what others have seen never changes | `test/machines/model.test.ts` > "with all rules no promise breaks, in whatever order things happen" |
+| Q4 | `disk`: a machine writes to its disk before it answers. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q5 | `own`: a main confirms nothing before a line of its own period is on two disks. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q6 | `shown`: nobody else sees an order before it is confirmed. Without it `seen` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q7 | `higher`: a machine can be locked only for a newer period than every one that it has seen. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q8 | `lock`: a locked machine refuses everything from older periods. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q9 | `first`: the operator locks two machines first, and compares their registers after that. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q10 | `again`: after the second lock the operator asks the first machine again; if it has been replaced, he starts over. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q11 | `newest`: the new main is the one of the two whose last line is from the newer period; more lines count only if that is equal. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q12 | `late`: a late answer is used only if the helper's register still ends where it did when it asked. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q13 | `empty`: an empty new machine does not count before it has a whole register. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q14 | `both`: a new machine asks both others for their period, and takes the register of the main of the newest one. Without it `stays` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q15 | `number`: the number of an order is looked up in the whole register, also in lines that are not confirmed yet. Without it `once` breaks | `test/machines/model.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names" |
+| Q16 | The model goes on after trouble: orders are confirmed after a change of the main, and with a new machine in the place of a burnt one | `test/machines/model.test.ts` > "goes on after trouble: orders are confirmed after a change of the main, and when another machine is in the place of the burnt one" |
+| Q17 | The search tries every situation once; the names of the machines make no difference | `test/machines/model.test.ts` > "the search tries every situation once, whatever the machines are called (compared with a slow and simple one)" |
+| Q18 | A story that it finds is a shortest one | `test/machines/model.test.ts` > "tells what happened step by step, and there is no shorter story" |
+
 ## Documentation
 
 | ID | Rule | Checked by |

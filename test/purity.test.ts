@@ -1,11 +1,11 @@
 // Guard: the matching core has no clock, randomness, I/O or process access. Nor has the simulator (D48):
-// everything in a run must come from its seed.
+// everything in a run must come from its seed. Nor has the model of three machines (D61).
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const PURE_DIRS = ["src/book", "src/engine", "src/reference", "src/risk", "src/projection", "src/sim"];
+const PURE_DIRS = ["src/book", "src/engine", "src/reference", "src/risk", "src/projection", "src/sim", "src/machines"];
 const FORBIDDEN = [/Date\.now/, /new Date\b/, /Math\.random/, /performance\.now/, /from "node:/, /\bprocess\./, /\brequire\(/];
 
 describe("pure core", () => {

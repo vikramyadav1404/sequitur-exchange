@@ -49,6 +49,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
+| Model of three machines | not built, only a model: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns; it tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61 |
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
@@ -398,6 +399,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
+| Three machines (a model) | all situations within bounds, with all rules and without each single one; the search itself is compared with a slow and simple one | Q | `npx vitest run test/machines` or `npm run machines` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
 | The whole engine, against another language | the sample log and seeded random logs (all log versions, very large numbers, damaged records) replayed by this engine and by the OCaml one with both of its books: every output, every state hash and the final state must be the same bytes | O | `npm run ocaml:diff` |
@@ -624,8 +626,9 @@ src/projection/   positions and PnL
 src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
 src/bench/        seeded benchmark workload
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
-src/server/       the live server: shared market, names, HTTP, the replica in the browser, the house
-src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve
+src/server/       the live server: shared market, names, HTTP, the sender and the replica in the browser, the house
+src/machines/     model of three machines: rules, promises, and a search that tries every order of steps
+src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve, machines
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
