@@ -389,6 +389,27 @@ describe("promises that broke around a restart (D49, D50)", () => {
     expect(fs.list(DIR)).toEqual([]);
   });
 
+  it("a snapshot with a changed owner or filled quantity is rejected; an unknown field is rejected", () => {
+    const { ex } = runDurable([sell(1, 100, 5, "P1"), buy(2, 100, 2, "P2")]);
+    const text = encodeSnapshot(ex.current());
+    expect(text).toContain('"owners":[[1,"P1"],[2,"P2"]],"filled":[[1,2]]');
+    const mismatch = { ok: false, error: "detailsHash does not match owners and filled" };
+    expect(decodeSnapshot(text.replace('[[1,"P1"]', '[[1,"Q1"]'))).toEqual(mismatch);
+    expect(decodeSnapshot(text.replace("[[1,2]]", "[[1,3]]"))).toEqual(mismatch);
+    expect(decodeSnapshot(text.replace("detailsHash", "detailsHasi"))).toEqual({ ok: false, error: "unexpected field(s): detailsHasi" });
+    expect(decodeSnapshot(text.replace('{"v":1', '{"v":1,"a":0,"b":0'))).toEqual({ ok: false, error: "unexpected field(s): a, b" });
+  });
+
+  it("a snapshot from before D50, without detailsHash, still loads", () => {
+    const { fs, ex, hashes } = runDurable([sell(1, 100, 5, "P1"), buy(2, 100, 2, "P2")]);
+    const { detailsHash, ...old } = JSON.parse(encodeSnapshot(ex.current())) as Record<string, unknown>;
+    expect(detailsHash).toMatch(/^[0-9a-f]{64}$/);
+    fs.create(`${DIR}/${snapshotName(2)}`);
+    fs.append(`${DIR}/${snapshotName(2)}`, JSON.stringify(old));
+    const r = recover(fs, DIR);
+    expect([r.from, r.replayed, stateHash(r.state)]).toEqual([snapshotName(2), 0, hashes[2]]);
+  });
+
   it("only names of exactly the snapshot form are listed", () => {
     const fs = new MemoryFileSystem();
     for (const n of [`old-${snapshotName(9)}`, `${snapshotName(8)}.stale`, snapshotName(7), "snap-1.json"]) fs.create(`${DIR}/${n}`);

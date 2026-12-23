@@ -2,10 +2,11 @@
 //
 // File `snap-<lastSeq, 12 digits>.json`, one JSON object:
 //   {"v":1,"lastSeq":N,"hash":"<sha256 of state>","state":"<canonical state JSON text>",
-//    "owners":[[id,participant],...],"filled":[[id,lots],...]}
+//    "owners":[[id,participant],...],"filled":[[id,lots],...],"detailsHash":"<sha256 of [owners,filled]>"}
 // `state` is exactly canonicalState() (the text the state hash is computed from), so a snapshot whose
-// hash does not match its state is detected and ignored. `owners` and `filled` are not part of the
-// hash (they never change outputs) but make the restored book identical inside too.
+// hash does not match its state is detected and ignored. `owners` and `filled` are not in the state
+// hash, but they matter: the risk gate books a maker's fill on the owner of its id. So they have a hash
+// of their own (D50). Snapshots written before D50 have no `detailsHash`; they are still read.
 // Written as: temp file -> fsync -> rename -> fsync the directory, so a crash leaves either the old
 // set of snapshots or the new complete one, never a half-written snapshot under the real name.
 
@@ -35,6 +36,10 @@ export const snapshotSeq = (name: string): number => Number(name.slice("snap-".l
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+const detailsHash = (book: OrderBook): string => sha256(JSON.stringify([book.ownerList(), book.filledList()]));
+
+const FIELDS: readonly string[] = ["v", "lastSeq", "hash", "state", "owners", "filled", "detailsHash"];
+
 export function encodeSnapshot(state: EngineState): string {
   return JSON.stringify({
     v: 1,
@@ -43,6 +48,7 @@ export function encodeSnapshot(state: EngineState): string {
     state: canonicalState(state),
     owners: state.book.ownerList(),
     filled: state.book.filledList(),
+    detailsHash: detailsHash(state.book),
   });
 }
 
@@ -79,8 +85,10 @@ type Canonical = {
 /** Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. */
 export function decodeSnapshot(text: string): Result<EngineState> {
   try {
-    const f = JSON.parse(text) as { v?: unknown; lastSeq?: unknown; hash?: unknown; state?: unknown; owners?: unknown; filled?: unknown };
+    const f = JSON.parse(text) as { v?: unknown; lastSeq?: unknown; hash?: unknown; state?: unknown; owners?: unknown; filled?: unknown; detailsHash?: unknown };
     if (f.v !== 1 || typeof f.state !== "string" || typeof f.hash !== "string" || typeof f.lastSeq !== "number") return err("not a v1 snapshot");
+    const extra = Object.keys(f).filter((k) => !FIELDS.includes(k)); // e.g. a damaged "detailsHash" key
+    if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
     if (sha256(f.state) !== f.hash) return err("hash does not match the state");
     const c = JSON.parse(f.state) as Canonical;
     if (c.lastSeq !== f.lastSeq) return err("lastSeq does not match the state");
@@ -114,8 +122,9 @@ export function decodeSnapshot(text: string): Result<EngineState> {
       lastTradePrice: c.risk.lastTradePrice === null ? undefined : (c.risk.lastTradePrice as Price),
     };
     const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase) };
-    // The rebuilt state must hash to the same value, or the snapshot is not trusted.
+    // The rebuilt state must hash to the same values, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");
+    if (f.detailsHash !== undefined && detailsHash(book) !== f.detailsHash) return err("detailsHash does not match owners and filled");
     return ok(state);
   } catch (e) {
     return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`);
