@@ -75,10 +75,11 @@ hand on that code, without the simulator.
   has grown past it".
 
 ### B5 - REAL: a restart forgot which records were not fsynced yet
-- **Sequence** (seed 558): one event with policy `none`, `restart` (the process dies, no power cut),
-  `snapshot`, `power cut`: the snapshot is on the disk, its log record is not.
-- **Effect**: with `batch:N` more than N-1 acknowledged events could be lost, once for every restart. A
-  snapshot could be ahead of the durable log, which is one way into B4 without any damaged data.
+- **Sequence** (seed 626): one event with policy `none`, `restart` (the process dies, no power cut): the
+  event is recovered; `power cut`: it is gone.
+- **Effect**: the reopened exchange answered with events that a power cut could still take away. With
+  `batch:N`, more than N-1 acknowledged events could be lost, up to N-1 more for every restart. A snapshot
+  could be ahead of the durable log, which is one way into B4 without any damaged data.
 - **Root cause**: recovery read records that were only in the operating system's cache. The new
   `FileLogWriter` starts with "nothing to sync", so its next `flush()` did nothing.
 - **Fix**: `recover()` always fsyncs the log, not only after cutting it.

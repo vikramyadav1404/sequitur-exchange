@@ -286,7 +286,8 @@ simulate` is something else: it only writes a sample workload to a log.
 3. **After every restart** the recovered state must be the oracle's state after some prefix of the events,
    and the log must hold exactly those records. That prefix must be the longest one that is still undamaged
    on the disk. No acknowledged event may be missing with `per-event`, at most the last N-1 with `batch:N`,
-   and none under any policy if the process died without a power cut. After a power cut no snapshot may be
+   and none under any policy if the process died without a power cut or if a snapshot or an earlier
+   restart had already covered it. After a power cut no snapshot may be
    ahead of the log, and after a failed fsync the exchange must refuse to go on.
 4. **When a seed fails**, the simulator drops steps from its plan as long as it still fails, then prints the
    steps that are left with what happened at each one, and the command that runs the seed again:

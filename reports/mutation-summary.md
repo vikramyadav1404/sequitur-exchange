@@ -32,6 +32,6 @@ the simulation section of `docs/mutation-notes.md`.
 | `src/sim/rand.ts` | 23 | 0 | 0 | 0 |
 | `src/sim/shrink.ts` | 22 | 14 | 1 | 0 |
 | `src/sim/simFs.ts` | 21 | 0 | 0 | 0 |
-| `src/sim/simulator.ts` | 276 | 0 | 5 | 2 |
+| `src/sim/simulator.ts` | 275 | 0 | 5 | 2 |
 | `src/storage/recovery.ts` | 51 | 0 | 1 | 2 |
 | `src/storage/snapshot.ts` | 140 | 0 | 1 | 0 |

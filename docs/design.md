@@ -189,7 +189,8 @@ checks it agrees with the risk gate's own position count.
 - `simFs.ts`: `MemoryFileSystem` plus "fail the n-th fsync from now".
 - `simulator.ts`: `simulate(plan, trace)` takes the steps one by one. It keeps the oracle's state, the text
   of every record that should be in the log, and how many events may not be lost
-  (`survivesPowerCut()`: per-event all, batch:N all but N-1, none up to the last snapshot). Every restart
+  (`survivesPowerCut()`: per-event all, batch:N all but the last N-1, none up to the last snapshot or
+  restart). Every restart
   compares the recovered state, the log file and the number of recovered events with these. The first
   difference ends the run and is returned as `{ step, reason }`.
 - `shrink.ts`: drops runs of steps, half of them first, then smaller ones, until no single step can be

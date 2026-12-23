@@ -8,6 +8,7 @@ import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { encodeEvent, FileLogWriter } from "../../src/log/eventLog.js";
 import { LOG_NAME } from "../../src/storage/recovery.js";
 import { planFor, type SimPlan, type SimStep } from "../../src/sim/plan.js";
+import { SimFileSystem } from "../../src/sim/simFs.js";
 import { shrink } from "../../src/sim/shrink.js";
 import { addStats, NO_STATS, showStats, simulate } from "../../src/sim/simulator.js";
 import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
@@ -329,6 +330,22 @@ describe("the simulator notices a broken exchange", () => {
     vi.spyOn(proto, "snapshot").mockImplementation(() => "");
     const p = plan([...orders(5), powerCut()], { durability: { kind: "none" }, snapshotEvery: 2 });
     expect(simulate(p).failure?.reason).toBe("lost acknowledged events: 4 had to survive, the log holds 0");
+  });
+
+  it("a recovery that does not make what it returns durable (BUG_DIARY B5)", () => {
+    const fsync = SimFileSystem.prototype.fsync;
+    vi.spyOn(DurableExchange, "open").mockImplementation((...args) => {
+      const spy = vi.spyOn(SimFileSystem.prototype, "fsync").mockImplementation(() => {});
+      try {
+        return goodOpen(...args);
+      } finally {
+        spy.mockImplementation(function (this: SimFileSystem, path) {
+          fsync.call(this, path);
+        });
+      }
+    });
+    const p = plan([...orders(2), { kind: "restart" }, powerCut()], { durability: { kind: "none" } });
+    expect(simulate(p).failure).toEqual({ step: 5, reason: "lost acknowledged events: 2 had to survive, the log holds 0" });
   });
 
   it("lost events next to a flipped bit: only the damaged record and those after it are excused", () => {

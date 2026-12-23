@@ -1,7 +1,8 @@
 // Usage: node dist/cli/recover.js <dir>
 // Crash recovery for a durable exchange directory (<dir>/log.ndjson + snap-*.json), see D41 and the
-// README section "How recovery works". Cuts a torn or corrupt log tail, picks the newest valid
-// snapshot, replays the log after it, and prints what it did plus the recovered state hash.
+// README section "How recovery works". Cuts a torn or corrupt log tail, renames snapshots beyond it to
+// *.stale, picks the newest valid snapshot, replays the log after it, and prints what it did plus the
+// recovered state hash.
 
 import { renderBook } from "../book/render.js";
 import { stateHash } from "../replay/replay.js";

@@ -92,7 +92,7 @@ class Run {
   private events: SequencedEvent[] = [];
   private records: string[] = []; // the log text of each of those events
   private acknowledged = 0;
-  private flushed = 0; // how many events the last snapshot made durable, whatever the policy
+  private flushed = 0; // how many events the last snapshot or restart made durable, whatever the policy
   private promised = 0; // while down: the least number of events the next recovery must bring back
   private damagedFrom = Infinity; // index of the first log record hit by a bit flip since the last recovery
 
@@ -211,7 +211,7 @@ class Run {
     this.exchange = exchange;
     this.compareState(exchange);
     this.acknowledged = k; // the exchange now answers with this state, so all of it counts as acknowledged
-    this.flushed = Math.min(this.flushed, k);
+    this.flushed = k; // and recovery has made it durable (D49)
     this.damagedFrom = Infinity;
   }
 
