@@ -434,3 +434,30 @@ time out.
 
 The rest of D60 is in `web/`, which Stryker does not change. It was tried in a browser: answers that get lost, a server that
 is killed between the order and its answer, a request that hangs, double clicks, and a page that is older than the server.
+
+## Three machines: `src/machines`
+
+`npx stryker run --mutate "src/machines/**/*.ts" --ignoreStatic`. It is slow, because every mutant of the model means many
+searches. The tables of rules and promises are static; a test compares their texts with SPEC.md and docs/three-machines.md.
+After the changes below, most of the mutants that had been left, and some new ones, were tried by hand with all tests.
+
+**Gaps** found and fixed. The tests did not notice it when
+- a machine that is locked for a newer period took a late `begin` for an older one: no small search had three periods and two
+  changes at the same time;
+- the machine that is locked first could never become the main, although it has more lines;
+- `start()` forgot that a main writes one more first line after a restart;
+- it counted as a mistake if fewer lines are confirmed than others have already seen (only without the rule `shown`).
+
+Code that did more than it had to was made shorter: a step in which a machine writes to its disk later, a limit for orders that
+come a third time, and a number of the operator that no machine could name any more.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `common` | one more round, or up to the longer log | a line that is not there differs from every other one |
+| `copyFrom` | "nothing new" without a look at the helper itself | with all rules a helper always has what it has said |
+| `missing` | a line that was confirmed in the main's own period, too | the main has confirmed it itself |
+| `changeMain` | the kind of a step without the rule `first` | the kinds are only looked at with all rules |
+| `key` | more namings are compared, or the last text in the alphabet counts | any fixed choice gives one text for one situation |
+| `key` | without `shown` | with all rules others have seen exactly what is confirmed |
+| `key` | other characters between the parts | the parts can still be told apart |

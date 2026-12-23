@@ -75,7 +75,9 @@ describe("the guide for the operator, step by step in the model", () => {
   });
 
   it("begin gets no answer, or the new main loses its power: the same call again, to the same machine", () => {
-    const w = walk(start(max), ...change(2, 1, 2, 1), "machine 1 loses its power");
+    const begun = walk(start(max), ...change(2, 1, 2, 1));
+    expect([...next(begun, allBut(), max)].map((s) => s.text)).toContain("machine 1 loses its power and starts again"); // and nothing is gone
+    const w = walk(begun, "machine 1 loses its power");
     expect(isMain(w)).toEqual([]);
     const tells = [...next(w, allBut(), max)].map((s) => s.text).filter((t) => t.startsWith("the operator tells"));
     expect(tells).toEqual([expect.stringContaining("tells machine 1 to begin period 2")]); // and not machine 2

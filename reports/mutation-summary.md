@@ -89,6 +89,9 @@ After commands got refs (D59), only the changed files and lines, with `--ignoreS
 | `src/sim/logText.ts` 80-125 | 86 | 0 | 1 | 0 |
 | `src/server/sender.ts` (D60) | 64 | 7 | 0 | 0 |
 
+The model of three machines (`src/machines`, D61) was changed after its last run, so there are no numbers for it here. What the
+run found is in its section of `docs/mutation-notes.md`.
+
 ## The OCaml engine
 
 `npm run ocaml:mutants` (D55). A change that does not compile is not counted.

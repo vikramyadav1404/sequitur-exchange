@@ -289,10 +289,10 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   const step = (kind: Kind, text: string, world: World, to: Change | undefined): Step => ({ kind, text, world: { ...world, changes: put(w.changes, n, to) } });
   const ask = (i: number): Told => ({ machine: i, life: at(w, i).life, last: lastPeriod(at(w, i).log), lines: lines(at(w, i).log) });
   const canLock = (i: number, period: number): boolean => counts(at(w, i), kept) && (at(w, i).period < period || !kept.higher);
-  const lock = (i: number, period: number): World => set(w, kept, i, { is: "helper", period: Math.max(period, at(w, i).period), has: NONE });
+  const lock = (i: number, period: number): World => set(w, kept, i, { is: "helper", period, has: NONE });
 
-  // One operator never takes the same number twice. Two of them, who do not know of each other, can.
-  const used = Math.max(...w.machines.map((m) => m.period), ...w.changes.map((c) => c?.period ?? 0));
+  // One operator takes a higher number than any machine names. Two of them, who do not know of each other, can take the same.
+  const used = Math.max(...w.machines.map((m) => m.period));
   for (let period = max.changes === 1 ? used + 1 : 2; period <= max.periods; period++) {
     for (const i of PLACES.filter((p) => canLock(p, period))) {
       const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false };
