@@ -153,9 +153,9 @@ the log. A replay therefore [closes at the same event](../test/auction/rules.tes
 
 ## What I would do next
 
-- **Real market data.** There is [a reader for NASDAQ files](../README.md#real-market-data) in the LOBSTER format. It is tested with files
-  that a [separate writer](../test/support/lobsterWriter.ts) makes from the engine's own runs. A full day of somebody else's data is a harder
-  test.
+- **Real market data.** There is [a reader for NASDAQ files](../README.md#real-market-data) in the LOBSTER format, but so far it has only read
+  files that I wrote by hand or that a [separate writer](../test/support/lobsterWriter.ts) made from the engine's own runs. A full day of
+  somebody else's data is a harder test.
 - **A disk that lies.** The simulated disk can lose data and flip bits, but it never claims a write that did
   not happen.
 - **A second machine** that follows the log and takes over. The engine is ready for it, because the log is
@@ -165,4 +165,6 @@ the log. A replay therefore [closes at the same event](../test/auction/rules.tes
 
 Most of the bugs were not in the matching. They were in what I had taken for granted: that my lists were
 long, that two books are two opinions, that a right hash means the right file, that a number is a number.
-Each of the methods above found something that the others had missed. 
+
+No single method found all of them. One came from mutation testing, one from a new invariant, five from the
+simulator and two from the second language. [The diary](../BUG_DIARY.md) has each of them with a small example. 

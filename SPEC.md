@@ -187,7 +187,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | T4 | A torn or damaged record is never applied | `spec/Recovery.tla` > "NoGarbageApplied" |
 | T5 | A file under a real snapshot name is complete | `spec/Recovery.tla` > "SnapshotsAreWhole" |
 | T6 | Every action of the model maps to code that exists | `test/tla.test.ts` > "docs/tla.md maps every action to functions that exist" |
-| T7 | Leaving any step out breaks an invariant, and a test of the real code covers the same step | `test/tla.test.ts` > "every step that can be left out breaks an invariant of the model and has a test of the real code" |
+| T7 | Each step in `spec/variants.json` breaks an invariant when it is left out, and a test of the real code covers the same step | `test/tla.test.ts` > "every step that can be left out breaks an invariant of the model and has a test of the real code" |
 
 ## Trading phase and closing auction rules
 

@@ -20,8 +20,8 @@ second one in OCaml; invariants hold after every command; a seeded simulator cut
 restarts; a TLA+ model covers the steps of recovery; every rule in [SPEC.md](SPEC.md) links to the test that
 checks it; and mutation testing looks for tests that would miss a bug.
 
-**Read this first: [How I tested a matching engine](docs/writeup.md)**, on the ideas behind the tests and what each of
-them found.
+**Read this first: [How I tested a matching engine](docs/writeup.md)**, on the ideas behind the tests and the bugs they
+found.
 
 > *Sequitur* is Latin for "it follows": the same input log always gives the same final state.
 
@@ -47,7 +47,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
-| Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample when any one step is left out | `npm run tla` (needs Java) | D51 |
+| Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
@@ -307,8 +307,8 @@ every push; a larger range is a manual GitHub Actions workflow. (D48)
 
 ## Real market data
 
-The book can also be rebuilt from real NASDAQ data in the [LOBSTER](https://lobsterdata.com) format: a message
-file (every new order, cancel and execution) and an orderbook file (the best levels after every message).
+There is an adapter for real NASDAQ data in the [LOBSTER](https://lobsterdata.com) format: a message file (every
+new order, cancel and execution) and an orderbook file (the best levels after every message).
 
 ```bash
 npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv --engine
@@ -519,8 +519,9 @@ incoming order, U = order ids accepted so far.
   model says is checked by hand. It leaves out the engine and the bytes of a record ([docs/tla.md](docs/tla.md)).
 - The OCaml engine covers books, risk gate, phases, auction and reading logs. Snapshots, recovery, feeds and PnL
   exist only in TypeScript.
-- The LOBSTER reader is tested on files written from generated runs and on a small hand-written pair. A file cannot
-  show orders from before it starts, hidden orders or anything below the published levels (D53).
+- The LOBSTER reader is tested on files written from generated runs and on a small hand-written pair, not yet on a
+  real file. A file cannot show orders from before it starts, hidden orders or anything below the published
+  levels (D53).
 - The simulated disk models power cuts, torn writes, failed fsyncs and flipped bits, but not a disk that
   reports success for data it did not write.
 - The web app keeps its log in memory, so a page reload starts again from the sample log.
