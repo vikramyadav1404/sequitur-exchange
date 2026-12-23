@@ -45,11 +45,14 @@ export class DurableExchange {
     const r = stepInPlace(this.state, event);
     this.state = r.state;
     const every = this.opts.snapshotEvery;
-    if (every !== undefined && event.seq % every === 0) {
-      this.writer.flush(); // a snapshot must never be ahead of the durable log
-      writeSnapshot(this.fs, this.dir, this.state);
-    }
+    if (every !== undefined && event.seq % every === 0) this.snapshot();
     return { event, outputs: r.outputs };
+  }
+
+  /** Write a snapshot of the current state now. Returns its file name. */
+  snapshot(): string {
+    this.writer.flush(); // a snapshot must never be ahead of the durable log
+    return writeSnapshot(this.fs, this.dir, this.state);
   }
 
   /** fsync whatever the batch policy has not synced yet. */
