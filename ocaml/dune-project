@@ -4,6 +4,13 @@
 
 (generate_opam_files true)
 
+(source
+ (github vikramyadav1404/sequitur-exchange))
+
+(authors "Vikram Yadav")
+
+(maintainers "Vikram Yadav")
+
 (package
  (name sequitur)
  (synopsis "The Sequitur matching engine in OCaml, checked byte for byte against the TypeScript one")

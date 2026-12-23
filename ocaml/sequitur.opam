@@ -2,7 +2,11 @@
 opam-version: "2.0"
 synopsis:
   "The Sequitur matching engine in OCaml, checked byte for byte against the TypeScript one"
+maintainer: ["Vikram Yadav"]
+authors: ["Vikram Yadav"]
 license: "MIT"
+homepage: "https://github.com/vikramyadav1404/sequitur-exchange"
+bug-reports: "https://github.com/vikramyadav1404/sequitur-exchange/issues"
 depends: [
   "ocaml" {= "5.2.1"}
   "dune" {>= "3.17" & = "3.25.0"}
@@ -24,3 +28,4 @@ build: [
     "@doc" {with-doc}
   ]
 ]
+dev-repo: "git+https://github.com/vikramyadav1404/sequitur-exchange.git"
