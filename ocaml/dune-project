@@ -1,0 +1,16 @@
+(lang dune 3.17)
+
+(name sequitur)
+
+(generate_opam_files true)
+
+(package
+ (name sequitur)
+ (synopsis "The Sequitur matching engine in OCaml, checked byte for byte against the TypeScript one")
+ (license MIT)
+ (allow_empty)
+ (depends
+  (ocaml (= 5.2.1))
+  (dune (= 3.25.0))
+  (digestif (= 1.4.2))
+  (ppx_expect (= v0.17.2))))

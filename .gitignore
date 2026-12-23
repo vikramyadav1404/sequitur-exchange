@@ -16,3 +16,7 @@ reports/mutation/
 
 # TLA+ tools, downloaded by scripts/tla.mjs
 .tools/
+
+# OCaml build output and a local opam switch
+ocaml/_build/
+ocaml/_opam/

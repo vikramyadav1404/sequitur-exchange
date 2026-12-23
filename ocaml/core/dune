@@ -1,0 +1,8 @@
+; No library except prelude, which hides I/O. A match that forgets a case (8), or that would silently accept
+; a new case through a wildcard (4), is an error.
+
+(library
+ (name sequitur)
+ (libraries prelude)
+ (flags
+  (:standard -open Prelude -w @4@8)))

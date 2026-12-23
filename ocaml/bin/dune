@@ -1,0 +1,5 @@
+(executable
+ (name replay)
+ (libraries sequitur sequitur_log digestif)
+ (flags
+  (:standard -w @8)))

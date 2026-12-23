@@ -1,0 +1,5 @@
+(library
+ (name sequitur_log)
+ (libraries sequitur)
+ (flags
+  (:standard -w @8)))
