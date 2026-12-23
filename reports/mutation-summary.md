@@ -44,7 +44,7 @@ for the tests). What is left is explained in the sections for these files in `do
 | File | Killed | Timed out | Survived | No coverage |
 |---|---|---|---|---|
 | `src/adapters/lobster.ts` | 173 | 0 | 5 | 3 |
-| `src/adapters/lobsterEngine.ts` | 93 | 0 | 10 | 3 |
+| `src/adapters/lobsterEngine.ts` | 100 | 0 | 8 | 3 |
 | `src/adapters/lobsterRebuild.ts` | 290 | 1 | 8 | 3 |
 | `src/marketdata/l3.ts` | 166 | 0 | 2 | 2 |
 | `src/auction/phase.ts` | 120 | 0 | 2 | 0 |

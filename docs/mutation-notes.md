@@ -288,7 +288,7 @@ invariant that the step protects (docs/tla.md, "Can the model fail?"). All seven
 **Gaps** found and fixed:
 - A published level with the right size at the wrong price; the maker, price and aggressor of the rebuilt trades;
   what happens to the engine comparison while the recorded book is crossed (such executions are now counted
-  as "not compared"; before, they were left out without a word).
+  as "not compared", from the first one after the crossing order; before, they were left out without a word).
 - Many mutants survived because the code did more than it had to: the client looked up an order twice, the
   engine comparison remembered which order its own fill had changed, and the rebuild checked for a level that can't
   be there. These parts were made simpler instead of being explained here.
@@ -298,10 +298,12 @@ Remaining, **equivalent** or unreachable:
 |---|---|---|
 | `lobster.ts` | default values of missing cells | the number of columns is checked, so a missing cell is never used |
 | `lobsterEngine.ts` | start again from the recorded book after every order or every row | same result, more work |
+| `lobsterEngine.ts` | `?.` on the first fill | the recorded order rests in our book too, so something always fills |
 | `lobsterEngine.ts` | numbers of the incoming orders (`++` -> `--`, `+` -> `-`) | only have to differ from every other id |
 | `lobsterEngine.ts`, `lobsterRebuild.ts`, `l3.ts` | guards that throw, `default:` of exhaustive switches, `"Auction"` | unreachable; they satisfy the compiler |
 | `lobsterRebuild.ts` `difference` | one more round of the loop; `?.` on the size | both sides are missing there; the price differs already if one side is missing |
 | `lobsterRebuild.ts` `followView` | `undefined` checks of the last level | a side with N filled levels has a last level |
+| `lobsterRebuild.ts` `unknownOrder` | ask the client even if the level has no unknown order | the client has no order without an id |
 | `l3.ts` publisher | `n.side !== w.side` | an order never changes its side |
 | `l3.ts` client | `"Sell"` -> `""` | the level index only asks "is it Buy?" |
 

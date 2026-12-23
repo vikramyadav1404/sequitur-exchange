@@ -230,16 +230,17 @@ describe("the same execution in our engine", () => {
     const c = check([
       ["1,1,1,5,99,1", book(5)],
       ["2,1,2,4,98,-1", "98,4,99,5"], // our engine would trade here instead of resting the order
-      ["2,1,9,1,97,1", "98,4,99,5"],
-      ["3,4,1,1,99,1", "98,4,99,4"],
-      ["4,3,2,4,98,-1", book(4)],
-      ["5,4,1,4,99,1", book(0)],
+      ["2,4,1,1,99,1", "98,4,99,4"],
+      ["2,1,9,1,97,1", "98,4,99,4"],
+      ["3,4,1,1,99,1", "98,4,99,3"],
+      ["4,3,2,4,98,-1", book(3)],
+      ["5,4,1,3,99,1", book(0)],
     ]);
     expect(c.show()).toMatchInlineSnapshot(`
-      "executions:            2
+      "executions:            3
         same order filled:   1, 1 of them an order that the file never introduced
         another order:       0
-        not compared:        1, because the recorded book was crossed"
+        not compared:        2, because the recorded book was crossed"
     `);
   });
 });
