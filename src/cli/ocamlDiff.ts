@@ -60,7 +60,7 @@ try {
     checkFile(SAMPLE);
     // Also the committed checkpoints: both engines could have changed in the same way.
     const printed = ocaml()(read(SAMPLE), 25).split("\n");
-    const saved = read(CHECKPOINTS).trim().split("\n");
+    const saved = read(CHECKPOINTS).trim().split(/\r?\n/); // Git on Windows checks text files out with "\r\n"
     const missing = saved.filter((line) => !printed.includes(line));
     if (missing.length > 0) {
       failed++;

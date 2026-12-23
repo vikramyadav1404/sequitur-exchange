@@ -2,9 +2,10 @@
 // an expect test of the OCaml engine (ocaml/test), with the same name, the same commands and the same text. What
 // OCaml really prints is checked by `npm run ocaml:test`; this test needs no OCaml.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readText } from "./support/text.js";
 
 const SOURCES = [
   "test/stories/book.stories.test.ts",
@@ -38,7 +39,7 @@ const inFixedOrder = (story: string): string =>
 
 /** Name -> text of every story in a TypeScript test file: `it("NAME", ...)` with an inline snapshot. */
 function typescriptStories(file: string): [string, string][] {
-  const tests = readFileSync(file, "utf8").matchAll(/^ {2}it\("([A-Z]\d+\. [^"]+)", \(\) => \{\n([\s\S]*?)^ {2}\}\);$/gm);
+  const tests = readText(file).matchAll(/^ {2}it\("([A-Z]\d+\. [^"]+)", \(\) => \{\n([\s\S]*?)^ {2}\}\);$/gm);
   return [...tests].flatMap(([, name, body]) => {
     const texts = [...(body ?? "").matchAll(/toMatchInlineSnapshot\(`([\s\S]*?)`\)/g)].map((m) => dedent((m[1] ?? "").replace(/^(\s*)"/, "$1").replace(/"(\s*)$/, "$1")));
     return texts.length === 0 ? [] : [[name ?? "", inFixedOrder(texts.join("\n"))]];
@@ -49,7 +50,7 @@ function typescriptStories(file: string): [string, string][] {
 const ocamlStories = new Map(
   readdirSync("ocaml/test")
     .filter((f) => f.endsWith(".ml"))
-    .flatMap((f) => [...readFileSync(join("ocaml/test", f), "utf8").matchAll(/^let%expect_test "([^"]+)" =\n([\s\S]*?)(?=^let|(?![\s\S]))/gm)])
+    .flatMap((f) => [...readText(join("ocaml/test", f)).matchAll(/^let%expect_test "([^"]+)" =\n([\s\S]*?)(?=^let|(?![\s\S]))/gm)])
     .map(([, name, body]) => [name ?? "", dedent([...(body ?? "").matchAll(/\[%expect \{\|([\s\S]*?)\|\}\]/g)].map((m) => m[1]).join("\n"))]),
 );
 

@@ -2,13 +2,14 @@
 // that can be left out has an invariant that breaks and a test of the real code. Running TLC itself needs
 // Java, so that is `npm run tla`, not part of `npm test`.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { readText } from "./support/text.js";
 
-const model = readFileSync("spec/Recovery.tla", "utf8");
-const config = readFileSync("spec/Recovery.cfg", "utf8");
-const doc = readFileSync("docs/tla.md", "utf8");
-const variants = JSON.parse(readFileSync("spec/variants.json", "utf8")) as { skip: string; breaks: string }[];
+const model = readText("spec/Recovery.tla");
+const config = readText("spec/Recovery.cfg");
+const doc = readText("docs/tla.md");
+const variants = JSON.parse(readText("spec/variants.json")) as { skip: string; breaks: string }[];
 
 /** The cells of the table row that starts with `name`. */
 const row = (name: string): string[] | undefined =>
@@ -25,7 +26,7 @@ describe("TLA+ model", () => {
       if (links.length === 0) return [`${a}: no function`];
       return links.flatMap(([, file, name]) => {
         if (file === undefined || !existsSync(file)) return [`${a}: no file ${file}`];
-        return new RegExp(`\\b${name}(<\\w+>)?\\(`).test(readFileSync(file, "utf8")) ? [] : [`${a}: no ${name}() in ${file}`];
+        return new RegExp(`\\b${name}(<\\w+>)?\\(`).test(readText(file)) ? [] : [`${a}: no ${name}() in ${file}`];
       });
     });
     expect(problems).toEqual([]);
@@ -39,7 +40,7 @@ describe("TLA+ model", () => {
       const [, breaks, test] = row(v.skip) ?? [];
       expect(breaks, v.skip).toBe(`\`${v.breaks}\``);
       const [, file, name] = /^`([^`]+)` > "(.+)"$/.exec(test ?? "") ?? [];
-      expect(readFileSync(file ?? "", "utf8"), v.skip).toContain(name);
+      expect(readText(file ?? ""), v.skip).toContain(name);
     }
   });
 
