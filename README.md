@@ -367,7 +367,7 @@ One market for everybody who opens the page. The server is the durable exchange 
    leaves them out, so that they do not take an order that was meant for somebody else.
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
-closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/live`.
+closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
 
 **On the internet.** GitHub Pages only serves files, so it can't run this. Two ways that can:
 

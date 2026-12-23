@@ -1,6 +1,6 @@
 // Usage: npm run serve [-- --port <n>] [--lan] [--dir <dir>] [--no-house] [--seed <n>] [--durability per-event|batch:N|none]
 // Runs one market for everybody who opens the page (D58): the web app and its API on http://localhost:8080. The market is
-// kept in --dir (default data/live, a durable exchange directory, D39-D41), so it goes on where it was after a restart.
+// kept in --dir (default data/market, a durable exchange directory, D39-D41), so it goes on where it was after a restart.
 //   --lan        also for other devices in this network; without it only this computer can connect
 //   --host <a>   listen on this address; a host in the internet usually wants 0.0.0.0
 //   --no-house   without the two traders of the house (src/server/house.ts)
@@ -9,7 +9,9 @@
 import { randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
+import { ok } from "../domain/types.js";
 import { systemClock } from "../sequencer/sequencer.js";
+import { usualFolder } from "../server/folder.js";
 import { House } from "../server/house.js";
 import { createMarketServer } from "../server/http.js";
 import { lock } from "../server/lock.js";
@@ -21,8 +23,11 @@ const args = parseArgs(process.argv.slice(2), ["port", "host", "dir", "seed", "d
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
 const port = intFlag(args, "port") ?? Number(process.env["PORT"] ?? 8080);
 const host = args.flags.get("host") ?? (args.switches.has("lan") ? "0.0.0.0" : "127.0.0.1");
-const dir = args.flags.get("dir") ?? "data/live";
 const durability = durabilityFlag(args);
+const named = args.flags.get("dir");
+const folder = named === undefined ? usualFolder(nodeFs) : ok(named);
+if (!folder.ok) fail(folder.error);
+const dir = folder.value;
 
 const page = nodeFs.read(fileURLToPath(new URL("../../web/dist/single/index.html", import.meta.url)));
 if (page === undefined) fail("the web app is not built: run `npm run serve`, or `npm run serve:build` once");

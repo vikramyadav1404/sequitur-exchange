@@ -312,6 +312,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N26 | A ref can't be used for another command; the ones of other traders and of refused commands are free (D59) | `test/server/refs.test.ts` > "another command with the same ref is refused, but a ref of somebody else is free, and so is the one of a refused command" |
 | N27 | A repeat gets its answer also after a power cut, and also when the limit is reached (D59) | `test/server/refs.test.ts` > "gets its answer also after a power cut, and also when the limit is reached" |
 | N28 | A market from before there were refs opens with all its orders, names and tokens (D59) | `test/server/refs.test.ts` > "opens with all its orders, names and tokens, and goes on" |
+| N29 | The server does not touch the market of an older version, but says how to go on with it (D59) | `test/server/folder.test.ts` > "is not the one of older versions; a market there is not opened, but the message says how to copy it" |
 
 ## Documentation
 

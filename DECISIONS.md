@@ -668,4 +668,6 @@ cut a newer log at the first new record and deleted good events.
 - **Everything else is as before.** A record with a wrong checksum or without one (v1, v2) and a record out of order are
   damage, and the log ends before them.
 - **What this asks of later formats**: every record has to end with the same checksum as today.
-- It helps from this version on. The versions before it still cut such a log.
+- It helps from this version on. The versions before it still cut such a log, and their server keeps its market in
+  `data/live`. So the server now has a folder of its own, `data/market`, and going back to an older version does no harm.
+  It does not start if there is only an old market, but says how to copy it.

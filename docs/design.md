@@ -215,7 +215,8 @@ book and the other properties are for.
   another trader comes, so that everybody sees how many there are.
 - `replica.ts`: the client's side. Applies lines in order, skips the ones it has, and stops at a gap, a bad checksum or a
   state hash that differs. The web app and the tests use the same class.
-- `names.ts`: tokens. `lock.ts`: only one server per directory. `house.ts`: the two traders of the server.
+- `names.ts`: tokens. `lock.ts`: only one server per directory. `folder.ts`: the directory if none is given. `house.ts`: the
+  two traders of the server.
 
 One order, from click to the other screens: `POST /api/orders` -> checks -> append to the log -> fsync -> engine -> the
 answer, with every event that the sender did not have yet. The same event wakes all waiting `GET /api/log` requests; each
