@@ -161,6 +161,19 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | LB6 | A level is taken from the orderbook file only when it comes into view from below | `test/adapters/lobster.test.ts` > "a level that comes into view is taken over; a level that appears inside the view is a mismatch" |
 | LB7 | The comparison with our engine goes on from the recorded book after a difference | `test/adapters/lobster.test.ts` > "after a difference the next executions are compared again, on both sides of the book" |
 
+## OCaml engine rules (D54)
+
+What both engines print is compared by `npm run ocaml:diff`, which needs OCaml. The tests here check the
+comparison itself.
+
+| ID | Rule | Checked by |
+|---|---|---|
+| O1 | Every story about the book, the risk gate and the auction is also an OCaml expect test, with the same commands and the same text | `test/ocaml.test.ts` > "the OCaml engine tells the same stories" |
+| O2 | The text that is compared has every output, the hashes, the state and the valid length of the log | `test/replay/canonical.test.ts` > "one line per event, the hash after every n-th, the state, and how much of the log was valid" |
+| O3 | The random logs have every command type, small and very large numbers, and no total that TypeScript would round | `test/sim/crossCheck.test.ts` > "have every command type, small and very large numbers, and no total above 2^53 - 1" |
+| O4 | They have records of all log versions, unusual spelling and damage | `test/sim/crossCheck.test.ts` > "have records of all three versions, unusual spelling, and damage in about half of them" |
+| O5 | An engine that forgets one rule is found, and the commands are shrunk to the ones that show it | `test/sim/crossCheck.test.ts` > "finds an engine that forgets one rule, and shrinks the commands to the ones it needs" |
+
 ## Model rules (TLA+, D51)
 
 Checked by TLC in every reachable state of the model, within its bounds (`npm run tla`).
@@ -183,6 +196,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | A2 | The allowed phase transitions (D42) | `test/auction/rules.test.ts` > "the whole transition table" |
 | A3 | In the auction, limit orders rest without matching; IOC, FOK and post-only are refused (D42) | `test/auction/auction.test.ts` > "A2. auction input: limit orders inside the band rest WITHOUT matching (the book may cross); IOC, FOK and post-only are refused" |
 | A4 | Stage-1 band = reference +/- X %, inclusive, rounded inwards (D42) | `test/auction/rules.test.ts` > "B2. the band is inclusive at both ends; amends outside the band are refused" |
+| A23 | The band is exact for every reference price and never ends above the largest price (property) (D42) | `test/auction/rules.test.ts` > "the band is exact for every reference price and ends at the largest price that exists" |
+| A24 | Orders are paired exactly also when the total is above 2^53 - 1 lots (D43) | `test/auction/uncross.test.ts` > "U10. lots are paired exactly also when their total is above 2^53 - 1, where numbers are rounded" |
+| A25 | An at-auction order needs an id that was never used (D8, D43) | `test/auction/rules.test.ts` > "B8. an at-auction order with an id that was used before is refused, also if that order is gone" |
+| A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
 | A5 | NoCancel: no cancel/amend; new limits within [lowest ask, highest bid] from the end of Input (D42) | `test/auction/auction.test.ts` > "A3. cancel and amend are allowed in Input; in NoCancel new limits must lie between the lowest ask and the highest bid" |
 | A6 | NoCancel keeps the stage-1 band if a side was empty (D42) | `test/auction/rules.test.ts` > "B3. if one side is empty at the end of Input, NoCancel keeps the stage-1 band" |
 | A7 | The random close falls at a seeded event; the uncross happens before that event (D42) | `test/auction/rules.test.ts` > "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later" |

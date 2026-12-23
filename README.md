@@ -45,6 +45,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample when any one step is left out | `npm run tla` (needs Java) | D51 |
+| A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
 | Real market data | reads NASDAQ data in the LOBSTER format, rebuilds the book through the L3 client and compares it with the published book after every row | `npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv` | D52, D53 |
@@ -92,6 +93,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 - **Projections and market data** (`src/projection`, `src/marketdata`): positions and PnL, L2 and
   L3 feeds, each with its own gap-free sequence.
 
+The same engine in OCaml, from the types to the log reader: [docs/ocaml.md](docs/ocaml.md).
 Details and complexity: [docs/design.md](docs/design.md). Every design choice and its reason:
 [DECISIONS.md](DECISIONS.md).
 
@@ -341,6 +343,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
+| The whole engine, against another language | the sample log and seeded random logs (all log versions, very large numbers, damaged records) replayed by this engine and by the OCaml one with both of its books: every output, every state hash and the final state must be the same bytes | O | `npm run ocaml:diff` |
 | Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
 | Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
 | The tests themselves | mutation testing (Stryker); every surviving mutant is explained in [docs/mutation-notes.md](docs/mutation-notes.md) as a fixed gap or an equivalent mutant; planted bugs are in [BUG_DIARY.md](BUG_DIARY.md) | - | `npm run test:mutation` |
@@ -353,6 +356,7 @@ npm run test:prop        # property tests only
 PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
 PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
 npm run sim -- --seeds 500                            # simulate the durable exchange under faults
+npm run ocaml:diff                                    # the same logs through the OCaml engine (needs OCaml)
 npm run test:mutation    # slow; also a manual GitHub Actions workflow
 ```
 
@@ -442,8 +446,9 @@ npm run dev
 
 Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited
 property; B2: a limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability
-promises that broke around a restart, found by the simulator) and bugs planted on purpose to check
-that the tests catch them, each with the minimal failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
+promises that broke around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found
+by the OCaml engine) and bugs planted on purpose to check that the tests catch them, each with the minimal failing
+sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
 
@@ -501,6 +506,9 @@ incoming order, U = order ids accepted so far.
 - Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).
+- Every single price and quantity is exact, up to 2^53 - 1. A total above that (a position, a level, the volume of
+  an auction) is rounded, because JavaScript numbers are doubles. Risk limits on order size and position keep
+  totals below it. (D54)
 - Durability is one log file and snapshots in one directory: no replication. A failed fsync stops the
   exchange. After a failed fsync some kernels drop the unwritten data but still show it to readers;
   reopening without a reboot then trusts data that is not on the disk (D49).
@@ -539,9 +547,10 @@ src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, 
 src/cli/          replay, feed, simulate, recover, bench, sim, lobster
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
-docs/             design notes, mutation notes, the TLA+ model
+ocaml/            the same engine in OCaml, with its own tests
+docs/             design notes, mutation notes, the TLA+ model, the OCaml engine
 spec/             TLA+ model of recovery
-scripts/          runs the model checker
+scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/
 ```
 

@@ -358,8 +358,8 @@ replay changes phase at the same seq. A change that the table does not allow is 
 (none has a PhaseChange) replays exactly as before. Accepted commands per phase:
 - PreOpen, Closed: Cancel only. Continuous: everything (the normal book).
 - Auction Input: at-auction (market) orders; at-auction limit orders within the stage-1 band
-  `[ceil(ref x (100-X)/100), floor(ref x (100+X)/100)]` (never below 1); cancels; amends of limit
-  orders within the band. NoCancel and RandomClose: at-auction orders and limit orders within
+  `[ceil(ref x (100-X)/100), floor(ref x (100+X)/100)]` (never below 1 or above 2^53 - 1); cancels; amends of
+  limit orders within the band. NoCancel and RandomClose: at-auction orders and limit orders within
   [min, max] of the lowest ask and the highest bid recorded at the end of Input (the stage-1 band if
   a side was empty); no cancels or amends. IOC, FOK and post-only are refused in the auction.
 - The reference price and X come in the AuctionInput change (the operator decides them; HKEX
@@ -380,7 +380,8 @@ candidates are every limit price plus the reference price; pick (1) maximum volu
 (4) the price closest to the reference (equidistant: the lower one; this last rule cannot actually
 decide anything, because the reference price is itself a candidate and wins any such tie).
 Allocation: at-auction orders first (arrival order), then limits by price and FIFO; buys and sells are
-paired greedily, so at most one order per side is partly filled, and every fill is at the one price.
+paired greedily until one side has nothing left, so at most one order per side is partly filled, and every
+fill is at the one price.
 After maximum-volume allocation the remaining book is not crossed (a property checks it).
 Fills carry `auction: true`, with makerId = the sell order and takerId = the buy order (there is no
 aggressor; the feed shows `aggressorSide: "Auction"`; risk and positions treat the buy as the taker).
@@ -559,3 +560,27 @@ the rebuild) replays the feed as commands to the real `OrderBook` and compares t
 execution with the recorded one. It is only a report: the engine is never changed to fit the data, and a
 difference is not always a mistake, because the record does not show rules that depend on the trader or on
 hidden orders. After a difference the engine starts again from the recorded book.
+
+## D54 - The engine a second time, in OCaml, compared byte for byte
+`ocaml/` holds both books, the risk gate, the phases, the auction and the log reader in OCaml. `npm run ocaml:diff`
+replays the same logs with both engines and compares every output, every state hash and the final state. How it
+is built and what it covers: [docs/ocaml.md](docs/ocaml.md).
+- **Why a second language**: the reference book finds mistakes in the data structure, but it shares the types, the
+  engine step, the log reader and the number type with the real book. The OCaml engine shares only the rules.
+- **The text to compare** is defined once (`src/replay/canonical.ts`). A checkpoint line in it is the same as in a
+  checkpoint file, so the committed checkpoints are checked too.
+- **An immutable book**: one balanced tree per side, sorted by price and arrival, O(log R) per operation. The
+  TypeScript book is O(1) in the usual cases; the port is about being right, so it has the simpler structure.
+- **Damaged logs too**: both readers must keep the same valid prefix. That is why the OCaml JSON reader is written by
+  hand: yojson reads more than JSON.
+- **Range**: prices, quantities and ids go from 1 to 2^53 - 1 in both. A total above that is rounded in TypeScript
+  and exact in OCaml. A limit on orders or positions (D33) keeps totals below it.
+- **Not ported**: writing logs, snapshots, recovery, feeds, PnL, the simulator.
+- **Versions** (dev only, not needed for `npm test`): OCaml 5.2.1, dune 3.25.0, ppx_expect v0.17.2, digestif 1.4.2
+  (SHA-256). They are pinned in `ocaml/dune-project`; CI installs them with `ocaml/setup-ocaml@v3`.
+
+## D55 - Mutation testing for the OCaml engine with a script
+There is no OCaml plugin for Stryker, so `scripts/ocaml-mutants.mjs` changes the text of `ocaml/core` and `ocaml/log`
+in many small ways, one at a time, in a copy. Each change is built and then has to be noticed by the random logs
+of `ocaml:diff` or by the OCaml tests. A change that does not compile is not counted: there the type checker was
+the test. Survivors are in docs/mutation-notes.md, like the ones from Stryker (D26).
