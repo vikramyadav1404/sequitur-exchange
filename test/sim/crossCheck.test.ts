@@ -64,10 +64,9 @@ describe("random logs", () => {
   });
 
   it("a log that is not damaged is valid to the end and gives back its commands, in every version and spelling", () => {
-    const versions = new Set<number>();
-    const typesInV1 = new Set<string>();
+    const types: Record<number, Set<string>> = { 1: new Set(), 2: new Set(), 3: new Set() }; // by version
     const refs: string[] = [];
-    let withoutRef = 0;
+    let withoutRef = 0; // records that could have one
     let reordered = 0;
     allCommands().forEach((commands, i) => {
       const text = writeLog(commands, new Rand(i));
@@ -75,19 +74,19 @@ describe("random logs", () => {
       expect(stop).toBeUndefined();
       text.split("\n").slice(0, -1).forEach((line, k) => {
         const record = JSON.parse(line) as Record<string, unknown>;
-        versions.add((record["v"] as number | undefined) ?? 1);
         if (!["v", "seq"].includes(Object.keys(record)[0] ?? "")) reordered++;
         const command = commands[k] as EngineCommand;
-        if (record["v"] === undefined) typesInV1.add(command.type);
+        types[(record["v"] as number | undefined) ?? 1]?.add(command.type);
         const own = "ref" in record ? { ref: record["ref"] } : {};
-        if (record["v"] === 3 && "ref" in record) refs.push(record["ref"] as string);
-        else withoutRef++;
+        if ("ref" in record) refs.push(record["ref"] as string);
+        else if (record["v"] === 3) withoutRef++;
         expect(events[k]).toEqual({ seq: k + 1, ts: 1000 + k, ...own, command: record["v"] === undefined ? inV1(command) : command });
         expect(line.split(":").length).toBe(JSON.stringify(record).split(":").length); // no field is written twice
       });
     });
-    expect(versions).toEqual(new Set([1, 2, 3]));
-    expect(typesInV1).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "Cancel"]));
+    const oldest = ["Cancel", "NewIOC", "NewLimit", "NewMarket"];
+    const all = [...oldest, "Amend", "ConfigSet", "NewFOK", "PhaseChange"].sort();
+    expect([1, 2, 3].map((v) => [...(types[v] ?? [])].sort())).toEqual([oldest, all, all]);
     expect(reordered).toBeGreaterThan(100);
     expect(withoutRef).toBeGreaterThan(refs.length);
     expect(new Set(refs.map((r) => r.length)).size).toBe(32); // every length that is allowed

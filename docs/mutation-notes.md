@@ -404,3 +404,25 @@ Remaining, **equivalent** or not reachable here:
 | `http.ts` | keep a body that is too long in memory | it is refused anyway |
 | `http.ts` | the text for a client that has gone | nobody reads it |
 | `market.ts` | another text for a name that is not a text | it is not a valid name either |
+
+### The ref of a command (D59): `market.ts`, `folder.ts`, and the changed parts of `eventLog.ts`, `recovery.ts` and `logText.ts`
+
+`npx stryker run --mutate "src/server/market.ts,src/server/folder.ts,src/storage/recovery.ts:36-52,src/sim/logText.ts:80-125,src/log/eventLog.ts:186-275" --ignoreStatic --timeoutMS 8000`,
+and `npm run ocaml:mutants` for the OCaml reader.
+
+**Gaps** found and fixed. The tests did not notice it when
+- a command without a ref got the ref "undefined" after a restart, which is a valid ref that somebody could send;
+- `folder.ts` printed the copy command of the other system, or left out why the server does not start;
+- the random logs had a ref in every v3 record, or no v3 record with a command that v1 does not have. Then the comparison with
+  OCaml would have become weaker without a sign;
+- the reader gave another reason for a v3 record without a checksum.
+
+Remaining, **equivalent** or unreachable:
+| Where | Mutant | Why |
+|---|---|---|
+| `market.ts` `submit` | `key === undefined`, `key !== undefined` | nothing is ever looked up under `undefined` |
+| `market.ts` `isCommand` | a line that can't be read | the server wrote it itself; satisfies the compiler |
+| `eventLog.ts` `parseEventLine` | `typeof ts !== "number"` | `isSafeInteger` refuses these, too; satisfies the compiler |
+| `logText.ts` `writeLog` | a ref for v1 and v2 as well | these records are written without it |
+
+In `event_log.ml` nobody notices the same three changes as before; none of them is about the ref.

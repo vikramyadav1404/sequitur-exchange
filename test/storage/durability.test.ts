@@ -69,7 +69,7 @@ describe("log v3: CRC-32 per record (D38)", () => {
 
   it("v3 needs its crc, older versions must not have one", () => {
     const v2 = encodeEventV2({ seq: 1 as SeqNo, ts: 0, command: cancel(1) });
-    expect(parseEventLine(v2.replace('"v":2', '"v":3')).ok).toBe(false);
+    expect(parseEventLine(v2.replace('"v":2', '"v":3'))).toEqual({ ok: false, error: 'v3 records end with a "crc" field' });
     expect(parseEventLine(`${v2.slice(0, -1)},"crc":"${crc32(v2)}"}`)).toEqual({ ok: false, error: 'v2 records have no "crc" field' });
   });
 });

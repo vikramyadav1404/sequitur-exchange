@@ -16,7 +16,20 @@ describe("the folder of the market", () => {
     const [unix, windows] = [usualFolder(fs, false), usualFolder(fs, true)];
     expect(unix).toMatchObject({ ok: false, error: expect.stringContaining("copy it:   cp -r data/live data/market\n") });
     expect(windows).toMatchObject({ ok: false, error: expect.stringContaining("copy it:   Copy-Item data/live data/market -Recurse\n") });
-    expect(windows).toMatchObject({ error: expect.stringMatching(/ npm run serve -- --dir data\/market$/) });
+    expect(windows).toMatchObject({ error: expect.stringMatching(/^the market in data\/live is from an older version\. .* npm run serve -- --dir data\/market$/s) });
     expect(fs.list(FOLDER)).toEqual([]);
+  });
+
+  it("the message has the copy command of the system that the server runs on", () => {
+    const real = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+    const on = (platform: string) => {
+      Object.defineProperty(process, "platform", { ...real, value: platform });
+      return usualFolder(withMarkets(OLD_FOLDER));
+    };
+    try {
+      expect(["win32", "linux", "darwin"].map(on)).toEqual([true, false, false].map((windows) => usualFolder(withMarkets(OLD_FOLDER), windows)));
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
   });
 });

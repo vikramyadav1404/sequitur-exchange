@@ -93,8 +93,10 @@ describe("a command that comes again", () => {
     before.submit(who, order);
     before.submit(who, cancel);
     before.submit(who, { type: "ConfigSet", config: {}, ref: "a" }, true);
+    before.submit(who, buy(99, 1));
     fs.crash(() => 0);
     const m = openMarket(fs, clock);
+    expect(m.submit(who, buy(98, 1, { ref: "undefined" }))).toEqual({ ok: true, value: 6 }); // the one before had no ref, not this one
     for (let i = 0; i < BURST; i++) m.submit(who, buy(100, 1));
     const last = m.last();
     expect(m.submit(who, buy(100, 5, { ref: "c" }))).toMatchObject({ ok: false, why: "too fast" });

@@ -78,6 +78,16 @@ Run with `npx stryker run --mutate "<files>" --timeoutMS 8000`. What is left is 
 | `src/server/replica.ts` | 29 | 0 | 0 | 0 |
 | `durabilityFlag` in `src/cli/args.ts` | 30 | 0 | 0 | 0 |
 
+After commands got refs (D59), only the changed files and lines, with `--ignoreStatic`:
+
+| File | Killed | Timed out | Survived | No coverage |
+|---|---|---|---|---|
+| `src/server/market.ts` | 273 | 17 | 4 | 1 |
+| `src/server/folder.ts` | 18 | 0 | 0 | 0 |
+| `src/storage/recovery.ts` 36-52 | 16 | 0 | 0 | 0 |
+| `src/log/eventLog.ts` 186-275 | 211 | 6 | 1 | 0 |
+| `src/sim/logText.ts` 80-125 | 86 | 0 | 1 | 0 |
+
 ## The OCaml engine
 
 `npm run ocaml:mutants` (D55). A change that does not compile is not counted.
@@ -95,5 +105,5 @@ Run with `npx stryker run --mutate "<files>" --timeoutMS 8000`. What is left is 
 | `core/types.ml` | 33 | 15 | 0 |
 | `core/uncross.ml` | 26 | 7 | 3 |
 | `log/crc32.ml` | 14 | 0 | 1 |
-| `log/event_log.ml` | 53 | 14 | 3 |
+| `log/event_log.ml` | 57 | 21 | 3 |
 | `log/json.ml` | 85 | 19 | 1 |
