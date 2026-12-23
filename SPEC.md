@@ -296,6 +296,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N13 | A client that has everything gets the next event as soon as it happens | `test/server/http.test.ts` > "a client that has everything waits, and gets the next event as soon as it happens" |
 | N14 | A client that has gone does not wait any more | `test/server/http.test.ts` > "a client that goes away does not wait any more" |
 | N15 | After a disk error nothing is accepted until the market is opened again (D49) | `test/server/market.test.ts` > "after a disk error nothing is accepted until the market is opened again" |
+| N16 | Only one server at a time can have a market; the lock of a killed one does not count | `test/server/lock.test.ts` > "only one server at a time can have a market, and two markets do not disturb each other" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |
