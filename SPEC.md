@@ -23,6 +23,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | M13 | FOK fills its whole qty, or is Accepted then Cancelled with its full qty and the book is unchanged (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K2. FOK that can't fill completely does nothing: Accepted, Cancelled with full qty, book unchanged" |
 | M14 | FOK counts only liquidity inside its limit (D27) | `test/stories/fokPostOnly.stories.test.ts` > "K3. FOK counts only levels inside its limit" |
 | M15 | A post-only order that would cross on arrival is Rejected "post-only would cross" (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O2. post-only that would cross is rejected and the book is unchanged" |
+| M16 | A post-only order that does not cross rests like a limit order (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O1. post-only that does not cross rests like a limit order" |
 | M17 | Amend: same price and no more qty keeps the exact queue place (D29) | `test/stories/amendStp.stories.test.ts` > "A1. qty decrease at the same price keeps the queue place" |
 | M18 | Amend: more qty loses priority (tail of the same level) (D29) | `test/stories/amendStp.stories.test.ts` > "A2. qty increase loses priority: the order moves to the tail of its level" |
 | M19 | Amend: a new price moves the order to the tail of the new level (D29) | `test/stories/amendStp.stories.test.ts` > "A3. a price change moves the order to the tail of the new level" |
@@ -36,7 +37,6 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | M27 | STP DecrementAndCancel: both lose the smaller qty; the one at 0 is cancelled (D30) | `test/stories/amendStp.stories.test.ts` > "T5. DecrementAndCancel, taker bigger: the own order is cancelled, the taker is reduced and keeps walking" |
 | M28 | FOK under STP: own orders never count; a mode that would cut the FOK short kills it (D27, D30) | `test/stories/amendStp.stories.test.ts` > "T8. FOK with CancelAggressing that would meet its own order first is killed and changes nothing" |
 | M29 | Legacy (v1) orders never self-match (D30) | `test/stories/amendStp.stories.test.ts` > "T9. orders of the legacy participant (v1 logs) never self-match" |
-| M16 | A post-only order that does not cross rests like a limit order (D28) | `test/stories/fokPostOnly.stories.test.ts` > "O1. post-only that does not cross rests like a limit order" |
 
 ## Id and participant rules
 
@@ -46,12 +46,12 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | I2 | Market and IOC ids are burned too (D8) | `test/book/marketIoc.test.ts` > "8. market and IOC ids are burned too" |
 | I3 | Cancel of an id that is not resting is Rejected "unknown orderId" (D8) | `test/book/scenarios.test.ts` > "14. cancel of a fully filled or already cancelled order is rejected" |
 | I4 | Cancel returns only the remaining qty (D9) | `test/book/scenarios.test.ts` > "12. cancel after a partial fill reports only the remaining qty" |
-| I5 | Accepted and Rejected carry the id of their command (D20) | `test/foundations/participants.test.ts` > "Accepted and Rejected carry the order id of their command" |
-| I6 | A participant is 1-32 chars of letters, digits, space, _ . - with no space at the ends (D19) | `test/foundations/participants.test.ts` > "rejects empty, too long, padded or odd characters" |
-| I7 | A resting order keeps its participant, also after a partial fill (D19) | `test/foundations/participants.test.ts` > "a resting order keeps its participant, also after a partial fill" |
+| I5 | Accepted and Rejected carry the id of their command (D20) | `test/domain/participants.test.ts` > "Accepted and Rejected carry the order id of their command" |
+| I6 | A participant is 1-32 chars of letters, digits, space, _ . - with no space at the ends (D19) | `test/domain/participants.test.ts` > "rejects empty, too long, padded or odd characters" |
+| I7 | A resting order keeps its participant, also after a partial fill (D19) | `test/domain/participants.test.ts` > "a resting order keeps its participant, also after a partial fill" |
 | I8 | Only live orders (Resting, PartiallyFilled) can be filled or cancelled (D21) | `test/book/lifecycle.test.ts` > "cancel reports what was still resting and what had filled" |
-| I10 | A rejected post-only does not burn its id; a killed FOK does (D27, D28) | `test/stories/fokPostOnly.stories.test.ts` > "O3. a rejected post-only does not burn its id" |
 | I9 | Prices, quantities and ids are positive safe integers, built only by validating constructors (D1, D3) | `test/domain/types.test.ts` > "reject zero, negatives, floats, NaN and unsafe integers without throwing" |
+| I10 | A rejected post-only does not burn its id; a killed FOK does (D27, D28) | `test/stories/fokPostOnly.stories.test.ts` > "O3. a rejected post-only does not burn its id" |
 
 ## Invariants (checked on the real book after every generated command)
 
@@ -67,10 +67,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V8 | every id in the map points to a live, linked order, and vice versa | `test/book/book.prop.test.ts` > "hold after every command" |
 | V9 | a FOK fills exactly its qty, or nothing and leaves the book identical | `test/book/book.prop.test.ts` > "hold after every command" |
 | V10 | a post-only order never appears as a taker in a Fill | `test/book/book.prop.test.ts` > "hold after every command" |
-| V14 | a resting order is PartiallyFilled exactly when it has traded, else Resting | `test/book/book.prop.test.ts` > "hold after every command" |
 | V11 | no Fill has maker and taker of the same participant | `test/book/book.prop.test.ts` > "hold after every command" |
 | V12 | an amend that keeps the price and does not add qty keeps the exact queue place | `test/book/book.prop.test.ts` > "hold after every command" |
 | V13 | an amend that loses priority rests at the tail of its level | `test/book/book.prop.test.ts` > "hold after every command" |
+| V14 | a resting order is PartiallyFilled exactly when it has traded, else Resting | `test/book/book.prop.test.ts` > "hold after every command" |
 | V15 | level index: its best level is the first one walked and its size counts every level | `test/book/ladder.prop.test.ts` > "identical outputs and snapshots after every command; invariants hold on the ladder book" |
 
 ## Price-level structure rules (D45)
@@ -178,8 +178,8 @@ comparison itself.
 | O2 | The text that is compared has every output, the hashes, the state and the valid length of the log | `test/replay/canonical.test.ts` > "one line per event, the hash after every n-th, the state, and how much of the log was valid" |
 | O3 | The random logs have every command type, small and very large numbers, and no total that TypeScript would round | `test/sim/crossCheck.test.ts` > "have every command type, small and very large numbers, and no total above 2^53 - 1" |
 | O4 | They have records of all log versions, unusual spelling and damage | `test/sim/crossCheck.test.ts` > "have records of all three versions, unusual spelling, and damage in about half of them" |
-| O6 | A log that is not damaged is valid to the end and gives back its commands, in every version and spelling | `test/sim/crossCheck.test.ts` > "a log that is not damaged is valid to the end and gives back its commands, in every version and spelling" |
 | O5 | An engine that forgets one rule is found, and the commands are shrunk to the ones that show it | `test/sim/crossCheck.test.ts` > "finds an engine that forgets one rule, and shrinks the commands to the ones it needs" |
+| O6 | A log that is not damaged is valid to the end and gives back its commands, in every version and spelling | `test/sim/crossCheck.test.ts` > "a log that is not damaged is valid to the end and gives back its commands, in every version and spelling" |
 
 ## Model rules (TLA+, D51)
 
@@ -203,10 +203,6 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | A2 | The allowed phase transitions (D42) | `test/auction/rules.test.ts` > "the whole transition table" |
 | A3 | In the auction, limit orders rest without matching; IOC, FOK and post-only are refused (D42) | `test/auction/auction.test.ts` > "A2. auction input: limit orders inside the band rest WITHOUT matching (the book may cross); IOC, FOK and post-only are refused" |
 | A4 | Stage-1 band = reference +/- X %, inclusive, rounded inwards (D42) | `test/auction/rules.test.ts` > "B2. the band is inclusive at both ends; amends outside the band are refused" |
-| A23 | The band is exact for every reference price and never ends above the largest price (property) (D42) | `test/auction/rules.test.ts` > "the band is exact for every reference price and ends at the largest price that exists" |
-| A24 | Orders are paired exactly also when the total is above 2^53 - 1 lots (D43) | `test/auction/uncross.test.ts` > "U10. lots are paired exactly also when their total is above 2^53 - 1, where numbers are rounded" |
-| A25 | An at-auction order needs an id that was never used (D8, D43) | `test/auction/rules.test.ts` > "B8. an at-auction order with an id that was used before is refused, also if that order is gone" |
-| A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
 | A5 | NoCancel: no cancel/amend; new limits within [lowest ask, highest bid] from the end of Input (D42) | `test/auction/auction.test.ts` > "A3. cancel and amend are allowed in Input; in NoCancel new limits must lie between the lowest ask and the highest bid" |
 | A6 | NoCancel keeps the stage-1 band if a side was empty (D42) | `test/auction/rules.test.ts` > "B3. if one side is empty at the end of Input, NoCancel keeps the stage-1 band" |
 | A7 | The random close falls at a seeded event; the uncross happens before that event (D42) | `test/auction/rules.test.ts` > "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later" |
@@ -225,6 +221,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | A20 | Risk limits apply in the auction, counting waiting at-auction orders (D32, D43) | `test/auction/rules.test.ts` > "B4. risk limits apply in the auction too, counting waiting at-auction orders" |
 | A21 | Auction book methods: real book = reference book (differential) | `test/auction/auction.test.ts` > "auctionRest, auctionAmend, auctionFill and cancel leave both books identical" |
 | A22 | Snapshots restore the auction state, at-auction orders included (D40, D44) | `test/auction/auction.test.ts` > "a snapshot taken at any point of an auction restores the same state, at-auction orders included" |
+| A23 | The band is exact for every reference price and never ends above the largest price (property) (D42) | `test/auction/rules.test.ts` > "the band is exact for every reference price and ends at the largest price that exists" |
+| A24 | Orders are paired exactly also when the total is above 2^53 - 1 lots (D43) | `test/auction/uncross.test.ts` > "U10. lots are paired exactly also when their total is above 2^53 - 1, where numbers are rounded" |
+| A25 | An at-auction order needs an id that was never used (D8, D43) | `test/auction/rules.test.ts` > "B8. an at-auction order with an id that was used before is refused, also if that order is gone" |
+| A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
 
 ## Log rules
 
@@ -237,10 +237,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | G5 | v1 records are read; their orders get the participant "legacy" (D22) | `test/log/logVersions.test.ts` > "a v1 line becomes an order of the legacy participant" |
 | G6 | Version and participant problems are rejected with line numbers (D22) | `test/log/logVersions.test.ts` > "v1 and v2 problems are reported with line numbers" |
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
+| G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 | G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
 | G10 | Amend has newPrice and/or newQty; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
 | G11 | ConfigSet writes only set keys in a fixed order; bad configs are rejected with line numbers (D33) | `test/log/logVersions.test.ts` > "rejects bad configs with line numbers" |
-| G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 
 ## Engine and replay rules
 
@@ -257,8 +257,8 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | R9 | The matching core uses no clock, randomness or I/O | `test/purity.test.ts` > "uses no clock, randomness or I/O" |
 | R10 | Replay gives the same outputs as the live run, event by event | `test/replay/replay.prop.test.ts` > "replay outputs equal the live outputs, event by event (property)" |
 | R11 | Checkpoints are taken exactly after events whose seq is a multiple of N | `test/replay/replay.prop.test.ts` > "checkpoints are taken exactly at multiples of N" |
-| R13 | The hash covers the post-only flag of a resting order (D29) | `test/foundations/participants.test.ts` > "a resting post-only order hashes differently from a plain limit order" |
 | R12 | usedIds in the hash are sorted whatever order ids arrive in | `test/replay/replay.prop.test.ts` > "usedIds in the hash are sorted even when ids arrive out of order" |
+| R13 | The hash covers the post-only flag of a resting order (D29) | `test/domain/participants.test.ts` > "a resting post-only order hashes differently from a plain limit order" |
 
 ## Feed rules
 
@@ -270,12 +270,12 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | F4 | A gap or duplicate makes the client stale until resync (D16) | `test/marketdata/feed.prop.test.ts` > "a dropped message makes the client report the gap and go stale" |
 | F5 | Rejected commands publish nothing on the feed | `test/stories/pipeline.stories.test.ts` > "P2. rejected commands get a seq but publish nothing on the feed" |
 | F6 | publish lists changed levels best -> worst whatever order its inputs are in | `test/marketdata/feed.prop.test.ts` > "publish lists changed levels best -> worst even when the input order is mixed" |
+| F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |
 | F8 | A Fill from an Amend is published with the amended order's side as aggressor | `test/stories/pipeline.stories.test.ts` > "P4. an amend that crosses publishes Trades with the amended order's side; STP cancels move L2" |
 | F9 | L3 feed: Trades, then OrderRemoved, OrderReduced, OrderAdded; a moved order is Removed + Added (D36) | `test/projection/projections.test.ts` > "example: add, partial fill (reduce), amend to a new price (remove + add), cancel" |
 | F10 | An L3 client rebuilds the engine book exactly (ids, FIFO, qty); its L2 equals the L2 client's (property) | `test/projection/projections.test.ts` > "L3 client book equals the engine book (ids, FIFO, qty) after every event; its L2 equals the L2 client's" |
 | F11 | L3 seq has no gaps; every L3 Trade matches a Fill; a gap makes the client stale | `test/projection/projections.test.ts` > "L3 seq has no gaps; every Trade matches a Fill; a gap makes the client stale" |
 | F12 | The L3 client's level totals and lookups agree with its order lists and the engine's book (property) | `test/marketdata/l3.prop.test.ts` > "top(n) is the first n levels of l2(); order() and ordersAt() agree with book() (property)" |
-| F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |
 
 ## Documentation
 
