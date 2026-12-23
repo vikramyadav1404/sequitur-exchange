@@ -172,6 +172,7 @@ comparison itself.
 | O2 | The text that is compared has every output, the hashes, the state and the valid length of the log | `test/replay/canonical.test.ts` > "one line per event, the hash after every n-th, the state, and how much of the log was valid" |
 | O3 | The random logs have every command type, small and very large numbers, and no total that TypeScript would round | `test/sim/crossCheck.test.ts` > "have every command type, small and very large numbers, and no total above 2^53 - 1" |
 | O4 | They have records of all log versions, unusual spelling and damage | `test/sim/crossCheck.test.ts` > "have records of all three versions, unusual spelling, and damage in about half of them" |
+| O6 | A log that is not damaged is valid to the end and gives back its commands, in every version and spelling | `test/sim/crossCheck.test.ts` > "a log that is not damaged is valid to the end and gives back its commands, in every version and spelling" |
 | O5 | An engine that forgets one rule is found, and the commands are shrunk to the ones that show it | `test/sim/crossCheck.test.ts` > "finds an engine that forgets one rule, and shrinks the commands to the ones it needs" |
 
 ## Model rules (TLA+, D51)

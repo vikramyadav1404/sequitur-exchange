@@ -5,14 +5,15 @@ import { describe, expect, it } from "vitest";
 import { encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { canonicalReplay } from "../../src/replay/canonical.js";
 import { checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
-import { damageLog, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
+import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
-import { LEGACY_PARTICIPANT, type EngineCommand } from "../../src/domain/types.js";
-import { must } from "../support/builders.js";
+import { LEGACY_PARTICIPANT, participantId, price, type EngineCommand } from "../../src/domain/types.js";
+import { amend, buy, cancel, fokBuy, iocSell, marketBuy, must, postBuy, sell, withStp } from "../support/builders.js";
 
 const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
-const commandsOf = seeds.map((seed) => randomCommands(seed, 40));
-const logs = commandsOf.map((commands, i) => randomLog(i + 1, commands));
+// Functions, so that every test makes its own: Stryker then sees which tests use the generators.
+const allCommands = () => seeds.map((seed) => randomCommands(seed, 40));
+const allLogs = () => allCommands().map((commands, i) => randomLog(i + 1, commands));
 
 const TICK_FACTORS = [85_000_000_000_000, 7, 1];
 const LOT_FACTORS = [Math.floor(Number.MAX_SAFE_INTEGER / (20 * 40)), 3, 1]; // 20 lots at most in each of 40 commands
@@ -36,14 +37,17 @@ function inV1(c: EngineCommand): EngineCommand {
 
 describe("random logs", () => {
   it("the same seed gives the same log, another seed another one", () => {
+    const logs = allLogs();
     expect(randomLog(7, randomCommands(7, 40))).toBe(logs[6]);
     expect(new Set(logs).size).toBe(logs.length);
   });
 
   it("have every command type, small and very large numbers, and no total above 2^53 - 1", () => {
-    expect(new Set(commandsOf.flat().map((c) => c.type))).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange"]));
+    expect(new Set(allCommands().flat().map((c) => c.type))).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange"]));
+    const settings = allCommands().flat().flatMap((c) => (c.type === "ConfigSet" ? [c.config, ...(c.config.overrides ?? [])] : []));
+    expect(new Set(settings.flatMap(Object.keys))).toEqual(new Set(["collarTicks", "maxOrderQty", "maxAbsPosition", "overrides", "participant"]));
     const scales = { ticks: new Set<number>(), lots: new Set<number>() };
-    for (const commands of commandsOf) {
+    for (const commands of allCommands()) {
       // Prices are 95 to 105 times one factor and quantities 1 to 20 times another; the limits use the same factors.
       const n = numbersIn(commands);
       const outside = (values: readonly number[], factor: number, lo: number, hi: number) => values.filter((v) => v % factor !== 0 || v / factor < lo || v / factor > hi);
@@ -61,8 +65,9 @@ describe("random logs", () => {
 
   it("a log that is not damaged is valid to the end and gives back its commands, in every version and spelling", () => {
     const versions = new Set<number>();
+    const typesInV1 = new Set<string>();
     let reordered = 0;
-    commandsOf.forEach((commands, i) => {
+    allCommands().forEach((commands, i) => {
       const text = writeLog(commands, new Rand(i));
       const { events, stop } = scanLog(text);
       expect(stop).toBeUndefined();
@@ -71,14 +76,18 @@ describe("random logs", () => {
         versions.add((record["v"] as number | undefined) ?? 1);
         if (!["v", "seq"].includes(Object.keys(record)[0] ?? "")) reordered++;
         const command = commands[k] as EngineCommand;
+        if (record["v"] === undefined) typesInV1.add(command.type);
         expect(events[k]).toEqual({ seq: k + 1, ts: 1000 + k, command: record["v"] === undefined ? inV1(command) : command });
+        expect(line.split(":").length).toBe(JSON.stringify(record).split(":").length); // no field is written twice
       });
     });
     expect(versions).toEqual(new Set([1, 2, 3]));
+    expect(typesInV1).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "Cancel"]));
     expect(reordered).toBeGreaterThan(100);
   });
 
   it("have records of all three versions, unusual spelling, and damage in about half of them", () => {
+    const logs = allLogs();
     const valid = logs.flatMap((text) => text.split("\n")).filter((l) => parseEventLine(l).ok);
     for (const version of [/^\{"seq":/, /^\{"seq":.*"v":2\}$|^\{"v":2/, /"v":3.*"crc":"[0-9a-f]{8}"\}$/]) expect(valid.filter((l) => version.test(l)).length).toBeGreaterThan(100);
     for (const spelling of [/:\t/, /\d\.0\b/, /\de-1/, /\\u00/, /^\{ /, / \}$/, /\t,/]) expect(valid.filter((l) => spelling.test(l)).length).toBeGreaterThan(50);
@@ -89,7 +98,21 @@ describe("random logs", () => {
 });
 
 describe("damage", () => {
-  const text = plainLog(randomCommands(1, 12));
+  // Always the same twelve records, so a test can say what changed.
+  const text = plainLog([
+    sell(1, 100, 2),
+    withStp(buy(2, 101, 7), "CancelBoth"),
+    postBuy(3, 99, 1),
+    iocSell(4, 98, 3, "bob"),
+    marketBuy(5, 4),
+    cancel(1),
+    amend(2, { price: 102, qty: 6 }),
+    fokBuy(6, 103, 9),
+    { type: "ConfigSet", config: { collarTicks: 5, maxOrderQty: 8, overrides: [{ participant: must(participantId("bob")), maxAbsPosition: 20 }] } },
+    { type: "PhaseChange", to: "AuctionInput", referencePrice: must(price(100)), bandPercent: 5 },
+    { type: "PhaseChange", to: "Closed" },
+    sell(7, 100, 1),
+  ]);
   const lines = text.split("\n").slice(0, -1);
   const v2 = lines.map((l) => encodeEventV2(must(parseEventLine(l))));
   /** The list with other items in place of `count` items from `at` on. */
@@ -125,18 +148,31 @@ describe("damage", () => {
   });
 
   it("value and twice: one field of one record, with a checksum that is right again", () => {
+    const body = (line: string) => line.replace(/,"crc":"\w+"\}$/, "}");
     for (const of of [lines, v2]) {
       for (const kind of ["value", "twice"] as const) {
         const seen = new Set<string>();
         for (const [at, now] of oneLineChanged(kind, of)) {
-          const reason = parseEventLine(now);
-          if (!reason.ok) expect(reason.error).not.toBe("checksum mismatch");
-          const names = (l: string) => [...l.matchAll(/"(\w+)":/g)].map((m) => m[1] as string);
-          const [before, after] = [names(of[at] as string), names(now)];
-          if (kind === "twice") expect(after.length).toBeGreaterThanOrEqual(before.length + 1);
-          for (const n of after) if (kind === "value" || after.indexOf(n) !== after.lastIndexOf(n)) seen.add(n);
+          const read = parseEventLine(now);
+          if (!read.ok) expect(read.error).not.toBe("checksum mismatch");
+          expect(now.includes('"crc"')).toBe(of === lines);
+          // What is the same at the start and at the end stays; one field is between them.
+          const [before, after] = [body(of[at] as string), body(now)];
+          const field = /"(\w+)":("[^"]*"|[-\d]+|true)/g;
+          const whole = [...before.matchAll(field)].find((m) => {
+            const [head, tail] = [before.slice(0, m.index), before.slice(m.index + m[0].length)];
+            if (!after.startsWith(head) || !after.endsWith(tail) || after.length < head.length + tail.length) return false;
+            const middle = after.slice(head.length, after.length - tail.length);
+            const [name, value] = [`"${m[1]}":`, m[2] as string];
+            const odd = ODD_VALUES.map((o) => name + o);
+            const old = name + value;
+            const allowed = kind === "value" ? odd : [...odd.flatMap((o) => [`${o},${old}`, `${old},${o}`]), `${old},${old}`];
+            return allowed.includes(middle);
+          });
+          expect(whole, now).toBeDefined();
+          seen.add(whole?.[1] ?? "");
         }
-        expect([...seen].sort()).toEqual(expect.arrayContaining(["orderId", "participant", "price", "qty", "seq", "side", "ts", "type", "v"]));
+        expect([...seen]).toEqual(expect.arrayContaining(["orderId", "participant", "price", "qty", "seq", "side", "ts", "type", "v"]));
       }
     }
   });
@@ -168,7 +204,7 @@ describe("comparing two engines", () => {
   });
 
   it("an engine that prints the same passes, whatever interval the hashes have", () => {
-    for (const every of [1, 7]) expect(compareReplays(logs[0] as string, canonicalReplay, every)).toBeUndefined();
+    for (const every of [1, 7]) expect(compareReplays(randomLog(1, randomCommands(1, 40)), canonicalReplay, every)).toBeUndefined();
     expect(checkSeed(3, 40, canonicalReplay)).toBeUndefined();
   });
 

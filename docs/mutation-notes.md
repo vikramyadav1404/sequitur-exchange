@@ -343,3 +343,16 @@ Remaining, all **equivalent**:
 - The filter for orders that can trade at the price was equivalent before (see the auction section), because the volume ran out before
   the first order that can't. `allocate` no longer counts the volume (BUG_DIARY B8), so the filter is needed, and
   removing it is noticed.
+- `logText.ts`: at first the tests only looked at whole random logs, so a kind of damage that did nothing would not
+  have been noticed, and the comparison of the engines would have become weaker without a sign. Writing and
+  damaging are separate functions now, and every kind of damage has a test.
+
+Remaining, **equivalent** or unreachable:
+| Where | Mutant | Why |
+|---|---|---|
+| `canonical.ts`, `logText.ts` | `default:` of exhaustive switches; `case` of a type that another check in the same function already covers | unreachable; they satisfy the compiler |
+| `logText.ts` | default values of missing regex groups; `value !== null` | the groups always match, and a record has no `null` |
+| `logText.ts` | another way to mix the seed; a cut that may keep the whole text | still a random log |
+| `logText.ts` | other odd values, other factors | these lists are input, not behaviour |
+| `shrink.ts` | a passing list is not returned at once; the first run is longer than the list | same result, more work |
+| `uncross.ts`, `phase.ts` | the ones of the auction section | see there |

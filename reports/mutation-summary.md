@@ -35,3 +35,41 @@ the simulation section of `docs/mutation-notes.md`.
 | `src/sim/simulator.ts` | 275 | 0 | 5 | 2 |
 | `src/storage/recovery.ts` | 51 | 0 | 1 | 2 |
 | `src/storage/snapshot.ts` | 140 | 0 | 1 | 0 |
+
+## The LOBSTER adapter, the comparison of the engines, and the auction
+
+Run with `npx stryker run --mutate "<files>"`; `logText.ts` with `--ignoreStatic` (its lists of odd values are input
+for the tests). What is left is explained in the sections for these files in `docs/mutation-notes.md`.
+
+| File | Killed | Timed out | Survived | No coverage |
+|---|---|---|---|---|
+| `src/adapters/lobster.ts` | 173 | 0 | 5 | 3 |
+| `src/adapters/lobsterEngine.ts` | 93 | 0 | 10 | 3 |
+| `src/adapters/lobsterRebuild.ts` | 290 | 1 | 8 | 3 |
+| `src/marketdata/l3.ts` | 166 | 0 | 2 | 2 |
+| `src/auction/phase.ts` | 120 | 0 | 2 | 0 |
+| `src/auction/uncross.ts` | 141 | 7 | 10 | 0 |
+| `src/replay/canonical.ts` | 54 | 0 | 1 | 1 |
+| `src/sim/crossCheck.ts` | 23 | 3 | 0 | 0 |
+| `src/sim/logText.ts` | 252 | 0 | 6 | 4 |
+| `src/sim/shrink.ts` | 25 | 15 | 2 | 0 |
+
+## The OCaml engine
+
+`npm run ocaml:mutants` (D55). A change that does not compile is not counted.
+
+| File | Noticed by the random logs | Noticed by the OCaml tests | Noticed by nobody |
+|---|---|---|---|
+| `core/book_intf.ml` | 3 | 1 | 0 |
+| `core/canonical.ml` | 7 | 0 | 0 |
+| `core/engine.ml` | 64 | 2 | 0 |
+| `core/order_book.ml` | 56 | 1 | 2 |
+| `core/phase.ml` | 15 | 1 | 0 |
+| `core/reference_book.ml` | 49 | 1 | 0 |
+| `core/reference_uncross.ml` | 23 | 5 | 3 |
+| `core/risk.ml` | 24 | 1 | 0 |
+| `core/types.ml` | 33 | 15 | 0 |
+| `core/uncross.ml` | 26 | 7 | 3 |
+| `log/crc32.ml` | 14 | 0 | 1 |
+| `log/event_log.ml` | 53 | 14 | 3 |
+| `log/json.ml` | 85 | 19 | 1 |
