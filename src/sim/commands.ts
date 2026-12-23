@@ -61,7 +61,7 @@ const MOVE_ON: Record<PhaseName, number> = {
 };
 
 /** The generated numbers are always valid; a rejected one is a bug in this file. */
-function valid<T>(r: Result<T>): T {
+export function valid<T>(r: Result<T>): T {
   if (!r.ok) throw new Error(r.error);
   return r.value;
 }
