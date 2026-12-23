@@ -14,7 +14,8 @@
     "recover": "npm run build --silent && node dist/cli/recover.js",
     "bench": "npm run build --silent && node dist/cli/bench.js",
     "sim": "npm run build --silent && node dist/cli/sim.js",
-    "tla": "node scripts/tla.mjs"
+    "tla": "node scripts/tla.mjs",
+    "lobster": "npm run build --silent && node dist/cli/lobster.js"
   },
   "license": "MIT",
   "devDependencies": {

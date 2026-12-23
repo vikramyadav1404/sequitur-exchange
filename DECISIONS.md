@@ -518,3 +518,44 @@ fsync the directory), power cut, death of the process, one damaged record, and r
   and not committed. 1.7.4 is the newest release that is not marked as a pre-release.
 - It runs by hand (`npm run tla`, or the manual workflow `tla.yml`), not in `npm test` or in the normal CI
   run, because it needs Java. `test/tla.test.ts` checks the documentation against the model and the code.
+
+## D52 - Real market data: LOBSTER files rebuild the book through the project's own L3 client
+`npm run lobster -- <messages.csv> <orderbook.csv> [--levels n]` reads one stock and day in the LOBSTER format
+(NASDAQ data, two CSV files with one row per event) and rebuilds the book.
+- **Units**: LOBSTER prices are dollars x 10000, always integers. One engine tick is one of these units
+  (0.0001 dollars) and one lot is one share. Nothing is divided, so nothing is rounded (D1).
+- **Mapping** (`src/adapters/lobsterRebuild.ts`): new order -> `OrderAdded`; partial cancel -> `OrderReduced`;
+  delete -> `OrderRemoved`; execution -> `Trade`, then `OrderReduced` or `OrderRemoved` for the resting order.
+  The direction column is the side of the resting order, so the aggressor is the other side.
+- These messages go to the same `L3Client` that reads the engine's own feed (D36). After every row its best n
+  levels must equal the orderbook row. The first difference is reported with its row number and ends the run.
+- `L3Client` now keeps a total per level and answers `top(n)`, `order(id)` and `ordersAt(side, price)`, so a
+  comparison after every row does not visit every order. A property checks these against the plain lists.
+- **Bad rows** are reported with file and line number, like bad log lines (D14). They never crash the reader.
+- **No real data in the repository**: the LOBSTER website states no licence that allows passing the files on.
+  `examples/lobster/` holds a small hand-written pair with invented numbers.
+- The tests write generated engine runs in the LOBSTER format with a writer that shares no code with the
+  adapter (`test/support/lobsterWriter.ts`) and read them back.
+
+## D53 - What a LOBSTER file cannot show, one rule each
+A file starts in the middle of the day and shows only the best N levels. What it does not show is never
+guessed; every row that is not applied is counted with its reason.
+- **Orders from before the file**: the first orderbook row is the starting book (message 1 is already in it).
+  All of its quantity belongs to an "unknown order" per level. A message about an id that was never seen takes
+  its size off the unknown order of its level. The unknown quantity is older than every order that joins the
+  level later, so it is first in the queue.
+- **Levels below the published depth**: when a level drops out of view it is forgotten, because the file no
+  longer reports what happens there. When a level comes into view from below, its quantity is taken from the
+  orderbook row and counted. That is allowed only for a price worse than everything that was visible, and only
+  if all N levels were filled. A level that appears anywhere else is a mismatch.
+- **Hidden executions** (type 5) never were in the visible book: skipped and counted.
+- **Cross trades** (type 6): skipped and counted; they do not trade against the visible queue.
+- **Trading halts** (type 7) do not change the book, and the orderbook row repeats: skipped and counted.
+- **A message that does not fit** (unknown level, more than is left, wrong price or side): skipped and
+  counted. If the file is right and the rebuild is wrong, the comparison of that row shows it.
+
+**Would our engine have filled the same orders?** `--engine` (`src/adapters/lobsterEngine.ts`, separate from
+the rebuild) replays the feed as commands to the real `OrderBook` and compares the order it picks for every
+execution with the recorded one. It is only a report: the engine is never changed to fit the data, and a
+difference is not always a mistake, because the record does not show rules that depend on the trader or on
+hidden orders. After a difference the engine starts again from the recorded book.

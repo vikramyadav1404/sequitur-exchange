@@ -149,6 +149,18 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S7 | The simulator reports one lost event more than the policy allows | `test/sim/simulator.test.ts` > "one event more lost than the policy allows" |
 | S8 | A flipped bit excuses only the damaged record and those after it | `test/sim/simulator.test.ts` > "lost events next to a flipped bit: only the damaged record and those after it are excused" |
 
+## Real market data rules (LOBSTER, D52, D53)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| LB1 | A row is read exactly or refused with a reason; no text makes the reader or the rebuild throw (property) | `test/adapters/lobster.prop.test.ts` > "no text makes the reader or the rebuild throw" |
+| LB2 | A file with every level from the first order on gives back the exact book: ids, FIFO order, quantities (property) | `test/adapters/lobster.prop.test.ts` > "a file with every level from the first order on rebuilds the exact book: ids, FIFO order, quantities" |
+| LB3 | A file that shows only the best levels and starts in the middle of a run matches on every row (property) | `test/adapters/lobster.prop.test.ts` > "a file with little depth that starts in the middle of a run matches on every row" |
+| LB4 | One wrong size is reported at exactly its row (property) | `test/adapters/lobster.prop.test.ts` > "one wrong size in the message file is reported at exactly that row" |
+| LB5 | A message that can't be applied is counted with its reason and changes nothing | `test/adapters/lobster.test.ts` > "counts every message that can't be applied, with its reason, and changes nothing" |
+| LB6 | A level is taken from the orderbook file only when it comes into view from below | `test/adapters/lobster.test.ts` > "a level that comes into view is taken over; a level that appears inside the view is a mismatch" |
+| LB7 | The comparison with our engine goes on from the recorded book after a difference | `test/adapters/lobster.test.ts` > "after a difference the next executions are compared again, on both sides of the book" |
+
 ## Model rules (TLA+, D51)
 
 Checked by TLC in every reachable state of the model, within its bounds (`npm run tla`).
@@ -238,4 +250,5 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | F9 | L3 feed: Trades, then OrderRemoved, OrderReduced, OrderAdded; a moved order is Removed + Added (D36) | `test/projection/projections.test.ts` > "example: add, partial fill (reduce), amend to a new price (remove + add), cancel" |
 | F10 | An L3 client rebuilds the engine book exactly (ids, FIFO, qty); its L2 equals the L2 client's (property) | `test/projection/projections.test.ts` > "L3 client book equals the engine book (ids, FIFO, qty) after every event; its L2 equals the L2 client's" |
 | F11 | L3 seq has no gaps; every L3 Trade matches a Fill; a gap makes the client stale | `test/projection/projections.test.ts` > "L3 seq has no gaps; every Trade matches a Fill; a gap makes the client stale" |
+| F12 | The L3 client's level totals and lookups agree with its order lists and the engine's book (property) | `test/marketdata/l3.prop.test.ts` > "top(n) is the first n levels of l2(); order() and ordersAt() agree with book() (property)" |
 | F7 | The client keeps every Trade in feed order | `test/marketdata/feed.prop.test.ts` > "the client keeps every Trade in order" |

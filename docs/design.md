@@ -118,6 +118,9 @@ the replay property test (and the purity scan) would fail.
 - Property: after every event, the client's L2 book equals the engine's book aggregated to L2.
 - During the closing auction the L2 feed also publishes `Indicative { price, volume, imbalance,
   imbalanceSide }` after every event: what the uncross would do right now.
+- Real data (`src/adapters`, D52): LOBSTER rows become the same L3 messages, and the client's best levels are
+  compared with the published book after every row. Quantity whose orders the file never showed is kept as one
+  unknown order per level (D53).
 - L3 feed (`src/marketdata/l3.ts`, D36): `OrderAdded`, `OrderReduced`, `OrderRemoved`, `Trade` (with
   the maker id), from a before/after diff by order id. An order that lost its place is Removed then
   Added, so the client's FIFO order matches the engine's. No participant is published.

@@ -280,3 +280,27 @@ Remaining, **equivalent** or unreachable:
 No code in `src/` changed, so there was nothing for Stryker to do. The model has its own version of mutation
 testing: `npm run tla` leaves out one step at a time and fails if TLC finds no counterexample for the
 invariant that the step protects (docs/tla.md, "Can the model fail?"). All seven steps are caught.
+
+## LOBSTER adapter: `src/adapters`, and the changed `src/marketdata/l3.ts`
+
+`npx stryker run --mutate "src/adapters/**/*.ts,src/marketdata/l3.ts"`. `src/adapters` is now in the default list.
+
+**Gaps** found and fixed:
+- A published level with the right size at the wrong price; the maker, price and aggressor of the rebuilt trades;
+  what happens to the engine comparison while the recorded book is crossed (such executions are now counted
+  as "not compared"; before, they were left out without a word).
+- Many mutants survived because the code did more than it had to: the client looked up an order twice, the
+  engine comparison remembered which order its own fill had changed, and the rebuild checked for a level that can't
+  be there. These parts were made simpler instead of being explained here.
+
+Remaining, **equivalent** or unreachable:
+| Where | Mutant | Why |
+|---|---|---|
+| `lobster.ts` | default values of missing cells | the number of columns is checked, so a missing cell is never used |
+| `lobsterEngine.ts` | start again from the recorded book after every order or every row | same result, more work |
+| `lobsterEngine.ts` | numbers of the incoming orders (`++` -> `--`, `+` -> `-`) | only have to differ from every other id |
+| `lobsterEngine.ts`, `lobsterRebuild.ts`, `l3.ts` | guards that throw, `default:` of exhaustive switches, `"Auction"` | unreachable; they satisfy the compiler |
+| `lobsterRebuild.ts` `difference` | one more round of the loop; `?.` on the size | both sides are missing there; the price differs already if one side is missing |
+| `lobsterRebuild.ts` `followView` | `undefined` checks of the last level | a side with N filled levels has a last level |
+| `l3.ts` publisher | `n.side !== w.side` | an order never changes its side |
+| `l3.ts` client | `"Sell"` -> `""` | the level index only asks "is it Buy?" |

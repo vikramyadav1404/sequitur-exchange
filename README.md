@@ -47,6 +47,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample when any one step is left out | `npm run tla` (needs Java) | D51 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
+| Real market data | reads NASDAQ data in the LOBSTER format, rebuilds the book through the L3 client and compares it with the published book after every row | `npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv` | D52, D53 |
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
 | Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
@@ -299,6 +300,28 @@ The tests also break the exchange on purpose, one promise at a time, and check t
 notices. The bugs it found are B3 to B7 in [BUG_DIARY.md](BUG_DIARY.md). CI runs a fixed range of seeds on
 every push; a larger range is a manual GitHub Actions workflow. (D48)
 
+## Real market data
+
+The book can also be rebuilt from real NASDAQ data in the [LOBSTER](https://lobsterdata.com) format: a message
+file (every new order, cancel and execution) and an orderbook file (the best levels after every message).
+
+```bash
+npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv --engine
+npm run lobster -- <messages.csv> <orderbook.csv> --levels 5
+```
+
+- Every message becomes L3 messages for the same client that reads this engine's own feed. After every row
+  the client's best levels must equal the published ones; the first difference is printed with its row.
+- A file starts in the middle of the day and shows only the best levels. What it cannot show has one rule each
+  (orders from before the file, levels that leave and come back, hidden executions, halts), and every row
+  that is not applied is counted with its reason instead of guessed at. (D53)
+- `--engine` also asks for every execution whether this project's matching engine would have filled the same
+  resting order. It only reports; the engine is not changed to fit.
+
+The repository contains only a small hand-written example. Free samples of real data are on the
+[LOBSTER website](https://php.lobsterdata.com/info/DataSamples.php); keep them outside the repository, because no
+licence there allows passing them on.
+
 ## What is tested and how
 
 [SPEC.md](SPEC.md) lists every rule and invariant with the test that checks it (`file` > "test
@@ -317,6 +340,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
+| Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
 | Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
 | Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
 | The tests themselves | mutation testing (Stryker); every surviving mutant is explained in [docs/mutation-notes.md](docs/mutation-notes.md) as a fixed gap or an equivalent mutant; planted bugs are in [BUG_DIARY.md](BUG_DIARY.md) | - | `npm run test:mutation` |
@@ -509,11 +533,12 @@ src/exchange/     live run and durable run: sequencer -> log -> engine
 src/replay/       replay, state hash, checkpoints
 src/marketdata/   L2 and L3 feed publishers and clients
 src/projection/   positions and PnL
+src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
 src/bench/        seeded benchmark workload
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
-src/cli/          replay, feed, simulate, recover, bench, sim
+src/cli/          replay, feed, simulate, recover, bench, sim, lobster
 test/             stories, unit, property, fault-injection and type-level tests
-examples/         sample log + checkpoints (older checkpoint versions kept as .vN.)
+examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 docs/             design notes, mutation notes, the TLA+ model
 spec/             TLA+ model of recovery
 scripts/          runs the model checker

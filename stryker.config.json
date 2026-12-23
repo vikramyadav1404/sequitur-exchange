@@ -16,6 +16,7 @@
     "src/exchange/durableExchange.ts",
     "src/auction/**/*.ts",
     "src/sim/**/*.ts",
+    "src/adapters/**/*.ts",
     "!src/storage/nodeFs.ts"
   ],
   "coverageAnalysis": "perTest",
