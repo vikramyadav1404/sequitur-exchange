@@ -26,10 +26,10 @@ describe("three machines", () => {
           "text": "order 1 is confirmed twice",
         },
         "story": [
-          "order 1 comes to machine 1, the main of period 1, which writes it down as line 2",
-          "order 1 comes again to machine 1, the main of period 1, which writes it down as line 3",
-          "machine 2 copies the register of machine 1, the main of period 1, up to line 3 and says so",
-          "machine 1, the main of period 1, confirms up to line 3, because a second machine has said that it has that",
+          "order 1 comes to machine 1 (main of period 1), which writes it down as line 2",
+          "order 1 comes again to machine 1 (main of period 1), which writes it down as line 3",
+          "machine 2 copies from machine 1 (main of period 1) up to line 3 and says so",
+          "machine 1 (main of period 1) confirms up to line 3: a second machine has said that it has that",
         ],
       }
     `);
@@ -88,6 +88,23 @@ describe("three machines", () => {
     for (const [what, n] of Object.entries(seen)) expect(n, what).toBeGreaterThan(0);
   });
 
+  it("if two logs have a line of the same period at the same place, they are the same up to there", () => {
+    let pairs = 0;
+    for (const max of [bounds(2, 2, 1, 1), bounds(1, 3, 1, 0), bounds(1, 2, 1, 1, 0, 2)]) {
+      search(allBut(), max, ({ machines: [a, b, c] }) => {
+        for (const [x, y] of [[a?.log, b?.log], [b?.log, c?.log], [a?.log, c?.log]] as [string, string][]) {
+          for (let k = Math.min(x.length, y.length) - 2; k >= 0; k -= 2) {
+            if (x[k] !== y[k]) continue;
+            pairs++;
+            if (x.slice(0, k + 2) !== y.slice(0, k + 2)) expect(x).toBe(y);
+            break; // then all shorter ones are the same, too
+          }
+        }
+      });
+    }
+    expect(pairs).toBeGreaterThan(100_000);
+  });
+
   it("the search tries every situation once, whatever the machines are called (compared with a slow and simple one)", () => {
     for (const max of [bounds(1, 2, 1, 0), bounds(1, 2, 0, 1, 0, 2), bounds(1, 2, 0, 0, 1)]) {
       // Every situation with the names as they are, and then all that are the same under other names count as one.
@@ -103,9 +120,9 @@ describe("three machines", () => {
   /** The whole situation as text, with machine i called names[i], and with the two changes of the main in the other order. */
   function rename(w: World, names: readonly number[], swap: boolean): string {
     const back = (n: number): number => names.indexOf(n);
-    const machines = w.machines.map((_, n) => w.machines[back(n)]).map((m) => [m?.is, m?.period, m?.register, m?.disk.period, m?.disk.register, w.machines.map((_, n) => m?.has[back(n)]), m?.life]);
+    const machines = w.machines.map((_, n) => w.machines[back(n)]).map((m) => [m?.is, m?.period, m?.log, m?.disk.period, m?.disk.log, w.machines.map((_, n) => m?.has[back(n)]), m?.life]);
     const changes = w.changes.map((c) => (c === undefined ? null : [c.period, c.locked, c.sure, c.told.map((t) => [names[t.machine], t.life, t.last, t.lines]), c.begins.map((i) => names[i]).sort()]));
-    const late = w.late === undefined ? null : [names[w.late.from], names[w.late.to], w.late.period, w.late.register, w.late.askedAt];
+    const late = w.late === undefined ? null : [names[w.late.from], names[w.late.to], w.late.period, w.late.log, w.late.askedAt];
     return JSON.stringify([machines, swap ? changes.reverse() : changes, late, w.confirmed, w.confirmedIn, w.shown, w.sent, w.burnt, w.restarts]);
   }
 });

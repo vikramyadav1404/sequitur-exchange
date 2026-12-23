@@ -3,14 +3,14 @@
 // is lost. It is not a server: next() lists everything that can happen in a situation, and search.ts tries all of it.
 //
 // The words:
-// - The MAIN takes the orders and writes each one as a line into its REGISTER. A HELPER copies the register of the main.
+// - The MAIN takes the orders and writes each one as a line into its LOG. A HELPER copies the log of the main.
 // - A PERIOD is a number that grows with every change of the main. Every line carries the period in which it was written.
 //   A main begins its period with a line of its own, which is not an order.
 // - A line is CONFIRMED when it is on the disks of two machines. Then the trader gets his answer, and others may see it.
 // - The OPERATOR is a person. Only he changes the main. For that he LOCKS two machines for a new period.
 //
-// A register is a text with two digits for every line: the period, and the number of the order or 0 for the first line of a
-// main. So "101120" is: period 1 begins, order 1, period 2 begins.
+// A log is a text with two digits for every line: the period, and the number of the order or 0 for the first line of a main.
+// So "101120" is: period 1 begins, order 1, period 2 begins.
 
 /** What has to be true in every situation. */
 export const PROMISES = {
@@ -29,16 +29,16 @@ export const RULES = {
   // Changing the main
   higher: "a machine can be locked only for a newer period than every one that it has seen",
   lock: "a locked machine refuses everything from older periods",
-  first: "the operator locks two machines first, and compares their registers after that",
+  first: "the operator locks two machines first, and compares their logs after that",
   again: "after the second lock the operator asks the first machine again; if it has been replaced, he starts over",
   newest: "the new main is the one of the two whose last line is from the newer period; more lines count only if that is equal",
   one: "only one machine is ever told to begin a period; if it does not answer, it is told again, and never another one",
   // Copying, and a new machine
-  late: "a late answer is used only if the helper's register still ends where it did when it asked",
-  empty: "an empty new machine does not count before it has a whole register",
-  both: "a new machine asks both others for their period, and takes the register of the main of the newest one",
+  late: "a late answer is used only if the helper's log still ends where it did when it asked",
+  empty: "an empty new machine does not count before it has a whole log",
+  both: "a new machine asks both others for their period, and takes the log of the main of the newest one",
   // An order that comes twice
-  number: "the number of an order is looked up in the whole register, also in lines that are not confirmed yet",
+  number: "the number of an order is looked up in the whole log, also in lines that are not confirmed yet",
 } as const;
 
 export type Rule = keyof typeof RULES;
@@ -56,7 +56,7 @@ export type Bounds = {
   readonly changes: 1 | 2; // changes of the main that can be under way at the same time
 };
 
-type Saved = { readonly period: number; readonly register: string };
+type Saved = { readonly period: number; readonly log: string };
 type Machine = Saved & {
   readonly is: "main" | "helper" | "empty" | "burnt"; // empty: it has just taken the place of a burnt one
   readonly disk: Saved; // the same as in its memory, unless the rule `disk` is left out
@@ -80,9 +80,9 @@ export type World = {
   readonly machines: readonly Machine[];
   readonly changes: readonly (Change | undefined)[];
   readonly late: Late | undefined;
-  readonly confirmed: string; // the longest register that was ever confirmed
+  readonly confirmed: string; // the longest log that was ever confirmed
   readonly confirmedIn: string; // a digit for each of its lines: the period in which it was confirmed first
-  readonly shown: string; // the longest register that others have seen
+  readonly shown: string; // the longest log that others have seen
   readonly sent: number; // orders that traders have sent so far
   readonly burnt: number;
   readonly restarts: number;
@@ -93,36 +93,36 @@ export type Broken = { readonly promise: Promised; readonly text: string };
 /** One thing that happens. */
 export type Step = { readonly kind: Kind; readonly text: string; readonly world: World; readonly broken?: Broken | undefined };
 
-// ---------- registers ----------
+// ---------- logs ----------
 
-const lines = (register: string): number => register.length / 2;
-const line = (register: string, k: number): string => register.slice(2 * k, 2 * k + 2); // k counts from 0
-const lastPeriod = (register: string): number => Number(register.at(-2) ?? 0);
-/** Where a register ends. */
-const end = (register: string): string => `${lines(register)} ${lastPeriod(register)}`;
-const orders = (register: string): string[] => [...register].filter((digit, k) => k % 2 === 1 && digit !== "0");
-/** How many lines two registers have in common, from the start. */
+const lines = (log: string): number => log.length / 2;
+const line = (log: string, k: number): string => log.slice(2 * k, 2 * k + 2); // k counts from 0
+const lastPeriod = (log: string): number => Number(log.at(-2) ?? 0);
+/** Where a log ends. */
+const end = (log: string): string => `${lines(log)} ${lastPeriod(log)}`;
+const orders = (log: string): string[] => [...log].filter((digit, k) => k % 2 === 1 && digit !== "0");
+/** How many lines two logs have in common, from the start. */
 function common(a: string, b: string): number {
   let k = 0;
   while (k < Math.min(lines(a), lines(b)) && line(a, k) === line(b, k)) k++;
   return k;
 }
 const speak = (l: string): string => (l[1] === "0" ? `the first line of period ${l[0]}` : `order ${l[1]}`);
-/** What happens when a register takes the place of an older one, in words. */
-function taking(register: string, instead: string): string {
-  const same = common(register, instead);
-  return `up to line ${lines(register)}${same < lines(instead) ? `, drops what it had from line ${same + 1} on,` : ""} and says so`;
+/** What happens when a log takes the place of an older one, in words. */
+function taking(log: string, instead: string): string {
+  const same = common(log, instead);
+  return `up to line ${lines(log)}${same < lines(instead) ? `, drops what it had from line ${same + 1} on,` : ""} and says so`;
 }
 
 // ---------- the start ----------
 
 const NONE = [0, 0, 0];
-const NOTHING: Saved = { period: 0, register: "" };
+const NOTHING: Saved = { period: 0, log: "" };
 
 /** The market is open: machine 1 is the main of period 1, and its first line is everywhere. */
 export function start(max: Bounds): World {
   if (max.orders + max.periods + max.restarts > 9) throw new Error("every number has to fit into one digit");
-  const saved: Saved = { period: 1, register: "10" };
+  const saved: Saved = { period: 1, log: "10" };
   const helper: Machine = { ...saved, is: "helper", disk: saved, has: NONE, life: 0 };
   return {
     machines: [{ ...helper, is: "main", has: [0, 1, 1] }, helper, helper],
@@ -144,6 +144,7 @@ const PLACES = [0, 1, 2];
 const others = (i: number): number[] => PLACES.filter((o) => o !== i);
 const at = (w: World, i: number): Machine => w.machines[i] as Machine;
 const name = (i: number): string => `machine ${i + 1}`;
+const main = (i: number, period: number): string => `${name(i)} (main of period ${period})`;
 const put = <T>(list: readonly T[], place: number, item: T): readonly T[] => list.map((x, i) => (i === place ? item : x));
 const notMain = (m: Machine): Machine["is"] => (m.is === "main" ? "helper" : m.is);
 
@@ -153,7 +154,7 @@ const counts = (m: Machine, kept: Kept): boolean => m.is === "main" || m.is === 
 /** A machine has something new. It goes to its disk at once, unless the rule `disk` is left out. */
 function set(w: World, kept: Kept, i: number, news: Partial<Machine>): World {
   const m = { ...at(w, i), ...news };
-  return { ...w, machines: put(w.machines, i, kept.disk ? { ...m, disk: { period: m.period, register: m.register } } : m) };
+  return { ...w, machines: put(w.machines, i, kept.disk ? { ...m, disk: { period: m.period, log: m.log } } : m) };
 }
 
 /** Everything that can happen next. */
@@ -175,29 +176,29 @@ export function* next(w: World, kept: Kept, max: Bounds): Generator<Step> {
 /** An order comes to a main, for the first time or again. The main may be an old one that does not know it. */
 function* takeOrders({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
   for (let order = 1; order <= Math.min(max.orders, w.sent + 1); order++) {
-    const times = orders(m.register).filter((o) => o === String(order)).length;
+    const times = orders(m.log).filter((o) => o === String(order)).length;
     if (kept.number ? times > 0 : times > 1 || orders(w.confirmed).includes(String(order))) continue; // it is there: nothing changes
-    const register = `${m.register}${m.period}${order}`;
-    const world = { ...set(w, kept, i, { register }), sent: Math.max(w.sent, order) };
-    const text = `order ${order} comes${order <= w.sent ? " again" : ""} to ${name(i)}, the main of period ${m.period}, which writes it down as line ${lines(register)}`;
-    yield { kind: "order", text, ...(kept.shown ? { world } : show(world, register)) };
+    const log = `${m.log}${m.period}${order}`;
+    const world = { ...set(w, kept, i, { log }), sent: Math.max(w.sent, order) };
+    const text = `order ${order} comes${order <= w.sent ? " again" : ""} to ${main(i, m.period)}, which writes it down as line ${lines(log)}`;
+    yield { kind: "order", text, ...(kept.shown ? { world } : show(world, log)) };
   }
 }
 
-/** A helper copies the register of a main up to some line, and says so. What it has and the main does not have, is dropped. */
+/** A helper copies the log of a main up to some line, and says so. What it has and the main does not have, is dropped. */
 function* copyFrom({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
   for (const h of others(i)) {
     const helper = at(w, h);
     if (!counts(helper, kept) || (kept.lock && helper.period > m.period)) continue;
-    for (let k = common(helper.register, m.register); k <= lines(m.register); k++) {
-      const register = m.register.slice(0, 2 * k);
-      if (register === helper.register && helper.period === m.period && m.has[h] === k) continue; // nothing new
-      const world = set(set(w, kept, h, { is: "helper", period: m.period, register, has: NONE }), kept, i, { has: put(m.has, h, k) });
-      yield { kind: "copy", text: `${name(h)} copies the register of ${name(i)}, the main of period ${m.period}, ${taking(register, helper.register)}`, world };
+    for (let k = common(helper.log, m.log); k <= lines(m.log); k++) {
+      const log = m.log.slice(0, 2 * k);
+      if (log === helper.log && helper.period === m.period && m.has[h] === k) continue; // nothing new
+      const world = set(set(w, kept, h, { is: "helper", period: m.period, log, has: NONE }), kept, i, { has: put(m.has, h, k) });
+      yield { kind: "copy", text: `${name(h)} copies from ${main(i, m.period)} ${taking(log, helper.log)}`, world };
     }
     if (w.late === undefined && max.late > 0) {
-      const late = { from: i, to: h, period: m.period, register: m.register, askedAt: end(helper.register) };
-      yield { kind: "slow", text: `${name(i)}, the main of period ${m.period}, sends its register to ${name(h)}, up to line ${lines(m.register)}, but the message is slow`, world: { ...w, late } };
+      const late = { from: i, to: h, period: m.period, log: m.log, askedAt: end(helper.log) };
+      yield { kind: "slow", text: `${main(i, m.period)} sends ${name(h)} its log up to line ${lines(m.log)}, but the message is slow`, world: { ...w, late } };
     }
   }
 }
@@ -205,31 +206,31 @@ function* copyFrom({ w, kept, max }: Now, i: number, m: Machine): Generator<Step
 /** The message that was slow arrives, or it gets lost. */
 function* slowAnswer({ w, kept }: Now): Generator<Step> {
   if (w.late === undefined) return;
-  const { from, to, period, register, askedAt } = w.late;
+  const { from, to, period, log, askedAt } = w.late;
   const without = { ...w, late: undefined };
   yield { kind: "lose", text: `the slow message from ${name(from)} gets lost`, world: without };
-  const [main, helper] = [at(w, from), at(w, to)];
-  if (!counts(helper, kept) || (kept.lock && helper.period > period) || (kept.late && end(helper.register) !== askedAt)) return;
-  const world = set(without, kept, to, { is: "helper", period, register, has: NONE });
-  const isHeard = main.is === "main" && main.period === period;
-  const text = `the slow message from ${name(from)} arrives: ${name(to)} takes the register in it, ${taking(register, helper.register)}`;
-  yield { kind: "arrive", text, world: isHeard ? set(world, kept, from, { has: put(main.has, to, lines(register)) }) : world };
+  const [sender, helper] = [at(w, from), at(w, to)];
+  if (!counts(helper, kept) || (kept.lock && helper.period > period) || (kept.late && end(helper.log) !== askedAt)) return;
+  const world = set(without, kept, to, { is: "helper", period, log, has: NONE });
+  const isHeard = sender.is === "main" && sender.period === period;
+  const text = `the slow message from ${name(from)} arrives: ${name(to)} takes what is in it ${taking(log, helper.log)}`;
+  yield { kind: "arrive", text, world: isHeard ? set(world, kept, from, { has: put(sender.has, to, lines(log)) }) : world };
 }
 
 /** A main confirms the lines that a helper has, too. It can be long after the helper said so, like after a slow message. */
 function* confirm({ w, kept }: Now, i: number, m: Machine): Generator<Step> {
-  const register = m.register.slice(0, 2 * Math.max(...m.has));
-  if (register === "" || (kept.own && lastPeriod(register) !== m.period) || w.confirmed.startsWith(register)) return;
-  const same = common(w.confirmed, register);
-  const confirmed = register.length > w.confirmed.length ? register : w.confirmed;
+  const log = m.log.slice(0, 2 * Math.max(...m.has));
+  if (log === "" || (kept.own && lastPeriod(log) !== m.period) || w.confirmed.startsWith(log)) return;
+  const same = common(w.confirmed, log);
+  const confirmed = log.length > w.confirmed.length ? log : w.confirmed;
   const world = { ...w, confirmed, confirmedIn: w.confirmedIn.padEnd(lines(confirmed), String(m.period)) };
-  const seen = show(world, register);
-  const text = `${name(i)}, the main of period ${m.period}, confirms up to line ${lines(register)}, because a second machine has said that it has that`;
+  const seen = show(world, log);
+  const text = `${main(i, m.period)} confirms up to line ${lines(log)}: a second machine has said that it has that`;
   yield { kind: "confirm", text, world: seen.world, broken: replaced() ?? twice() ?? missing(world) ?? seen.broken };
 
   function replaced(): Broken | undefined {
-    if (same === Math.min(lines(w.confirmed), lines(register))) return undefined;
-    return { promise: "stays", text: `line ${same + 1} was confirmed as ${speak(line(w.confirmed, same))}, and now as ${speak(line(register, same))}` };
+    if (same === Math.min(lines(w.confirmed), lines(log))) return undefined;
+    return { promise: "stays", text: `line ${same + 1} was confirmed as ${speak(line(w.confirmed, same))}, and now as ${speak(line(log, same))}` };
   }
   function twice(): Broken | undefined {
     const order = orders(confirmed).find((o, k, all) => all.indexOf(o) !== k);
@@ -243,24 +244,24 @@ function missing(w: World): Broken | undefined {
     if (m.is !== "main") continue;
     for (let k = 0; k < lines(w.confirmed); k++) {
       const wanted = line(w.confirmed, k);
-      if (Number(w.confirmedIn[k]) >= m.period || line(m.register, k) === wanted) continue;
-      return { promise: "stays", text: `${speak(wanted)} was confirmed as line ${k + 1}, but ${name(i)}, the main of period ${m.period}, does not have it there` };
+      if (Number(w.confirmedIn[k]) >= m.period || line(m.log, k) === wanted) continue;
+      return { promise: "stays", text: `${speak(wanted)} was confirmed as line ${k + 1}, but ${main(i, m.period)} does not have it there` };
     }
   }
   return undefined;
 }
 
-/** Others see a register. */
-function show(w: World, register: string): { readonly world: World; readonly broken: Broken | undefined } {
-  const same = common(w.shown, register);
-  if (same === lines(register)) return { world: w, broken: undefined };
-  if (same === lines(w.shown)) return { world: { ...w, shown: register }, broken: undefined };
-  return { world: w, broken: { promise: "seen", text: `others have seen ${speak(line(w.shown, same))} in line ${same + 1}, and now ${speak(line(register, same))} is there` } };
+/** Others see a log. */
+function show(w: World, log: string): { readonly world: World; readonly broken: Broken | undefined } {
+  const same = common(w.shown, log);
+  if (same === lines(log)) return { world: w, broken: undefined };
+  if (same === lines(w.shown)) return { world: { ...w, shown: log }, broken: undefined };
+  return { world: w, broken: { promise: "seen", text: `others have seen ${speak(line(w.shown, same))} in line ${same + 1}, and now ${speak(line(log, same))} is there` } };
 }
 
 /** A machine loses its power and starts again as a helper, or it burns together with its disk. */
 function* trouble({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
-  const isSaved = m.disk.register === m.register && m.disk.period === m.period;
+  const isSaved = m.disk.log === m.log && m.disk.period === m.period;
   if (!isSaved) yield { kind: "save", text: `${name(i)} writes to its disk what it has`, world: set(w, { ...kept, disk: true }, i, {}) };
   if (counts(m, kept) && w.restarts < max.restarts) {
     const world = { ...set(w, kept, i, { ...m.disk, is: notMain(m), has: NONE }), restarts: w.restarts + 1 };
@@ -272,16 +273,16 @@ function* trouble({ w, kept, max }: Now, i: number, m: Machine): Generator<Step>
   }
 }
 
-/** An empty machine takes the place of a burnt one, and gets a whole register before it takes part. */
+/** An empty machine takes the place of a burnt one, and gets a whole log before it takes part. */
 function* takePlace({ w, kept }: Now, i: number, m: Machine): Generator<Step> {
   if (m.is === "burnt") yield { kind: "replace", text: `an empty machine takes the place of ${name(i)}`, world: set(w, kept, i, { is: "empty", life: m.life + 1 }) };
   if (m.is !== "empty" || !kept.empty) return; // without the rule it copies like every other helper
   const newest = Math.max(...others(i).map((o) => at(w, o).period));
   for (const o of others(i)) {
-    const { is, period, register, has } = at(w, o);
+    const { is, period, log, has } = at(w, o);
     if (is !== "main" || (kept.both && period !== newest)) continue;
-    const world = set(set(w, kept, i, { is: "helper", period, register }), kept, o, { has: put(has, i, lines(register)) });
-    const text = `the new ${name(i)} ${kept.both ? "asks both others for their period, and " : ""}copies the whole register of ${name(o)}, the main of period ${period}, ${taking(register, m.register)}`;
+    const world = set(set(w, kept, i, { is: "helper", period, log }), kept, o, { has: put(has, i, lines(log)) });
+    const text = `the new ${name(i)} ${kept.both ? "asks both others for their period, and " : ""}copies everything from ${main(o, period)} and says so`;
     yield { kind: "join", text, world };
   }
 }
@@ -294,7 +295,7 @@ function* takePlace({ w, kept }: Now, i: number, m: Machine): Generator<Step> {
 function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   const change = w.changes[n];
   const step = (kind: Kind, text: string, world: World, to: Change | undefined): Step => ({ kind, text, world: { ...world, changes: put(w.changes, n, to) } });
-  const ask = (i: number): Told => ({ machine: i, life: at(w, i).life, last: lastPeriod(at(w, i).register), lines: lines(at(w, i).register) });
+  const ask = (i: number): Told => ({ machine: i, life: at(w, i).life, last: lastPeriod(at(w, i).log), lines: lines(at(w, i).log) });
   const canLock = (i: number, period: number): boolean => counts(at(w, i), kept) && (at(w, i).period < period || !kept.higher);
   const lock = (i: number, period: number): World => set(w, kept, i, { is: notMain(at(w, i)), period: Math.max(period, at(w, i).period), has: NONE });
 
@@ -304,7 +305,7 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
     for (const i of PLACES.filter((p) => canLock(p, period))) {
       const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false, begins: [] };
       if (kept.first) yield step("operator", `the operator begins a change to period ${period} and locks ${name(i)}`, lock(i, period), to);
-      else yield step("operator", `the operator begins a change to period ${period} and looks at the register of ${name(i)}`, w, to);
+      else yield step("operator", `the operator begins a change to period ${period} and looks at the log of ${name(i)}`, w, to);
     }
   }
   if (change === undefined) return;
@@ -316,7 +317,7 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   } else if (two === undefined) {
     for (const i of others(one.machine)) {
       if (kept.first && canLock(i, period)) yield step("operator", `the operator locks ${name(i)} for period ${period}, too`, lock(i, period), { ...change, told: [one, ask(i)], locked: 2 });
-      if (!kept.first && counts(at(w, i), kept)) yield step("operator", `the operator looks at the register of ${name(i)}, too`, w, { ...change, told: [one, ask(i)] });
+      if (!kept.first && counts(at(w, i), kept)) yield step("operator", `the operator looks at the log of ${name(i)}, too`, w, { ...change, told: [one, ask(i)] });
     }
   } else if (locked < 2) {
     const { machine } = locked === 0 ? one : two;
@@ -333,10 +334,10 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   function* begin(i: number, to: Change): Generator<Step> {
     const m = at(w, i);
     if (m.is !== "helper" || m.period !== to.period) return; // it is the main already, or it has moved on
-    const register = `${m.register}${m.period}0`;
-    const world = set(w, kept, i, { is: "main", register, has: NONE });
-    const seen = kept.shown ? { world, broken: undefined } : show(world, register);
-    const text = `the operator tells ${name(i)} to begin: it is the main of period ${m.period} now, and writes its first line as line ${lines(register)}`;
+    const log = `${m.log}${m.period}0`;
+    const world = set(w, kept, i, { is: "main", log, has: NONE });
+    const seen = kept.shown ? { world, broken: undefined } : show(world, log);
+    const text = `the operator tells ${name(i)} to begin period ${m.period}: it is the main now, and writes its first line as line ${lines(log)}`;
     yield { ...step("main", text, seen.world, to), broken: missing(world) ?? seen.broken };
   }
 }

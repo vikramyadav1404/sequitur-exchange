@@ -5,7 +5,7 @@
 
 import { inWords, LARGE, WITHOUT } from "../machines/cases.js";
 import { allBut, PROMISES, RULES, type Rule } from "../machines/model.js";
-import { search } from "../machines/search.js";
+import { print, search } from "../machines/search.js";
 import { fail, parseArgs } from "./args.js";
 
 const rules = Object.keys(RULES) as Rule[];
@@ -19,10 +19,9 @@ if (wanted !== undefined) {
   const { max } = WITHOUT[rule];
   const { found } = search(allBut(rule), max);
   if (found === undefined) fail(`nothing goes wrong without "${rule}"`);
-  console.log(`without "${rule}" (${RULES[rule]}):\n`);
-  found.story.forEach((step, k) => console.log(`${String(k + 1).padStart(4)}  ${step}`));
-  console.log(`\n${found.broken.text}`);
-  console.log(`broken: ${PROMISES[found.broken.promise]}`);
+  console.log(`without the rule "${rule}" (${RULES[rule]}):\n`);
+  console.log(print(found));
+  console.log(`\nbroken: ${PROMISES[found.broken.promise]}`);
   console.log(`no shorter story exists within ${inWords(max)}`);
   process.exit(1);
 }
@@ -32,7 +31,7 @@ console.log(`with all ${rules.length} rules`);
 for (const max of LARGE) {
   const { found, situations } = search(allBut(), max);
   if (found !== undefined) problems++;
-  console.log(`  ${inWords(max)}: ${found === undefined ? `nothing goes wrong in any of ${situations} situations` : `BROKEN after ${found.story.length} steps: ${found.broken.text}\n    ${found.story.join("\n    ")}`}`);
+  console.log(`  ${inWords(max)}: ${found === undefined ? `nothing goes wrong in any of ${situations} situations` : `BROKEN\n${print(found)}`}`);
 }
 console.log("without one rule");
 for (const rule of rules) {

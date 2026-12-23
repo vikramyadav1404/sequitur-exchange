@@ -10,6 +10,11 @@ export type Result = {
   readonly kinds: ReadonlySet<Kind>; // what has happened at least once
 };
 
+/** A story as text: the steps, and what is broken in the end. */
+export function print({ story, broken }: Found): string {
+  return [...story.map((step, k) => `${String(k + 1).padStart(2)}. ${step}`), `=> ${broken.text}`].join("\n");
+}
+
 /** `look` sees every new situation. */
 export function search(kept: Kept, max: Bounds, look: (w: World) => void = () => {}): Result {
   const first = start(max);
@@ -67,8 +72,8 @@ const ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]
 export function key(w: World): string {
   // What a machine has, without the names of others.
   const plain = w.machines.map((m) => {
-    const disk = m.disk.register === m.register && m.disk.period === m.period ? "" : `/${m.disk.period}${m.disk.register}`;
-    return `${m.is[0]}${m.life}${m.period}${m.register}${disk}`;
+    const disk = m.disk.log === m.log && m.disk.period === m.period ? "" : `/${m.disk.period}${m.disk.log}`;
+    return `${m.is[0]}${m.life}${m.period}${m.log}${disk}`;
   }) as [string, string, string];
   let best = "";
   for (const order of ORDERS) {
@@ -77,7 +82,7 @@ export function key(w: World): string {
     const name = (i: number): number => order.indexOf(i as 0);
     const machines = order.map((i) => (w.machines[i]?.is === "main" ? `${plain[i]}:${order.map((h) => w.machines[i]?.has[h]).join("")}` : plain[i]));
     const changes = w.changes.map((x) => (x === undefined ? "" : `${x.period}${x.locked}${x.sure ? "!" : ""}${x.told.map((t) => `,${name(t.machine)}${t.life}${t.last}${t.lines}`).join("")}>${x.begins.map(name).sort().join("")}`)).sort();
-    const late = w.late === undefined ? "" : `${name(w.late.from)}${name(w.late.to)}${w.late.period}${w.late.register}@${w.late.askedAt}`;
+    const late = w.late === undefined ? "" : `${name(w.late.from)}${name(w.late.to)}${w.late.period}${w.late.log}@${w.late.askedAt}`;
     const text = `${machines.join(" ")}|${changes.join(";")}|${late}`;
     if (best === "" || text < best) best = text;
   }
