@@ -231,7 +231,9 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Found by**: killing a server and starting two at the same moment, many times.
 - **Root cause**: a killed server leaves its socket file behind. Both found it, both saw that nobody answers, and the second one
   deleted the fresh socket file of the first one. Every lock that has to be cleaned up has this problem.
-- **Fix**: the new lock is never cleaned up (D64).
+- **Fix**: the new lock is never cleaned up (D64). The first version of the fix still went for the old address before the new
+  lock. Then only one server got the market, but the other one took the address with it when it gave up, and an older version
+  could have started next to the first one. Now only whoever has the lock goes for the address.
 - **Covered by**: `test/server/lock.test.ts` > "if two servers start at the same moment after one was killed, one of them gets the
   market (B18)".
 

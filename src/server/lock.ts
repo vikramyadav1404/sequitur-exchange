@@ -33,28 +33,28 @@ export function lockAddress(dir: string): string {
  */
 export async function lock(fs: FileSystem, dir: string): Promise<Result<() => void>> {
   const taken = err(`the market in ${dir} is already open in another process`);
-  const address = await takeAddress(fs, lockAddress(dir));
-  if (address === undefined) return taken;
+  fs.mkdir(dir);
+  const release = lockFile(joinPath(dir, LOCK_NAME));
+  if (release === undefined) return taken;
   try {
-    fs.mkdir(dir);
-    const release = lockFile(joinPath(dir, LOCK_NAME));
-    if (release === undefined) {
-      address.close();
-      return taken;
-    }
     // With two names in two directories one log would have two locks.
     if (fs.hasOtherName(joinPath(dir, LOG_NAME))) {
-      release();
       throw new Error(`${joinPath(dir, LOG_NAME)} is a link, or there is a second hard link to it. Then another market could write to the same log. Put a real copy in its place.`);
     }
-    return ok(() => {
-      release();
-      address.close();
-    });
+    // Only now, because two that go for the address of a killed server would take it away from each other (B18).
+    const address = await takeAddress(fs, lockAddress(dir));
+    if (address !== undefined) {
+      return ok(() => {
+        address.close();
+        release();
+      });
+    }
   } catch (e) {
-    address.close();
+    release();
     throw e;
   }
+  release();
+  return taken;
 }
 
 /** Listen on the address, so that older versions see that the market is open. Undefined if it is taken. */

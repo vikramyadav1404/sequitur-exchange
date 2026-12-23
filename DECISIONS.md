@@ -791,7 +791,7 @@ could both take the old address over (B18).
   (Node 24.0 prints a warning that it is experimental; a current 24 and 26 do not.)
 - **Every program that may change a market takes it first**: `serve`, `recover` and `simulate --dir`. So nothing can repair a
   market while a server has it.
-- **The old address is still taken as well.** Versions from before this one look only there.
+- **The old address is still taken as well**, but only by whoever has the lock. Versions from before this one look only there.
 - **The log has to have one name.** If `log.ndjson` is a link, or there is a second hard link to it, another directory could
   have a lock of its own for the same log. Such a market is not opened.
 - **The writer looks before it writes.** It knows how long the log has to be. If the file has another length or is gone, the

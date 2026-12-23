@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -43,14 +44,19 @@ describe("the lock of a market", () => {
 
   // A pipe on Windows is not in a directory.
   it.skipIf(process.platform === "win32")("another problem is not taken for a second server", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seq-"));
     const before = process.env["TMPDIR"];
     process.env["TMPDIR"] = "/there/is/no/such/directory";
     try {
-      await expect(lock(nodeFs, "somewhere")).rejects.toThrow(/listen E(?!ADDRINUSE)/);
+      await expect(lock(nodeFs, dir)).rejects.toThrow(/listen E(?!ADDRINUSE)/);
     } finally {
       if (before === undefined) delete process.env["TMPDIR"];
       else process.env["TMPDIR"] = before;
     }
+    const again = await lock(nodeFs, dir); // the refusal has given everything back
+    expect(again.ok).toBe(true);
+    if (again.ok) again.value();
+    rmSync(dir, { recursive: true });
   });
 
   it("another name for the directory does not help, and neither does another place for temporary files (B17)", async () => {
@@ -111,6 +117,7 @@ describe("the lock of a market", () => {
     await once(child, "exit");
     const both = await Promise.all([lock(nodeFs, dir), lock(nodeFs, dir)]);
     expect(both.map((r) => r.ok).sort()).toEqual([false, true]);
+    await once(connect(lockAddress(dir)), "connect"); // the one that got nothing has not taken the address away from the other
     for (const r of both) if (r.ok) r.value();
     rmSync(dir, { recursive: true });
   });

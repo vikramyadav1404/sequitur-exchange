@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { nodeFs } from "../../src/storage/nodeFs.js";
 import { writeWhole } from "../../src/storage/fs.js";
@@ -46,7 +47,8 @@ describe.skipIf(process.platform === "win32")("nodeFs", () => {
     expect(calls).toEqual([]);
   });
 
-  it("mkdir works with a relative path and with one level below the top", () => {
+  // Stryker runs the tests in threads, and a thread can't change the working directory.
+  it.skipIf(!isMainThread)("mkdir works with a relative path and with one level below the top", () => {
     const before = process.cwd();
     process.chdir(root);
     try {
