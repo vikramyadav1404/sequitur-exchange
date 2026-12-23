@@ -6,12 +6,12 @@
 
 import { DurableExchange } from "../exchange/durableExchange.js";
 import { LiveExchange } from "../exchange/liveExchange.js";
-import { createEmptyLog, FileLogWriter, type Durability } from "../log/eventLog.js";
+import { createEmptyLog, FileLogWriter } from "../log/eventLog.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { stateHash } from "../replay/replay.js";
 import { FakeClock } from "../sequencer/sequencer.js";
 import type { Command, OrderId, ParticipantId, Price, Qty, Side } from "../domain/types.js";
-import { fail, intFlag, parseArgs } from "./args.js";
+import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["out", "n", "seed", "every", "checkpoints-out", "dir", "durability", "snapshot-every"]);
 const dir = args.flags.get("dir");
@@ -40,14 +40,6 @@ const side = (): Side => (rand() < 0.5 ? "Buy" : "Sell");
 // commands for a given --seed) is the same as before participants existed.
 const who = (id: number): ParticipantId => `P${(id % 3) + 1}` as ParticipantId;
 
-function durability(v: string | undefined): Durability {
-  if (v === undefined || v === "per-event") return { kind: "per-event" };
-  if (v === "none") return { kind: "none" };
-  const m = /^batch:(\d+)$/.exec(v);
-  if (m !== null && Number(m[1]) > 0) return { kind: "batch", every: Number(m[1]) };
-  return fail(`--durability must be none, per-event or batch:N, got ${v}`);
-}
-
 let live: { submit(c: Command): unknown; current(): Parameters<typeof stateHash>[0] };
 let lw: LiveExchange | undefined;
 let dw: DurableExchange | undefined;
@@ -58,7 +50,7 @@ if (out !== undefined) {
 } else {
   const snapshotEvery = intFlag(args, "snapshot-every");
   dw = DurableExchange.open(nodeFs, dir as string, new FakeClock(1_000, 1), {
-    durability: durability(args.flags.get("durability")),
+    durability: durabilityFlag(args) ?? { kind: "per-event" },
     ...(snapshotEvery === undefined ? {} : { snapshotEvery }),
   });
   if (dw.current().lastSeq !== 0) fail(`${dir} already holds a log (${dw.current().lastSeq} events); use an empty directory`);

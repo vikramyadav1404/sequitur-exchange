@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { intFlag, parseArgs } from "../../src/cli/args.js";
+import { durabilityFlag, intFlag, parseArgs } from "../../src/cli/args.js";
 
 describe("parseArgs", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -27,5 +27,15 @@ describe("parseArgs", () => {
     expect(failure(() => parseArgs(["--trace"], ["n"]))).toBe("error: unknown flag --trace\n");
     expect(failure(() => parseArgs(["--n", "--trace"], ["n"], ["trace"]))).toBe("error: --n needs a value\n");
     expect(failure(() => intFlag(parseArgs(["--n", "0"], ["n"]), "n"))).toBe("error: --n must be a positive integer, got 0\n");
+  });
+
+  it("--durability is none, per-event or a batch of at least one event", () => {
+    const flag = (...argv: string[]) => durabilityFlag(parseArgs(argv, ["durability"]));
+    expect(flag()).toBeUndefined();
+    for (const kind of ["none", "per-event"]) expect(flag("--durability", kind)).toEqual({ kind });
+    expect(flag("--durability", "batch:64")).toEqual({ kind: "batch", every: 64 });
+    for (const bad of ["batch:0", "batch:", "batch:2x", "xbatch:2", "always"]) {
+      expect(failure(() => flag("--durability", bad))).toBe(`error: --durability must be none, per-event or batch:N, got ${bad}\n`);
+    }
   });
 });

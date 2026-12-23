@@ -1,5 +1,7 @@
 // Tiny argument parser for the CLIs: positional args + `--flag value` pairs + `--switch` (no value).
 
+import type { Durability } from "../log/eventLog.js";
+
 export type Args = { readonly positional: string[]; readonly flags: Map<string, string>; readonly switches: Set<string> };
 
 export function parseArgs(argv: readonly string[], knownFlags: readonly string[], knownSwitches: readonly string[] = []): Args {
@@ -32,6 +34,16 @@ export function intFlag(args: Args, name: string): number | undefined {
   const n = Number(v);
   if (!Number.isSafeInteger(n) || n <= 0) fail(`--${name} must be a positive integer, got ${v}`);
   return n;
+}
+
+/** --durability none | per-event | batch:N (D39); undefined if it is not given. */
+export function durabilityFlag(args: Args): Durability | undefined {
+  const v = args.flags.get("durability");
+  if (v === undefined) return undefined;
+  if (v === "per-event" || v === "none") return { kind: v };
+  const m = /^batch:(\d+)$/.exec(v);
+  if (m !== null && Number(m[1]) > 0) return { kind: "batch", every: Number(m[1]) };
+  return fail(`--durability must be none, per-event or batch:N, got ${v}`);
 }
 
 export function fail(msg: string): never {
