@@ -6,7 +6,9 @@
 // (best price, then first come) and that choice is compared with the recorded one.
 // This only reports. The engine is not changed to fit the data; after a difference it starts again from the
 // recorded book, so one difference does not cause others. A difference is not always a mistake: the record
-// does not show rules that depend on the trader (self-match prevention) or on hidden orders.
+// does not show rules that depend on the trader (self-match prevention) or on hidden orders. It also does not show
+// where in the queue the unknown part of a level is. The rebuild puts it first, so executions where our engine
+// picks that part are counted apart, without examples.
 
 import { OrderBook } from "../book/orderBook.js";
 import { assertNever, LEGACY_PARTICIPANT, orderId, type OrderId, type Price, type Qty, type Side } from "../domain/types.js";
@@ -20,6 +22,7 @@ export class EngineCheck {
   same = 0; // executions where the engine picked the recorded order
   sameUnknown = 0; // ... where that order was the unknown part of its level
   different = 0;
+  differentUnknown = 0; // ... where our engine picked the unknown part of the level
   notCompared = 0; // executions while the recorded book was crossed
   readonly examples: string[] = [];
   /** Undefined while our engine can't follow: after a difference, or as long as the recorded book is crossed. */
@@ -61,7 +64,7 @@ export class EngineCheck {
     return [
       `executions:            ${this.same + this.different + this.notCompared}`,
       `  same order filled:   ${this.same}, ${this.sameUnknown} of them an order that the file never introduced`,
-      `  another order:       ${this.different}`,
+      `  another order:       ${this.different}, in ${this.differentUnknown} of them our engine picks one that the file never introduced`,
       ...this.examples.map((e) => `    ${e}`),
       ...(this.notCompared === 0 ? [] : [`  not compared:        ${this.notCompared}, because the recorded book was crossed`]),
     ].join("\n");
@@ -73,15 +76,19 @@ export class EngineCheck {
     if (!taker.ok) throw new Error(taker.error); // would need 2^51 executions
     const outputs = book.apply({ type: "NewIOC", orderId: taker.value, participant: LEGACY_PARTICIPANT, side: m.aggressorSide, price: m.price, qty: m.qty });
     const fills = outputs.flatMap((o) => (o.type === "Fill" ? [o] : []));
-    if (fills[0]?.makerId === m.makerId) {
+    const picked = fills[0]?.makerId;
+    if (picked === m.makerId) {
       this.same++;
       if (m.makerId >= FIRST_RESERVED_ID) this.sameUnknown++;
       return;
     }
     this.different++;
     this.book = undefined;
-    const ours = fills.map((f) => `${f.qty} of ${name(f.makerId)} at ${f.price}`).join(", ");
-    if (this.examples.length < EXAMPLES) this.examples.push(`row ${m.eventSeq}: recorded ${m.qty} of ${name(m.makerId)} at ${m.price}, our engine fills ${ours}`);
+    if (picked !== undefined && picked >= FIRST_RESERVED_ID) this.differentUnknown++;
+    else if (this.examples.length < EXAMPLES) {
+      const ours = fills.map((f) => `${f.qty} of ${name(f.makerId)} at ${f.price}`).join(", ");
+      this.examples.push(`row ${m.eventSeq}: recorded ${m.qty} of ${name(m.makerId)} at ${m.price}, our engine fills ${ours}`);
+    }
   }
 }
 

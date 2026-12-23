@@ -298,7 +298,7 @@ Remaining, **equivalent** or unreachable:
 |---|---|---|
 | `lobster.ts` | default values of missing cells | the number of columns is checked, so a missing cell is never used |
 | `lobsterEngine.ts` | start again from the recorded book after every order or every row | same result, more work |
-| `lobsterEngine.ts` | `?.` on the first fill | the recorded order rests in our book too, so something always fills |
+| `lobsterEngine.ts` | `?.` on the first fill, `picked !== undefined` | the recorded order rests in our book too, so something always fills |
 | `lobsterEngine.ts` | numbers of the incoming orders (`++` -> `--`, `+` -> `-`) | only have to differ from every other id |
 | `lobsterEngine.ts`, `lobsterRebuild.ts`, `l3.ts` | guards that throw, `default:` of exhaustive switches, `"Auction"` | unreachable; they satisfy the compiler |
 | `lobsterRebuild.ts` `difference` | one more round of the loop; `?.` on the size | both sides are missing there; the price differs already if one side is missing |

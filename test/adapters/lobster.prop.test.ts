@@ -89,6 +89,15 @@ describe("LOBSTER round trip (properties)", { timeout: 600_000 }, () => {
     );
   });
 
+  it("a time that a program kept as a float still gives the exact nanosecond", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1e9, max: 86_400e9 }), (ns) => {
+        expect(must(parseMessage(`${(ns / 1e9).toPrecision(17)},7,0,0,-1,-1`)).timeNs).toBe(ns);
+      }),
+      runs(1000),
+    );
+  });
+
   it("no text makes the reader or the rebuild throw", () => {
     const cell = fc.oneof(fc.constantFrom("1", "4", "7", "-1", "0", "100", "34200.5", "9999999999", "-9999999999", "", "x", "1e3"), fc.string({ maxLength: 5 }));
     const line = fc.array(cell, { maxLength: 9 }).map((c) => c.join(","));

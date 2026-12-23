@@ -2,7 +2,7 @@
 // Format documentation: https://php.lobsterdata.com/info/DataStructure.php
 //
 // Message file, 6 columns: time, type, order id, size, price, direction
-//   time       seconds after midnight, up to 9 decimals
+//   time       seconds after midnight, up to 9 decimals; a few times in real files have more (B10)
 //   type       1 new limit order        2 partial cancel          3 delete
 //              4 execution of a visible order   5 execution of a hidden order
 //              6 cross trade            7 trading halt (price -1 halted, 0 quoting again, 1 trading again)
@@ -12,8 +12,8 @@
 // Orderbook file, 4 columns per level: ask price, ask size, bid price, bid size, best level first.
 //   Row k is the book right after message k. An empty level has size 0 and price 9999999999 / -9999999999.
 //
-// Units: one engine tick is one LOBSTER price unit (0.0001 dollars) and one lot is one share, so nothing is
-// ever rounded. Every value goes through the validating constructors; a bad row is an error, never a throw.
+// Units: one engine tick is one LOBSTER price unit (0.0001 dollars) and one lot is one share, so no price or size
+// is ever rounded. Every value goes through the validating constructors; a bad row is an error, never a throw.
 
 import { err, ok, orderId, price, qty, type OrderId, type Price, type Qty, type Result, type Side } from "../domain/types.js";
 
@@ -89,10 +89,10 @@ export function parsePublishedBook(line: string): Result<PublishedBook> {
   return ok({ depth, asks: asks.value, bids: bids.value });
 }
 
-/** Seconds with up to 9 decimals, as integer nanoseconds (never through a float). */
+/** Seconds as integer nanoseconds, never through a float. Digits after the 9th decimal are rounded to the nearest one. */
 function parseTime(text: string): Result<number> {
-  const m = /^(\d{1,5})(?:\.(\d{1,9}))?$/.exec(text);
-  const ns = m === null ? NaN : Number(m[1]) * 1e9 + Number((m[2] ?? "").padEnd(9, "0"));
+  const m = /^(\d{1,5})(?:\.(\d{1,9})(\d*))?$/.exec(text);
+  const ns = m === null ? NaN : Number(m[1]) * 1e9 + Number((m[2] ?? "").padEnd(9, "0")) + ((m[3] ?? "") >= "5" ? 1 : 0);
   return ns <= DAY_NS ? ok(ns) : err(`time ${JSON.stringify(text)} is not seconds after midnight`);
 }
 

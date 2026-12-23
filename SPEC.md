@@ -149,17 +149,19 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S7 | The simulator reports one lost event more than the policy allows | `test/sim/simulator.test.ts` > "one event more lost than the policy allows" |
 | S8 | A flipped bit excuses only the damaged record and those after it | `test/sim/simulator.test.ts` > "lost events next to a flipped bit: only the damaged record and those after it are excused" |
 
-## Real market data rules (LOBSTER, D52, D53)
+## Real market data rules (LOBSTER, D52, D53, D56)
 
 | ID | Rule | Checked by |
 |---|---|---|
-| LB1 | A row is read exactly or refused with a reason; no text makes the reader or the rebuild throw (property) | `test/adapters/lobster.prop.test.ts` > "no text makes the reader or the rebuild throw" |
+| LB1 | A row is read or refused with a reason; no text makes the reader or the rebuild throw (property) | `test/adapters/lobster.prop.test.ts` > "no text makes the reader or the rebuild throw" |
 | LB2 | A file with every level from the first order on gives back the exact book: ids, FIFO order, quantities (property) | `test/adapters/lobster.prop.test.ts` > "a file with every level from the first order on rebuilds the exact book: ids, FIFO order, quantities" |
 | LB3 | A file that shows only the best levels and starts in the middle of a run matches on every row (property) | `test/adapters/lobster.prop.test.ts` > "a file with little depth that starts in the middle of a run matches on every row" |
 | LB4 | One wrong size is reported at exactly its row (property) | `test/adapters/lobster.prop.test.ts` > "one wrong size in the message file is reported at exactly that row" |
 | LB5 | A message that can't be applied is counted with its reason and changes nothing | `test/adapters/lobster.test.ts` > "counts every message that can't be applied, with its reason, and changes nothing" |
 | LB6 | A level is taken from the orderbook file only when it comes into view from below | `test/adapters/lobster.test.ts` > "a level that comes into view is taken over; a level that appears inside the view is a mismatch" |
 | LB7 | The comparison with our engine goes on from the recorded book after a difference | `test/adapters/lobster.test.ts` > "after a difference the next executions are compared again, on both sides of the book" |
+| LB8 | A time is read as the nearest nanosecond, also if it has more than 9 decimals (property) | `test/adapters/lobster.prop.test.ts` > "a time that a program kept as a float still gives the exact nanosecond" |
+| LB9 | An execution where our engine picks quantity whose place in the queue the file does not show is counted apart | `test/adapters/lobster.test.ts` > "counts apart when our engine picks quantity whose place in the queue the file does not show" |
 
 ## OCaml engine rules (D54)
 

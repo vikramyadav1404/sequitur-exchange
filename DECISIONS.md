@@ -524,7 +524,7 @@ fsync the directory), power cut, death of the process, one damaged record, and r
 `npm run lobster -- <messages.csv> <orderbook.csv> [--levels n]` reads one stock and day in the LOBSTER format
 (NASDAQ data, two CSV files with one row per event) and rebuilds the book.
 - **Units**: LOBSTER prices are dollars x 10000, always integers. One engine tick is one of these units
-  (0.0001 dollars) and one lot is one share. Nothing is divided, so nothing is rounded (D1).
+  (0.0001 dollars) and one lot is one share. Nothing is divided, so no price or size is rounded (D1).
 - **Mapping** (`src/adapters/lobsterRebuild.ts`): new order -> `OrderAdded`; partial cancel -> `OrderReduced`;
   delete -> `OrderRemoved`; execution -> `Trade`, then `OrderReduced` or `OrderRemoved` for the resting order.
   The direction column is the side of the resting order, so the aggressor is the other side.
@@ -543,8 +543,8 @@ A file starts in the middle of the day and shows only the best N levels. What it
 guessed; every row that is not applied is counted with its reason.
 - **Orders from before the file**: the first orderbook row is the starting book (message 1 is already in it).
   All of its quantity belongs to an "unknown order" per level. A message about an id that was never seen takes
-  its size off the unknown order of its level. The unknown quantity is older than every order that joins the
-  level later, so it is first in the queue.
+  its size off the unknown order of its level. The unknown quantity was there before every order that joins the
+  level later, so it is put first in the queue (an assumption, see D56).
 - **Levels below the published depth**: when a level drops out of view it is forgotten, because the file no
   longer reports what happens there. When a level comes into view from below, its quantity is taken from the
   orderbook row and counted. That is allowed only for a price worse than everything that was visible, and only
@@ -584,3 +584,19 @@ There is no OCaml plugin for Stryker, so `scripts/ocaml-mutants.mjs` changes the
 in many small ways, one at a time, in a copy. Each change is built and then has to be noticed by the random logs
 of `ocaml:diff` or by the OCaml tests. A change that does not compile is not counted: there the type checker was
 the test. Survivors are in docs/mutation-notes.md, like the ones from Stryker (D26).
+
+## D56 - The first real LOBSTER file: what it changed (extends D52, D53)
+`npm run lobster` was run on a free sample from the LOBSTER website: Amazon, 2012-06-21, 10 levels. The rebuilt book
+equals the published one after every row. The file showed three things that the generated files had not:
+- **Times with more than 9 decimals.** They are rounded to the nearest nanosecond (BUG_DIARY B10). The rebuild uses
+  only the order of the rows, never the time.
+- **The unknown quantity of a level is not always first in the queue**, as D53 assumes. Some orders that appear right
+  at the opening were filled before quantity that the first row already had. The levels are right either way; only
+  `--engine` depends on it. It now counts apart, and without examples, the executions where our engine picks quantity
+  whose place in the queue the file does not show.
+- **A few executions pass over the first order of a queue**, and the file does not show why. Most of these orders are
+  filled right after that, at the same time. They stay in the report as differences. The engine is not changed.
+
+After the first row only the last visible level is ever taken from the orderbook file, because one message changes one
+level. So with `--levels 9` on a file with 10 levels, the rebuild has worked out everything that is compared.
+The sample has no trading halt and no cross trade. The tests and `examples/lobster/` cover those.

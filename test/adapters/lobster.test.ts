@@ -22,9 +22,16 @@ describe("message rows", () => {
     expect(parseMessage("34210,7,0,0,-1,-1")).toMatchObject({ value: { type: "Halt" } });
   });
 
+  it("a time with more than 9 decimals is rounded to the nearest nanosecond", () => {
+    const ns = (time: string) => must(parseMessage(`${time},7,0,0,-1,-1`)).timeNs;
+    expect(["34200.100000000004", "34200.10000000049", "34200.1000000005", "34200.100000000996"].map(ns)).toEqual([34_200_100_000_000, 34_200_100_000_000, 34_200_100_000_001, 34_200_100_000_001]);
+    expect(["34200.9999999996", "86400.0000000004"].map(ns)).toEqual([34_201_000_000_000, 86_400_000_000_000]);
+    expect(parseMessage("86400.0000000005,7,0,0,-1,-1").ok).toBe(false);
+  });
+
   it("says what is wrong with a bad row", () => {
     const bad = [
-      "34200,1,7,30,911400", "34200,1,7,30,911400,1,0", "-1,1,7,30,911400,1", "34200.,1,7,30,911400,1", "34200.0000000001,1,7,30,911400,1", "86400.000000001,1,7,30,911400,1",
+      "34200,1,7,30,911400", "34200,1,7,30,911400,1,0", "-1,1,7,30,911400,1", "34200.,1,7,30,911400,1", "34200.5.5,1,7,30,911400,1", "86400.000000001,1,7,30,911400,1",
       "x34200,1,7,30,911400,1", "34200,8,7,30,911400,1", "34200,toString,7,30,911400,1", "34200,1,7.5,30,911400,1", "34200,1,0,30,911400,1", `34200,1,${FIRST_RESERVED_ID},30,911400,1`,
       "34200,1,7,0,911400,1", "34200,1,7,30,-1,1", "34200,1,7,30,1e5,1", "34200,1,7,30,911400,0", "34200,1,7,30,911400,1 ",
     ];
@@ -34,7 +41,7 @@ describe("message rows", () => {
         "34200,1,7,30,911400,1,0 -> expected 6 columns, got 7",
         "-1,1,7,30,911400,1 -> time "-1" is not seconds after midnight",
         "34200.,1,7,30,911400,1 -> time "34200." is not seconds after midnight",
-        "34200.0000000001,1,7,30,911400,1 -> time "34200.0000000001" is not seconds after midnight",
+        "34200.5.5,1,7,30,911400,1 -> time "34200.5.5" is not seconds after midnight",
         "86400.000000001,1,7,30,911400,1 -> time "86400.000000001" is not seconds after midnight",
         "x34200,1,7,30,911400,1 -> time "x34200" is not seconds after midnight",
         "34200,8,7,30,911400,1 -> unknown event type "8"",
@@ -100,7 +107,7 @@ describe("rebuild", () => {
       book matches on every row
       executions:            4
         same order filled:   4, 3 of them an order that the file never introduced
-        another order:       0"
+        another order:       0, in 0 of them our engine picks one that the file never introduced"
     `);
     expect(r.applied + [...r.skipped.values()].reduce((a, b) => a + b, 0)).toBe(r.rows);
     expect(r.book).toEqual({ asks: [[123_700, 200], [124_000, 50], [124_100, 75]], bids: [[123_300, 120], [123_200, 40], [123_000, 10]] });
@@ -190,23 +197,40 @@ describe("the same execution in our engine", () => {
       ["1,1,1,5,99,1", book(5)],
       ["2,1,2,6,99,1", book(11)],
       ["3,1,3,7,99,1", book(18)],
-      ["4,4,3,7,99,1", book(11)], // order 3 before order 2, and before the unknown one
-      ["5,4,1,5,99,1", book(6)], // the unknown order, which is first in line: agrees again
-      ["6,4,2,2,99,1", book(4)],
-      ["7,2,2,1,99,1", book(3)],
-      ["8,4,2,3,99,1", book(0)],
+      ["3,1,4,8,99,1", book(26)],
+      ["4,4,1,5,99,1", book(21)], // the unknown order, which is first in line: agrees
+      ["5,4,3,7,99,1", book(14)], // order 3 before order 2
+      ["6,4,2,2,99,1", book(12)], // agrees again
+      ["7,2,2,1,99,1", book(11)],
+      ["8,4,2,3,99,1", book(8)],
+      ["8,4,4,8,99,1", book(0)],
     ]);
     expect(c.show()).toMatchInlineSnapshot(`
-      "executions:            4
-        same order filled:   3, 1 of them an order that the file never introduced
-        another order:       1
-          row 4: recorded 7 of order 3 at 99, our engine fills 5 of an unknown order at 99, 2 of order 2 at 99"
+      "executions:            5
+        same order filled:   4, 1 of them an order that the file never introduced
+        another order:       1, in 0 of them our engine picks one that the file never introduced
+          row 6: recorded 7 of order 3 at 99, our engine fills 6 of order 2 at 99, 1 of order 3 at 99"
     `);
   });
 
-  it("an execution that our engine would spread over two orders is a difference", () => {
-    const c = check([["1,1,1,5,99,1", book(5)], ["2,1,2,6,99,1", book(11)], ["3,4,2,6,99,1", book(5)]]);
-    expect(c.examples).toEqual(["row 3: recorded 6 of order 2 at 99, our engine fills 5 of an unknown order at 99, 1 of order 2 at 99"]);
+  it("an execution behind a better price is a difference", () => {
+    const two = (qty: number) => `9999999999,0,100,4,9999999999,0,99,${qty}`;
+    const c = check([["1,1,1,9,99,1", "9999999999,0,99,9,9999999999,0,-9999999999,0"], ["2,1,2,4,100,1", two(9)], ["3,4,1,5,99,1", two(4)]]);
+    expect(c.examples).toEqual(["row 3: recorded 5 of an unknown order at 99, our engine fills 4 of order 2 at 100, 1 of an unknown order at 99"]);
+  });
+
+  it("counts apart when our engine picks quantity whose place in the queue the file does not show", () => {
+    const c = check([
+      ["1,1,1,5,99,1", book(5)],
+      ["2,1,2,6,99,1", book(11)],
+      ["3,4,2,6,99,1", book(5)], // the rebuild puts the unknown order first, but order 2 was filled
+      ["4,4,1,5,99,1", book(0)],
+    ]);
+    expect(c.show()).toMatchInlineSnapshot(`
+      "executions:            2
+        same order filled:   1, 1 of them an order that the file never introduced
+        another order:       1, in 1 of them our engine picks one that the file never introduced"
+    `);
   });
 
   it("after a difference the next executions are compared again, on both sides of the book", () => {
@@ -222,8 +246,8 @@ describe("the same execution in our engine", () => {
 
   it("lists at most five examples", () => {
     const wrong = Array.from({ length: 7 }, (_, i): [string, string][] => [[`2,1,${10 + i},1,99,1`, book(6)], [`3,4,${10 + i},1,99,1`, book(5)]]).flat();
-    const c = check([["1,1,1,5,99,1", book(5)], ...wrong]);
-    expect([c.different, c.same, c.examples.length]).toEqual([7, 0, 5]);
+    const c = check([["1,1,1,5,99,1", book(5)], ["1,3,1,5,99,1", book(0)], ["1,1,2,5,99,1", book(5)], ...wrong]); // order 2 is always first
+    expect([c.different, c.differentUnknown, c.same, c.examples.length]).toEqual([7, 0, 0, 5]);
   });
 
   it("does not compare while the recorded book is crossed, and goes on when it no longer is", () => {
@@ -239,7 +263,7 @@ describe("the same execution in our engine", () => {
     expect(c.show()).toMatchInlineSnapshot(`
       "executions:            3
         same order filled:   1, 1 of them an order that the file never introduced
-        another order:       0
+        another order:       0, in 0 of them our engine picks one that the file never introduced
         not compared:        2, because the recorded book was crossed"
     `);
   });

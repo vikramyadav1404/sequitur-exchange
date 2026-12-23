@@ -2,7 +2,7 @@
 // code with the adapter and keeps its own naive book: a list of orders, summed up again after every row.
 //
 // Like the real files it reports only what can be seen in the best `depth` levels, one change per row, and
-// an order that lost its place comes back under a new id.
+// an order that lost its place comes back under a new id. Some times have more digits than the format allows.
 
 import { OrderBook } from "../../src/book/orderBook.js";
 import { L3Publisher } from "../../src/marketdata/l3.js";
@@ -25,7 +25,8 @@ export function writeLobster(cmds: readonly Command[], depth: number): LobsterFi
     const now = bookRow(orders, depth);
     if (now === view) return;
     view = now;
-    messages.push([(34_200 + i / 1000).toFixed(9), type, o.id, size, o.price, o.side === "Buy" ? 1 : -1].join(","));
+    const time = 34_200 + i / 1000;
+    messages.push([i % 2 === 0 ? time.toFixed(9) : time.toPrecision(17), type, o.id, size, o.price, o.side === "Buy" ? 1 : -1].join(","));
     orderbook.push(now);
   };
   const take = (o: Order, size: number) => {

@@ -136,6 +136,20 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Covered by**: `test/auction/rules.test.ts` > "the band is exact for every reference price and ends at the largest
   price that exists".
 
+## B10 - REAL: the LOBSTER reader refused times with more than 9 decimals
+- **Found by**: the first run on a real file (D56).
+- **Counterexample**: a time like `34200.100000000004` (this number is invented).
+- **Effect**: the row was reported as unreadable and left out, so the rebuilt book differed there and the run
+  stopped, in the first hour of the day.
+- **Root cause**: the description of the format goes down to nanoseconds, so the reader allowed 9 decimals. A few
+  times in the file have more. They look like what is left when a program keeps the time as a float.
+- **Why no test had noticed**: the writer that makes the test files followed the same description.
+- **Fix**: `parseTime()` rounds to the nearest nanosecond, with whole numbers only. The writer of the test files now
+  gives every second row such a time.
+- **Covered by**: `test/adapters/lobster.test.ts` > "a time with more than 9 decimals is rounded to the nearest
+  nanosecond" and `test/adapters/lobster.prop.test.ts` > "a time that a program kept as a float still gives the
+  exact nanosecond".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
