@@ -626,3 +626,5 @@ Two more pages, on the same code as the commands:
   are still good after a restart. One token can't be taken back; a new key ends all of them.
 - **Every event is fsynced before it is answered** (`per-event`, D39), so nothing that a client has seen can be lost in a
   crash. With `batch:N` or `none` a client can know more than the recovered server; it then starts again from 0.
+- **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
+  connected, so that the log does not grow for nobody. It is quiet in an auction.
