@@ -32,7 +32,10 @@ export const nodeFs: FileSystem = {
   truncate: (path, length) => truncateSync(path, Buffer.byteLength((readFileSync(path, "utf8") as string).slice(0, length), "utf8")),
   rename: (from, to) => renameSync(from, to),
   fsync: (path) => fsyncPath(path, "r+"),
-  fsyncDir: (dir) => fsyncPath(dir === "" ? "." : dir, "r"),
+  fsyncDir: (dir) => {
+    if (process.platform === "win32") return; // Windows refuses to fsync a directory (D49)
+    fsyncPath(dir === "" ? "." : dir, "r");
+  },
   list: (dir) => (existsSync(dir === "" ? "." : dir) ? readdirSync(dir === "" ? "." : dir).sort() : []),
   remove: (path) => rmSync(path, { force: true }),
   mkdir: (dir) => mkdirSync(dir, { recursive: true }),

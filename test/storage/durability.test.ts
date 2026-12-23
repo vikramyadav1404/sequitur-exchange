@@ -355,6 +355,40 @@ describe("promises that broke around a restart (D49, D50)", () => {
     expect(listSnapshots(fs, DIR)).toEqual([]);
   });
 
+  it("batch(3): events that a restart brought back are durable, so the next power cut loses at most 2", () => {
+    const fs = new MemoryFileSystem();
+    for (const c of [buy(1, 100, 1), buy(2, 100, 1)]) open(fs, batch3).submit(c); // each process dies after one event
+    expect(survivors(fs)).toBe(1);
+    const ex = open(fs, batch3);
+    expect(survivors(fs)).toBe(2);
+    ex.submit(buy(3, 100, 1));
+    ex.submit(buy(4, 100, 1));
+    expect(survivors(fs)).toBe(2);
+  });
+
+  it("a snapshot right after a restart is not ahead of the durable log", () => {
+    const fs = new MemoryFileSystem();
+    open(fs, { durability: { kind: "none" } }).submit(buy(1, 100, 1));
+    open(fs, { durability: { kind: "none" } }).snapshot();
+    fs.crash();
+    expect([scanLog(fs.read(LOG) as string).events.length, listSnapshots(fs, DIR)]).toEqual([1, [snapshotName(1)]]);
+  });
+
+  it("the log's own name is durable even if the process that created it died before the directory fsync", () => {
+    const fs = new MemoryFileSystem();
+    fs.create(LOG); // died here
+    const ex = open(fs);
+    ex.submit(buy(1, 100, 1));
+    expect(survivors(fs)).toBe(1);
+  });
+
+  it("recovering a directory that does not exist writes nothing", () => {
+    const fs = new MemoryFileSystem();
+    fs.failNextFsync = true; // any fsync would throw
+    expect(recover(fs, DIR)).toMatchObject({ from: "empty", replayed: 0, truncatedChars: 0, skippedSnapshots: [] });
+    expect(fs.list(DIR)).toEqual([]);
+  });
+
   it("only names of exactly the snapshot form are listed", () => {
     const fs = new MemoryFileSystem();
     for (const n of [`old-${snapshotName(9)}`, `${snapshotName(8)}.stale`, snapshotName(7), "snap-1.json"]) fs.create(`${DIR}/${n}`);

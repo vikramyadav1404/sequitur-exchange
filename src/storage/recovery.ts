@@ -1,13 +1,14 @@
 // CRASH RECOVERY (D41, D49): latest valid snapshot + replay of the log suffix.
 //
 // 1. Scan the log and keep its longest valid prefix (stop at a torn, corrupt or out-of-sequence
-//    record); cut the file there, so new appends continue from a clean end.
+//    record); cut the file there, so new appends continue from a clean end. fsync it: some of what was
+//    just read may only be in the operating system's cache.
 // 2. Set aside every snapshot beyond that prefix. The log will now grow along another history, and once
 //    it is long enough such a snapshot would look usable again.
 // 3. Try the other snapshots newest first. Use the first one that decodes and whose hashes match.
 // 4. Replay the log events after the snapshot's lastSeq.
 // Recovery never throws on bad data and never invents events: the result is always the state after
-// some prefix of the records in the log.
+// some prefix of the records in the log, and all of it is durable. A failed fsync is thrown (D39).
 
 import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
 import { scanLog } from "../log/eventLog.js";
@@ -31,13 +32,12 @@ export type Recovered = {
 
 export function recover(fs: FileSystem, dir: string): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
-  const text = fs.read(logPath) ?? "";
+  const file = fs.read(logPath);
+  const text = file ?? "";
   const scan = scanLog(text);
   const truncatedChars = text.length - scan.validLength;
-  if (truncatedChars > 0) {
-    fs.truncate(logPath, scan.validLength);
-    fs.fsync(logPath);
-  }
+  if (truncatedChars > 0) fs.truncate(logPath, scan.validLength);
+  if (file !== undefined) fs.fsync(logPath);
 
   const skipped: string[] = [];
   const usable: string[] = [];
@@ -50,7 +50,8 @@ export function recover(fs: FileSystem, dir: string): Recovered {
     fs.rename(joinPath(dir, name), joinPath(dir, `${name}${STALE_SUFFIX}`)); // kept, but never read again
     skipped.push(`${name}: lastSeq ${seq} is beyond the log (${scan.events.length} events)`);
   }
-  if (skipped.length > 0) fs.fsyncDir(dir); // the new names must survive a crash
+  // The new names, and the log's own name (its creator may have died before this), must survive a crash.
+  if (file !== undefined || skipped.length > 0) fs.fsyncDir(dir);
 
   let state = initialState();
   let from = "empty";

@@ -31,12 +31,8 @@ export class DurableExchange {
   static open(fs: FileSystem, dir: string, clock: Clock, opts: DurableOptions): DurableExchange {
     fs.mkdir(dir);
     const logPath = joinPath(dir, LOG_NAME);
-    if (fs.read(logPath) === undefined) {
-      fs.create(logPath);
-      fs.fsync(logPath);
-      fs.fsyncDir(dir); // the new name must survive a crash too
-    }
-    const r = recover(fs, dir);
+    if (fs.read(logPath) === undefined) fs.create(logPath);
+    const r = recover(fs, dir); // also makes the log and its name durable
     const writer = new FileLogWriter(logPath, fs, opts.durability);
     return new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
   }
