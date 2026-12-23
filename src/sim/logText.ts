@@ -12,7 +12,7 @@ import { Rand } from "./rand.js";
 type Version = 1 | 2 | 3;
 
 /** Values that are often read in a wrong way. Some of them are not even JSON. */
-const ODD_VALUES = [
+export const ODD_VALUES = [
   "0", "-0", "-1", "1.5", "1.0", "1e0", "1e2", "01", "+1", ".5", "1.", "0x1", "1e400", "NaN", "Infinity", "9007199254740991", "9007199254740992", "9007199254740991.4", "99999999999999999999",
   "null", "true", "false", '""', '"1"', '"Buy"', '"buy"', '"P1"', '" P1"', '"P\\u0031"', '"\\ud83d"', '"P1\\n"', '"P\t1"', "'P1'", "P1", "[]", "[1]", "{}", "/**/1", "1/**/", "",
 ];
@@ -69,24 +69,29 @@ function scaled(c: EngineCommand, ticks: number, lots: number): EngineCommand {
   }
 }
 
-/** The log of `commands`, as `seed` decides: versions, spelling and damage. */
+/** The text of one seed: a valid log of `commands`, and in half of the cases one thing in it is damaged. */
 export function randomLog(seed: number, commands: readonly EngineCommand[]): string {
   const rand = new Rand(seed ^ 0x5eed);
-  const versions = rand.pick<readonly Version[]>([[3], [2], [1, 2, 3]]);
-  const odd = rand.pick([0, 0, 20]); // percent of records that are spelled in an unusual way
-  const lines = commands.map((command, i) => {
-    const event = { seq: (i + 1) as SeqNo, ts: 1000 + i, command };
-    const wanted = rand.pick(versions);
-    const version = wanted === 1 && !existedInV1(command) ? 2 : wanted;
-    const record = plainRecord(event, version);
-    const body = rand.chance(odd) ? respell(record, rand) : JSON.stringify(record);
-    return version === 3 ? withChecksum(body) : body;
-  });
-  const text = lines.map((l) => l + "\n").join("");
-  return rand.chance(50) ? damage(text, rand) : text;
+  const text = writeLog(commands, rand);
+  if (rand.chance(50)) return text;
+  return damageLog(text, rand.weighted(DAMAGES.map((kind) => [kind === "value" ? 3 : 1, kind] as const)), rand);
 }
 
-const existedInV1 = (c: EngineCommand): boolean => c.type === "NewLimit" || c.type === "NewMarket" || c.type === "NewIOC" || c.type === "Cancel";
+/** A valid log: records of one version or of all, in some logs a few of them spelled in an unusual way. */
+export function writeLog(commands: readonly EngineCommand[], rand: Rand): string {
+  const versions = rand.pick<readonly Version[]>([[3], [2], [1, 2, 3]]);
+  const unusual = rand.pick([0, 0, 20]); // percent of the records
+  const lines = commands.map((command, i) => {
+    const wanted = rand.pick(versions);
+    const version = wanted === 1 && !existedInV1(command) ? 2 : wanted;
+    const record = plainRecord({ seq: (i + 1) as SeqNo, ts: 1000 + i, command }, version);
+    const body = rand.chance(unusual) ? respell(record, rand) : JSON.stringify(record);
+    return version === 3 ? withChecksum(body) : body;
+  });
+  return lines.map((l) => l + "\n").join("");
+}
+
+const existedInV1 = (c: EngineCommand): boolean => ["NewLimit", "NewMarket", "NewIOC", "Cancel"].includes(c.type);
 
 /** The record as a plain object. A v1 record has no version, participant or optional fields. */
 function plainRecord(event: SequencedEvent, version: Version): Record<string, unknown> {
@@ -117,47 +122,54 @@ function respell(value: unknown, rand: Rand): string {
   return JSON.stringify(value);
 }
 
-type Damage = "cut" | "flip" | "value" | "twice" | "drop" | "repeat" | "swap" | "blank" | "extra";
-const DAMAGE: readonly Damage[] = ["cut", "flip", "value", "value", "value", "twice", "drop", "repeat", "swap", "blank", "extra"];
+/**
+ * cut: the text ends somewhere. flip: one bit of one character. value: a field gets an odd value. twice: a field is
+ * written twice. drop, repeat, swap: whole records. blank: an empty line. extra: something behind a record.
+ */
+export const DAMAGES = ["cut", "flip", "value", "twice", "drop", "repeat", "swap", "blank", "extra"] as const;
+export type Damage = (typeof DAMAGES)[number];
 
 /** Change one thing somewhere in the log. */
-function damage(text: string, rand: Rand): string {
+export function damageLog(text: string, kind: Damage, rand: Rand): string {
   const lines = text.split("\n").slice(0, -1);
   const at = rand.int(0, lines.length - 1);
   const line = lines[at] as string;
-  const replace = (...by: string[]) => [...lines.slice(0, at), ...by, ...lines.slice(at + 1)].map((l) => l + "\n").join("");
-  const kind = rand.pick(DAMAGE);
+  /** The log with other lines in place of `count` lines from `at` on. */
+  const replace = (by: readonly string[], count = 1) => [...lines.slice(0, at), ...by, ...lines.slice(at + count)].map((l) => l + "\n").join("");
   switch (kind) {
     case "cut":
-      return text.slice(0, rand.int(0, text.length));
+      return text.slice(0, rand.int(0, text.length - 1));
     case "flip": {
       const i = rand.int(0, line.length - 1);
-      return replace(line.slice(0, i) + String.fromCharCode(line.charCodeAt(i) ^ (1 << rand.int(0, 6))) + line.slice(i + 1));
+      const flipped = String.fromCharCode(line.charCodeAt(i) ^ (1 << rand.int(0, 6)));
+      return replace([line.slice(0, i) + flipped + line.slice(i + 1)]);
     }
     case "value":
-    case "twice": {
-      // A wrong value, or a field that is written twice. The checksum is made right again, so that the reader
-      // has to find the problem itself.
-      const body = line.replace(/,"crc":"[0-9a-f]{8}"\}$/, "}");
-      const fields = [...body.matchAll(/("[^"]+")\s*:\s*("[^"]*"|[-\d.eE+]+|true)/g)];
-      const field = rand.pick(fields);
-      const value = rand.pick(ODD_VALUES);
-      const [whole, name = "", old = ""] = field;
-      const changed = kind === "value" ? `${name}:${value}` : rand.pick([`${name}:${value},${whole}`, `${whole},${name}:${value}`, `${whole},${name}:${old}`]);
-      const changedBody = body.slice(0, field.index) + changed + body.slice(field.index + whole.length);
-      return replace(body === line ? changedBody : withChecksum(changedBody));
-    }
+      return replace([changeField(line, rand, (name, _value, odd) => `${name}:${odd}`)]);
+    case "twice":
+      return replace([
+        changeField(line, rand, (name, value, odd) => rand.pick([`${name}:${odd},${name}:${value}`, `${name}:${value},${name}:${odd}`, `${name}:${value},${name}:${value}`])),
+      ]);
     case "drop":
-      return replace();
+      return replace([]);
     case "repeat":
-      return replace(line, line);
+      return replace([line, line]);
     case "swap":
-      return replace(lines[at + 1] ?? line, line);
+      return replace(lines.slice(at, at + 2).reverse(), 2);
     case "blank":
-      return replace(rand.pick(["", " ", "\t"]), line);
+      return replace([rand.pick(["", " ", "\t"]), line]);
     case "extra":
-      return replace(line + rand.pick([" ", ",", "}", "{}", "\r", "\u00a0", "\ufeff"]));
+      return replace([line + rand.pick([" ", ",", "}", "{}", "\r", "\u00a0", "\ufeff"])]);
     default:
       return assertNever(kind);
   }
+}
+
+/** Rewrite one field of a record. The checksum is made right again, so the reader has to see the problem itself. */
+function changeField(line: string, rand: Rand, change: (name: string, value: string, odd: string) => string): string {
+  const body = line.replace(/,"crc":"[0-9a-f]{8}"\}$/, "}");
+  const field = rand.pick([...body.matchAll(/("[^"]+")\s*:\s*("[^"]*"|[-\d.eE+]+|true)/g)]);
+  const [whole, name = "", value = ""] = field;
+  const changed = body.slice(0, field.index) + change(name, value, rand.pick(ODD_VALUES)) + body.slice(field.index + whole.length);
+  return body === line ? changed : withChecksum(changed);
 }
