@@ -182,6 +182,77 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Covered by**: tried in a browser with a log that this version can't read: no further request, the reason is shown, and
   loading the page again helps. There is no test in this repository, for the same reason.
 
+## B14 - REAL: one damaged record deleted every good record behind it
+- **Found by**: flipping one bit in a log with many records and snapshots, starting the server, and comparing the files.
+- **Counterexample**: 1000 confirmed events, one bit of record 10 flips. The next start kept 9 events and cut 990 undamaged ones
+  out of the file, without a copy. The newest snapshot still had the whole state and was set aside. The server printed
+  "9 events recovered" and went on with event 10. The same with a log that had lost its end or was gone: the snapshots proved
+  that there had been more events, and nobody was told.
+- **Root cause**: recovery took everything behind the first bad record for the unfinished end that a crash leaves. But every
+  record is durable before the next one is written, so a good record behind a bad one proves that the bad one was
+  complete once. The simulator and the TLA+ model excused all records behind a damaged one, so neither could find it.
+- **Fix**: recovery tells an unfinished write from damage. It refuses a damaged log and changes nothing, and what it cuts off
+  otherwise it copies first (D63). In the simulator and in the model a damaged record now excuses only itself.
+- **Covered by**: `test/storage/damage.test.ts` > "one flipped bit, whichever it is, never costs an event without the operator's
+  word", `test/cli/programs.test.ts` > "is refused by every program", and `npm run tla -- --skip refuse-damage`, which
+  prints this story.
+
+## B15 - REAL: a second accident destroyed what the first one had left
+- **Found by**: doing it twice.
+- **Counterexample**: a loss at record 1, new events, a snapshot after event 10, and a loss at record 1 again. The second
+  `snap-000000000010.json.stale` took the place of the first one, the only copy of those events' effect.
+- **Root cause**: `rename` replaces a file that has the new name already.
+- **Fix**: a file that is set aside gets a name that is free (D63).
+- **Covered by**: `test/storage/damage.test.ts` > "a second accident at the same place does not replace what was kept in the
+  first one".
+
+## B16 - REAL: the state of one history with the events of another
+- **Found by**: asking what happens if somebody does the right thing after an accident and puts a good copy of the log back.
+- **Counterexample**: a loss is accepted, the market goes on and writes a snapshot after event 16, and then the old log with all
+  its 1000 events is put back. Recovery started from the snapshot, which belongs to the new history, and applied events 17 to
+  1000 of the old one. Nothing was wrong with any file, so nobody was told.
+- **Root cause**: a snapshot only said after which event it was made, not after which events. B4 was about the same confusion.
+- **Fix**: a snapshot has a checksum over the log that it was made from (D63).
+- **Covered by**: `test/storage/damage.test.ts` > "a snapshot of another history is not used, although it is whole and not ahead: the
+  state is the one of the log".
+
+## B17 - REAL: two programs could have the same market open
+- **Found by**: starting a second server through a symbolic link, with another `TMPDIR`, through a mount, and in other namespaces.
+- **Counterexample**: both servers ran and confirmed orders. The log had every number twice, and the next start kept the events
+  before the first double one. `recover` did not even ask: it worked on the files of a running server, and in a long loop it once
+  cut off what that server was just writing.
+- **Root cause**: the lock was made from the text of the path and lay in the folder for temporary files.
+- **Fix**: a lock of the operating system on a file in the directory, for every program that may change a market (D64).
+- **Covered by**: `test/server/lock.test.ts` > "another name for the directory does not help, and neither does another place for
+  temporary files (B17)" and `test/cli/programs.test.ts` > "while a server runs, no other program gets its market, not even through
+  a link; after a kill the next one does".
+
+## B18 - REAL: after a crash two servers could take the old lock over together
+- **Found by**: killing a server and starting two at the same moment, many times.
+- **Root cause**: a killed server leaves its socket file behind. Both found it, both saw that nobody answers, and the second one
+  deleted the fresh socket file of the first one. Every lock that has to be cleaned up has this problem.
+- **Fix**: the new lock is never cleaned up (D64).
+- **Covered by**: `test/server/lock.test.ts` > "if two servers start at the same moment after one was killed, one of them gets the
+  market (B18)".
+
+## B19 - REAL: a server whose log was deleted went on in an empty file
+- **Found by**: deleting `log.ndjson` while the server runs, and placing one more order.
+- **Effect**: the order was confirmed as event 11 and was the only one in the new file. The next start found no market.
+- **Root cause**: the file was opened for every record with a flag that makes it if it is not there.
+- **Fix**: the writer never makes the file, and it writes only if the file is exactly as long as it left it (D64).
+- **Covered by**: `test/storage/nodeFs.test.ts` > "a server whose log is deleted or changed stops at the next command, and does not
+  write to it (B19)".
+
+## B20 - REAL: the copy of a cut-off end was trusted before its name was on the disk
+A bug in the first version of the fix for B14. It was found before that was committed.
+- **Found by**: `npm run sim -- --seeds 500`, seed 16, with the new check that a power cut can't take away what recovery has cut off.
+- **Shrunk steps**: a damaged record, an accepted loss whose fsync of the directory fails, and another try that is cut short, too.
+- **Root cause**: the second try found the copy that the first one had made, and did not make another one. But the name of the
+  file was not durable yet. The log was cut, and a power cut at that moment would have taken the only copy.
+- **Fix**: a copy that is there already is fsynced again, with its directory, before the log is cut.
+- **Covered by**: `test/storage/damage.test.ts` > "no byte is ever gone, and the next recovery comes to the same end", which stops a
+  recovery before every single step, and `npm run tla -- --skip fsync-kept-end`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

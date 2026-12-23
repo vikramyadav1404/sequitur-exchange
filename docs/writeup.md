@@ -105,7 +105,7 @@ can't happen. [The notes](mutation-notes.md) say for each one why it can stay.
 The exchange can be stopped at any moment, also by a power cut, and must come back with the right state.
 [How that works](../README.md#how-recovery-works) in short: every event goes to the log before it is applied, every log record has a
 checksum, and from time to time the whole state is written to a snapshot file. After a restart, recovery
-takes the longest undamaged part of the log and the newest snapshot that fits it.
+cuts off a last write that was not finished, takes the newest snapshot that fits the log, and replays the rest.
 
 The first tests did one bad thing at a time: [cut the log at every position](../test/storage/durability.test.ts "truncating the log at every offset recovers exactly the state of a prefix"), [change one character](../test/storage/durability.test.ts "any changed character is caught by the checksum or the parser"), [lose
 everything that was not yet on the disk](../test/storage/durability.test.ts "a crash loses at most what the durability policy allows"). They all passed, and there were still five bugs.
@@ -120,7 +120,7 @@ Most of them needed several bad things in the right order. [My favourite](../BUG
 ```mermaid
 flowchart TD
   A["events 1 to 10 are in the log,<br/>a snapshot holds the state after event 10"] --> B["record 6 is damaged"]
-  B --> C["restart: recovery keeps events 1 to 5<br/>and skips the snapshot, it is ahead of the log"]
+  B --> C["restart: the log is cut to events 1 to 5,<br/>and the snapshot is skipped, it is ahead of the log"]
   C --> D["new events 6 to 10 arrive"]
   D --> E["restart: the snapshot says 10, the log has 10,<br/>the snapshot's hash is right"]
   E --> F["recovery loads the state of events<br/>that are not in the log any more"]
@@ -128,6 +128,13 @@ flowchart TD
 
 The hash shows that a file has not changed. It does not show that the file belongs to this history. Now a
 snapshot that is ahead of the log is [renamed at once and never used again](../test/storage/durability.test.ts "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it").
+
+The story has a worse mistake in it, and for a long time I did not see it, because every check was green. Look at the second box
+again: one record is damaged, and then events 7 to 10 are gone as well, although nothing was wrong with them. That was
+[bug 14](../BUG_DIARY.md#b14---real-one-damaged-record-deleted-every-good-record-behind-it). The simulator and the model both
+had a rule that a damaged record excuses all the records after it. I had written that rule by looking at what the code does. Now
+[one flipped bit never costs an event](../test/storage/damage.test.ts "one flipped bit, whichever it is, never costs an event without the operator's word")
+unless somebody decides so: the exchange refuses such a log, changes nothing, and says what is still good.
 
 A simulator tries many orders of events, but not all of them. For that there is [a TLA+ model](tla.md) of the log,
 the snapshots and recovery (`npm run tla`). It is much smaller than the code, and within its bounds the

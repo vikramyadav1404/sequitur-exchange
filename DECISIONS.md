@@ -343,6 +343,8 @@ and `filled` (lifecycle counts) are not in the hash but make the restored book i
 Written as temp -> fsync -> rename -> fsync dir, so a crash leaves either no new snapshot or a complete one.
 
 ## D41 - Recovery: longest valid log prefix + newest trusted snapshot
+(D63 changes what happens at a bad record: only a write that was not finished is still cut off without being asked.)
+
 Scan the log; stop at the first torn, corrupt (checksum/parse) or out-of-sequence record and cut the
 file there (so new appends start from a clean end). Use the newest snapshot that decodes and is not
 beyond that prefix; replay the rest. The guarantee, checked by fault-injection properties: the
@@ -479,7 +481,7 @@ The simulator found four cases where each part did its job but a promise was bro
   know about them, so neither `batch:N` nor a snapshot would have flushed them.
 - **The log's name is durable before the first event**, also when the process that created the file died
   before its directory fsync.
-- **A snapshot beyond the valid log is set aside**: `recover()` renames it to `<name>.stale`. The log
+- **A snapshot beyond the valid log is set aside** (since D63 only when a loss is accepted): `recover()` renames it to `<name>.stale`. The log
   goes on along another history from the cut, and once it was long enough the old snapshot was accepted
   again and gave a wrong state. It is renamed and not deleted, because after a damaged log it may be the
   only copy of those events' effect. Its seq is read from the file name, so an unreadable snapshot is set
@@ -636,7 +638,7 @@ before, with one exchange per tab.
 - **One server per market.** Two servers on one directory would both append to its log, and recovery would drop everything
   after the first double seq. A server therefore holds a local address (a named pipe or a socket file) that is made from
   the path of its directory. The operating system frees it when the process ends, also after a crash, which a file with a
-  process id does not do.
+  process id does not do. (That was not enough: D64 adds a lock on a file in the directory.)
 - **After a disk error the process ends**, because the exchange must not go on (D49). The next start recovers.
 - **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
   connected, so that the log does not grow for nobody. It is quiet in an auction.
@@ -666,7 +668,7 @@ cut a newer log at the first new record and deleted good events.
   damaged; this reader just does not know it. Recovery then throws `UnknownRecordError` and changes no file: it does not
   cut the log, sets no snapshot aside and does not fsync. The commands print the reason in one line.
 - **Everything else is as before.** A record with a wrong checksum or without one (v1, v2) and a record out of order are
-  damage, and the log ends before them.
+  damage, and the log ends before them. (D63 changes what recovery does then.)
 - **What this asks of later formats**: every record has to end with the same checksum as today.
 - It helps from this version on. The versions before it still cut such a log, and their server keeps its market in
   `data/live`. So the server now has a folder of its own, `data/market`, and going back to an older version does no harm.
@@ -738,3 +740,69 @@ for the operator, and what it costs. No server code belongs to it.
   go through the operator's guide step by step in the model (`test/machines/design.test.ts`). What it says about calls, files
   and costs is not checked by anything.
 - What it says about Raft, PostgreSQL and etcd's library is only what their own pages say; the links are in the document.
+
+## D63 - Recovery refuses a damaged log and keeps what it cuts off (extends D40, D41 and D49)
+Recovery took the first bad record for the end of the log and deleted everything behind it. That is right after a crash, when
+the last write may be half done. But one flipped bit in an old record did the same: all later events were cut out of the
+file, although they were undamaged and confirmed, and the server only said how many events it had (BUG_DIARY B14).
+- **What a crash can leave is known** (`src/storage/logEnd.ts`). The writer appends a record with one write, and with
+  `per-event` it fsyncs it before the next one. So behind the last good record there can be one record that is not complete:
+  its end is missing, or a whole sector of it never got to the disk and reads as zeros. Nobody was told that this command
+  counts. Only this is cut off without being asked.
+- **Everything else is damage**: a whole line that can't be read, a second line behind it, a good record with the wrong
+  number, zeros in a part of a sector. It was complete once, so it was durable, and so was everything before the next write.
+- **A snapshot ahead of the log is damage, too**, and so is a log that is gone while snapshots are there. The log is always
+  flushed before a snapshot (D40), so the snapshot proves that the log had these events.
+- **Then recovery throws `DamagedLogError` and changes no file.** The message names the bad record, the good ones behind it,
+  the newest good snapshot, and what can be done. The programs print it and end with exit code 2.
+- **Only the operator can give events up.** `npm run recover -- <dir> --accept-loss` does what recovery did before. The server
+  has no such option.
+- **Nothing is destroyed.** What is cut off the log is first copied byte for byte to `log.cut-<number of its first record>`,
+  and the copy is durable before the log is cut. If the log has changed since it was read, it is not cut. A file that was set
+  aside in an earlier accident is never replaced; the new one gets another name (B15).
+- **A snapshot names its log.** The field `log` is a checksum over all records up to its event. If somebody puts another log
+  next to it, for example a good copy from a backup after a loss was accepted, the snapshot is not used. Before, recovery
+  mixed the state of one history with the later events of the other, without a word (B16). Snapshots without the field are
+  still read. Older versions do not know it, so they skip such a snapshot and replay the whole log.
+- **If in doubt, refuse.** With `batch:N` or `none` several records can be on their way to the disk at once. A file system
+  that writes the later ones first would leave something that looks like damage, and the market asks although nothing was
+  lost that was promised. A wrong alarm costs a question, a wrong cut costs events.
+- **What can't be told apart.** If the last sector of the log is wiped and what is missing would fit into one record, it looks
+  like a write that did not get to the disk. Up to three short records fit into the longest one. They are cut off, and the
+  start says so. No system with a single copy can do better; a second machine could (D62).
+- **Rejected**: leave the bad record out and go on (later events can depend on it, so that would invent a history); go on from
+  a good snapshot behind the damage (its state is right, but every browser and `replay` start at the first event, D58).
+
+The rule about sectors and the copy before the cut are also how etcd treats its log
+([`isTornEntry`](https://github.com/etcd-io/etcd/blob/main/server/storage/wal/decoder.go),
+[`Repair`](https://github.com/etcd-io/etcd/blob/main/server/storage/wal/repair.go)). What every step takes for granted about the
+operating system is in [docs/storage.md](docs/storage.md).
+
+## D64 - One program per market: a lock of the operating system in its directory (extends D58)
+The lock of D58 was a local address made from the path of the directory and, on Linux and macOS, from the folder for
+temporary files. A second server got the same market through a link, a mount, another `TMPDIR` or another container, and
+`recover` and `simulate --dir` did not ask for the lock at all (B17). After a crash two servers that started at the same moment
+could both take the old address over (B18).
+- **The lock is now on the file `market.lock` in the directory** (`src/storage/lockFile.ts`). The kernel ties it to the file and
+  not to a name, and takes it back when the process ends, however it ends. The file stays there, empty, and is never deleted,
+  so nobody can clean up the lock of somebody else.
+- **SQLite takes it, because Node has no function for such a lock.** An exclusive transaction that is never finished holds an
+  fcntl lock on Linux and macOS, and LockFileEx on Windows. `node:sqlite` is a part of Node, so this is no new dependency.
+  (Node 24.0 prints a warning that it is experimental; a current 24 and 26 do not.)
+- **Every program that may change a market takes it first**: `serve`, `recover` and `simulate --dir`. So nothing can repair a
+  market while a server has it.
+- **The old address is still taken as well.** Versions from before this one look only there.
+- **The log has to have one name.** If `log.ndjson` is a link, or there is a second hard link to it, another directory could
+  have a lock of its own for the same log. Such a market is not opened.
+- **The writer looks before it writes.** It knows how long the log has to be. If the file has another length or is gone, the
+  exchange stops and writes nothing. This finds what no lock can keep out: an older version, an editor, a network drive
+  whose locks do not work, or a second server after somebody has deleted `market.lock`. Before, a deleted log was made
+  anew, and the next order was confirmed as the only event in it (B19).
+
+| Rejected | Why |
+|---|---|
+| A file with a process id | stays behind after a crash; whoever removes an old one can remove a new one; in two containers the same number is two processes |
+| An address made from the device and the number of the directory | on Linux it exists only in one network namespace, so two containers do not see each other; elsewhere it needs a folder that all processes share |
+| The program `flock` on a descriptor of ours | works on Linux, but Windows does not have it, and a small container may not either |
+| A native module | a dependency that has to be compiled |
+| Only the check of the length | finds the second writer when it writes, but not a recovery next to a server |

@@ -116,26 +116,42 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | ID | Rule | Checked by |
 |---|---|---|
 | D1 | Every v3 record carries a CRC-32 of its text; any changed character is detected (D38) | `test/storage/durability.test.ts` > "any changed character is caught by the checksum or the parser" |
-| D2 | Recovery keeps the longest valid prefix: stops at a torn, corrupt or out-of-sequence record (D41) | `test/storage/durability.test.ts` > "stops at a torn (partial) record, a corrupt record or a seq gap" |
+| D2 | The scan of the log finds the longest valid prefix: it stops at a torn, corrupt or out-of-sequence record (D41) | `test/storage/durability.test.ts` > "stops at a torn (partial) record, a corrupt record or a seq gap" |
 | D3 | per-event makes each event durable before it is applied; batch(N) every N; none only on flush (D39) | `test/storage/durability.test.ts` > "per-event: every append is durable before it returns" |
 | D4 | An fsync error is thrown (fatal), not retried (D39) | `test/storage/durability.test.ts` > "an fsync error is thrown (fatal), not retried" |
 | D5 | Snapshots are written temp -> fsync -> rename -> fsync dir; temp files are never used (D40) | `test/storage/durability.test.ts` > "is written as temp -> fsync -> rename -> fsync dir; temp files are never used" |
-| D6 | A snapshot whose hash does not match, or that is ahead of the log, is skipped (D40, D41) | `test/storage/durability.test.ts` > "a snapshot ahead of the (cut) log is not trusted" |
+| D6 | A snapshot that is ahead of the log is never used: the market is refused, and after an accepted loss it is set aside (D41, D63) | `test/storage/durability.test.ts` > "a snapshot ahead of the (cut) log is not trusted" |
 | D7 | Recovery = newest valid snapshot + log suffix (D41) | `test/storage/durability.test.ts` > "an intact directory recovers the full state, from the latest snapshot plus the log suffix" |
 | D8 | A crash between append and apply: the logged event is applied on recovery | `test/storage/durability.test.ts` > "crash between append and apply: the logged event is applied on recovery" |
 | D9 | Cutting the log at every offset recovers exactly the state of a prefix (property) | `test/storage/durability.test.ts` > "truncating the log at every offset recovers exactly the state of a prefix" |
 | D10 | Corrupting the log or a snapshot recovers a prefix (property) | `test/storage/durability.test.ts` > "corrupting one character of the log or of a snapshot (seeded offsets) recovers a prefix" |
 | D11 | A crash loses at most what the durability policy allows (property) | `test/storage/durability.test.ts` > "a crash loses at most what the durability policy allows" |
-| D12 | Recovery never throws on damaged data, whatever the log holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
+| D12 | An end of the log that is one line without its newline never stops a start, whatever it holds (property) | `test/storage/durability.test.ts` > "recovery never throws, whatever bytes the log holds" |
 | D13 | After any error the exchange refuses all work until it is reopened (D49) | `test/storage/durability.test.ts` > "after a failed fsync the exchange refuses everything until it is reopened" |
 | D14 | Everything recovery returns is durable, so a restart never adds to what a power cut can lose (D49) | `test/storage/durability.test.ts` > "batch(3): events that a restart brought back are durable, so the next power cut loses at most 2" |
 | D15 | The log's name is durable before the first event is accepted (D49) | `test/storage/durability.test.ts` > "the log's own name is durable even if the process that created it died before the directory fsync" |
-| D16 | A snapshot beyond the valid log is renamed to .stale and never used again (D49) | `test/storage/durability.test.ts` > "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it" |
+| D16 | After an accepted loss a snapshot beyond the valid log is renamed to .stale and never used again (D49, D63) | `test/storage/durability.test.ts` > "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it" |
 | D17 | A snapshot with changed owners or filled quantities is rejected (D50) | `test/storage/durability.test.ts` > "a snapshot with a changed owner or filled quantity is rejected; an unknown field is rejected" |
 | D18 | Snapshots without detailsHash (written before D50) still load | `test/storage/durability.test.ts` > "a snapshot from before D50, without detailsHash, still loads" |
 | D19 | A snapshot whose content is from another seq than its name says is skipped (D49) | `test/storage/durability.test.ts` > "a snapshot whose content is from another seq than its name says is skipped" |
 | D20 | The durable exchange works the same on the real file system | `test/storage/nodeFs.test.ts` > "runs, recovers from a snapshot, and sets a snapshot beyond a torn log aside" |
 | D21 | A record with the right checksum that this version does not know is not damage: recovery refuses the log and changes no file (property) (D59) | `test/storage/durability.test.ts` > "recovery refuses only a whole record that it does not know, and then it changes nothing (D59)" |
+| D22 | One flipped bit in a log, whichever it is, is refused, and no file is changed (D63) | `test/storage/damage.test.ts` > "one flipped bit, whichever it is, never costs an event without the operator's word" |
+| D23 | A write that a crash has cut short can end at any character, or miss whole sectors; it is not taken for damage (D63) | `test/storage/logEnd.test.ts` > "can read as zeros where a whole sector is missing: all of it, its end or its beginning" |
+| D24 | More than one line, more than one record can have, zeros in a part of a sector, and a damaged newline are damage (D63) | `test/storage/logEnd.test.ts` > "more than one line, more than one record can have, or zeros over many records" |
+| D25 | A log that has lost its end, or is gone, is refused if a snapshot shows it (D63) | `test/storage/damage.test.ts` > "a log that has lost its end, exactly between two records" |
+| D26 | Missing and double records are refused (D63) | `test/storage/damage.test.ts` > "a missing record, and records that are there twice, as from two writers" |
+| D27 | The refusal says what is wrong, what is still good and what can be done (D63) | `test/storage/damage.test.ts` > "says what is wrong, what is still good and what can be done" |
+| D28 | What recovery cuts off the log is in a file of its own first, byte for byte, at every moment of a recovery that is cut short (D63) | `test/storage/damage.test.ts` > "no byte is ever gone, and the next recovery comes to the same end" |
+| D29 | The same on the real file system, also for bytes that are no text (D63) | `test/storage/nodeFs.test.ts` > "a damaged log is kept byte for byte, and the old one can be put together again" |
+| D30 | Nothing that was set aside is ever replaced (D63) | `test/storage/damage.test.ts` > "a second accident at the same place does not replace what was kept in the first one" |
+| D31 | A log that changes while recovery reads it is not cut (D63) | `test/storage/damage.test.ts` > "a log that changes while recovery reads it is not cut" |
+| D32 | A snapshot is only used with the log that it was made from (D63) | `test/storage/damage.test.ts` > "a snapshot of another history is not used, although it is whole and not ahead: the state is the one of the log" |
+| D33 | The log writer stops before it writes if somebody else has changed or deleted the log (D64) | `test/storage/nodeFs.test.ts` > "a server whose log is deleted or changed stops at the next command, and does not write to it (B19)" |
+| D34 | Of two writers of one log the first one goes on and the other one stops (D64) | `test/storage/damage.test.ts` > "the first one to write wins; the other one stops before it writes anything" |
+| D35 | The names of new directories are durable, too (D49) | `test/storage/nodeFsCalls.test.ts` > "mkdir makes the name of every new directory durable, from the top one down, and does nothing for one that is there" |
+| D36 | The lock file keeps every other process out, under whatever name, and is free when its holder is killed (D64) | `test/storage/lockFile.test.ts` > "the lock of another process counts, under whatever name the file is reached, and ends when that process is killed" |
+| D37 | The lock stays for as long as the process runs, and a lock that can't be taken is an error (D64) | `test/storage/lockFile.test.ts` > "anything but a busy lock is an error: another content, a folder, a missing folder" |
 
 ## Simulation rules (D48)
 
@@ -152,6 +168,9 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S9 | Without one step of recovery the simulator finds bug B4, B5 or B6 again | `test/sim/brokenDisk.test.ts` > "B4: an old snapshot comes back and gives the state of other events" |
 | S10 | On such a disk only that one step has no effect | `test/sim/brokenDisk.test.ts` > "only that one step has no effect: everything else works as before" |
 | S11 | A run uses the disk that it is given | `test/sim/brokenDisk.test.ts` > "is the one that the exchange uses, so a caller can look at it after every step" |
+| S12 | The simulator finds a damaged log that is opened without a word (D63) | `test/sim/simulator.test.ts` > "a damaged log that is opened without a word (BUG_DIARY B14), wherever the damage is" |
+| S13 | It finds a refusal without a reason, and one that changes a file (D63) | `test/sim/simulator.test.ts` > "a log that is refused although nothing has damaged it" |
+| S14 | It finds an end that was cut off and not kept (D63) | `test/sim/simulator.test.ts` > "an end that is cut off and not kept, or kept under a name that a power cut takes away" |
 
 ## Real market data rules (LOBSTER, D52, D53, D56)
 
@@ -189,10 +208,12 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | ID | Rule | Checked by |
 |---|---|---|
 | T1 | While the exchange is ready, its state is exactly the events of the log | `spec/Recovery.tla` > "StateIsTheLog" |
-| T2 | The events that the durability policy promised survive a power cut; all of them survive the death of the process | `spec/Recovery.tla` > "PromiseKept" |
+| T2 | The events that the durability policy promised survive a power cut, all of them survive the death of the process, and a damaged record costs only itself until a loss is accepted | `spec/Recovery.tla` > "PromiseKept" |
 | T3 | After a power cut no snapshot is ahead of the log | `spec/Recovery.tla` > "NoSnapshotAhead" |
 | T4 | A torn or damaged record is never applied | `spec/Recovery.tla` > "NoGarbageApplied" |
 | T5 | A file under a real snapshot name is complete | `spec/Recovery.tla` > "SnapshotsAreWhole" |
+| T8 | A crash alone never makes a start refuse the log (D63) | `spec/Recovery.tla` > "RefusesOnlyDamage" |
+| T9 | What is cut off the log is in another file that survives a power cut (D63) | `spec/Recovery.tla` > "CutIsKept" |
 | T6 | Every action of the model maps to code that exists | `test/tla.test.ts` > "docs/tla.md maps every action to functions that exist" |
 | T7 | Each step in `spec/variants.json` breaks an invariant when it is left out, and a test of the real code covers the same step | `test/tla.test.ts` > "every step that can be left out breaks an invariant of the model and has a test of the real code" |
 
@@ -300,6 +321,12 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N14 | A client that has gone does not wait any more | `test/server/http.test.ts` > "a client that goes away does not wait any more" |
 | N15 | After a disk error nothing is accepted until the market is opened again (D49) | `test/server/market.test.ts` > "after a disk error nothing is accepted until the market is opened again" |
 | N16 | Only one server at a time can have a market; the lock of a killed one does not count | `test/server/lock.test.ts` > "only one server at a time can have a market, and two markets do not disturb each other" |
+| N34 | That is so under every name of the directory and with every folder for temporary files (D64) | `test/server/lock.test.ts` > "another name for the directory does not help, and neither does another place for temporary files (B17)" |
+| N35 | A market whose log has a second name is not opened (D64) | `test/server/lock.test.ts` > "a market whose log is a link, or has a second hard link, is not opened: the other name could be in another market (B17)" |
+| N36 | Of two servers that start at the same moment after a crash one gets the market (D64) | `test/server/lock.test.ts` > "if two servers start at the same moment after one was killed, one of them gets the market (B18)" |
+| N37 | `serve`, `recover` and `simulate --dir` keep each other out, as real processes (D64) | `test/cli/programs.test.ts` > "while a server runs, no other program gets its market, not even through a link; after a kill the next one does" |
+| N38 | They all refuse a damaged market with a message and exit code 2; `recover --accept-loss` goes on (D63) | `test/cli/programs.test.ts` > "is refused by every program, with a message and without a change; --accept-loss goes on and keeps what it cuts off" |
+| N39 | The server says what recovery has cut off or not used (D63) | `test/cli/programs.test.ts` > "a write that was cut short does not stop the server; it says what it has cut off" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

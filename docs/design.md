@@ -168,15 +168,19 @@ Modelled on HKEX's closing auction session (D42, D43). Phase state:
 - `DurableExchange`: append to the log, fsync per the policy (`per-event`, `batch:N`, `none`, D39),
   then apply; every N events write a snapshot (temp -> fsync -> rename -> fsync dir, D40). A failed
   fsync stops the exchange.
-- `recover(dir)` (D41): keep the longest valid log prefix (cut at the first torn, corrupt or
-  out-of-sequence record), load the newest snapshot that verifies and is not beyond that prefix,
-  replay the rest. Fault-injection properties check that the result is always the state after some
+- `recover(dir)` (D41, D63): find the longest valid log prefix and look at what is behind it (`logEnd.ts`). A write that a crash
+  has cut short is copied to `log.cut-<seq>` and cut off. Anything else is damage, and so is a snapshot ahead of the log: recovery
+  throws `DamagedLogError` and changes no file, unless it is called with `acceptLoss`. Then load the newest snapshot that verifies
+  and belongs to this log, and replay the rest. Fault-injection properties check that the result is always the state after some
   log prefix, with its hash. A record with the right checksum that this version can't read is not cut: recovery throws
   and changes no file (D59).
 - A restart keeps the promises too (D49): any error stops the exchange until it is reopened; recovery
-  fsyncs the log and the directory before the exchange goes on; a snapshot beyond the valid log is
+  fsyncs the log and the directory before the exchange goes on; after an accepted loss a snapshot beyond the valid log is
   renamed to `<name>.stale`, because the log goes on along another history. `owners` and `filled` in a
-  snapshot have their own hash (D50).
+  snapshot have their own hash (D50), and `log` is a checksum over the log up to the snapshot (D63).
+- One program per market (D64): `lockFile.ts` holds a kernel lock on `market.lock`, through an SQLite transaction that is never
+  finished. `FileLogWriter` knows how long the log is and writes only to a file of exactly this length.
+- What all of this takes for granted about disks and systems, and what to do with a damaged market: [storage.md](storage.md).
 
 ## 8. Positions and PnL
 
@@ -218,7 +222,7 @@ book and the other properties are for.
 - `sender.ts`: the sender's side of an order (D60). Sends a command with one ref, again after a pause as long as nothing is
   known for sure, and decides what an answer means. It gets the network and the clock from its caller, so the tests give it
   a network that loses, repeats and delays.
-- `names.ts`: tokens. `lock.ts`: only one server per directory. `folder.ts`: the directory if none is given. `house.ts`: the
+- `names.ts`: tokens. `lock.ts`: only one program per market (D64). `folder.ts`: the directory if none is given. `house.ts`: the
   two traders of the server.
 
 One order, from click to the other screens: `POST /api/orders` -> checks -> append to the log -> fsync -> engine -> the

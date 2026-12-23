@@ -46,7 +46,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
-| Durability and crash recovery | fsync policy, atomic snapshots, recovery to the longest valid log prefix | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41 |
+| Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
 | Model of three machines | a design that is not built ([docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
@@ -57,7 +57,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
 | Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
-| Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes | `npm run serve`, then open `http://localhost:8080` in two windows | D58 |
+| Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes; a kernel lock lets only one program have a market | `npm run serve`, then open `http://localhost:8080` in two windows | D58, D64 |
 | Web app | trade, amend, cancel, change the market phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
 
 ## Design
@@ -266,22 +266,28 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
    fsync the directory. A snapshot holds the canonical state, its SHA-256 hash and the sequence
    number it belongs to. The log is flushed before a snapshot, so a snapshot is never ahead of the log.
 3. **Recovery** (`npm run recover -- <dir>`, also run by `DurableExchange.open`):
-   - scan the log and keep its longest valid prefix - stop at the first record that is torn (no
-     newline), fails its checksum, does not parse, or is out of sequence - and cut the file there;
-   - rename every snapshot beyond that prefix to `<name>.stale`: the log goes on along another history
-     from here, so such a snapshot must not look usable later;
+   - before it, the programs take the lock of the market, so that no second one works on the same files;
+   - scan the log up to the first record that is torn (no newline), fails its checksum, does not parse, or is out of sequence;
+   - look at what is behind the last good record. A crash can leave one write there that was not finished, and nobody was told
+     that this command counts. It is copied to `log.cut-<seq>` and then cut off;
+   - anything else was complete once and is damaged now, and so is a log that ends before its newest snapshot. **Then recovery
+     changes nothing and does not open the market.** It says where the damage is and what is still good;
    - fsync the log and the directory, so everything that was just read is really on the disk;
-   - take the newest remaining snapshot that decodes and whose hashes match its content (older ones are
-     tried if the newest is bad);
-   - replay the log records after the snapshot.
+   - take the newest snapshot that decodes, whose hashes match its content and that belongs to this log (older ones are
+     tried if the newest is bad), and replay the log records after it.
+4. **After damage** somebody has to decide, because confirmed events are at stake: put a good copy of the log back, or go on
+   without everything after the damage with `npm run recover -- <dir> --accept-loss`. What that cuts off is kept, too, and
+   later snapshots are renamed to `<name>.stale`: the log goes on along another history from here, so they must not
+   look usable later. [docs/storage.md](docs/storage.md) has the steps, and what all of this takes for granted about the
+   operating system and the disk.
 
-   The result is always the exact state after some prefix of the log, with the matching hash.
-   Recovery never throws on bad data and never invents events. A record that is not damaged (its checksum is right) but
-   that this version does not know comes from a newer one: then recovery refuses the log and changes no file, instead of
-   cutting off good events. A TLA+ model of these steps is in
-   [docs/tla.md](docs/tla.md). Fault-injection tests check the code by
-   cutting the log at every offset, flipping characters in the log and in snapshots, and simulating
-   power cuts on an in-memory file system that keeps only fsynced data.
+The result is always the exact state after some prefix of the log, with the matching hash. Recovery never invents events, and
+never leaves one out without a word. A record that is not damaged (its checksum is right) but that this version does not know
+comes from a newer one: then recovery refuses the log and changes no file, instead of cutting off good events.
+
+A TLA+ model of these steps is in [docs/tla.md](docs/tla.md). Fault-injection tests check the code by cutting the log at every
+offset, flipping every bit of a small log, stopping a recovery before each of its steps, and simulating power cuts on an
+in-memory file system that keeps only fsynced data.
 
 ## How the simulator works
 
@@ -304,7 +310,9 @@ simulate` is something else: it only writes a sample workload to a log.
    on the disk. No acknowledged event may be missing with `per-event`, at most the last N-1 with `batch:N`,
    and none under any policy if the process died without a power cut or if a snapshot or an earlier
    restart had already covered it. After a power cut no snapshot may be
-   ahead of the log, and after a failed fsync the exchange must refuse to go on.
+   ahead of the log, and after a failed fsync the exchange must refuse to go on. A log with a damaged record must be refused
+   without a change; the simulator then accepts the loss, as an operator would. Every other log must be opened. What a restart
+   cuts off the log must be in another file that survives the next power cut.
 4. **When a seed fails**, the simulator drops steps from its plan as long as it still fails, then prints the
    steps that are left with what happened at each one, and the command that runs the seed again:
    `npm run sim -- --seed <seed> --steps <steps> --trace`.
@@ -364,11 +372,13 @@ One market for everybody who opens the page. The server is the durable exchange 
 5. **Names**: whoever takes a name first has it. The answer is a token (an HMAC of the name) that later requests carry.
    There are no passwords.
 6. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
-   Try it: kill it while you trade, and start it again.
-7. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
+   Try it: kill it while you trade, and start it again. If the market is damaged, the server says so and does not start.
+7. **One program per market.** The server holds a lock of the operating system on a file in the directory of the market. A
+   second server, `recover` and `simulate --dir` stop there, whatever name they use for the directory. (D64)
+8. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
    alone finds a market. They are seeded, and their orders are in the log like all others. `npm run serve -- --no-house`
    leaves them out, so that they do not take an order that was meant for somebody else.
-8. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
+9. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
    [docs/three-machines.md](docs/three-machines.md) is a design for three machines, and `npm run machines` checks its rules in
    a model. It is not built. (D61, D62)
 
@@ -400,12 +410,13 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Auction | worked uncross examples, a brute-force reference uncross with its own tie-break code, properties (maximum volume, nobody filled beyond their limit, at most one partial fill per side, book not crossed after the uncross), seeded random close pinned against an independent RNG | A | `npx vitest run test/auction` |
 | Log and versions | exact round trip, append-only writes, bad lines reported with line numbers, v1/v2/v3 logs load (CRC mismatches: see durability) | G | `npx vitest run test/log` |
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
-| Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, flipped bytes in the log and snapshots, failed fsyncs | D | `npx vitest run test/storage` |
+| Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, every flipped bit of a log, flipped bytes in snapshots, failed fsyncs, a recovery that is stopped before every step; and the kernel lock with real processes | D | `npx vitest run test/storage` |
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
 | Three machines (a model) | all situations within bounds, with all rules and without each single one; the search itself is compared with a slow and simple one, and the design document with the model | Q | `npx vitest run test/machines` or `npm run machines` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
 | The whole engine, against another language | the sample log and seeded random logs (all log versions, very large numbers, damaged records) replayed by this engine and by the OCaml one with both of its books: every output, every state hash and the final state must be the same bytes | O | `npm run ocaml:diff` |
+| The programs themselves | `serve`, `recover` and `simulate --dir` as real processes: the lock, a damaged market, exit codes and messages | N | `npx vitest run test/cli/programs.test.ts` |
 | Live server | real HTTP requests; generated commands of several traders with clients that ask at any time, get events twice, and see the server lose its power: every client must end with the server's state | N | `npx vitest run test/server` |
 | Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
 | Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
@@ -500,8 +511,8 @@ directly. The live site is built and deployed by `.github/workflows/pages.yml` o
   by one lot, and verify then fails at the first checkpoint after it. You can also load your own log
   and checkpoint files.
 - **Crash test**: run a seed of the simulator and step through its orders, power cuts, failed fsyncs and flipped
-  bits, with the log and the snapshots on the simulated disk after every step. Undo one fix in recovery (B4, B5 or
-  B6), and the same simulator finds the bug again and shortens it to a few steps. (D57)
+  bits, with the log and the snapshots on the simulated disk after every step, and what a restart would do with them now. Undo
+  one fix in recovery (B4, B5 or B6), and the same simulator finds the bug again and shortens it to a few steps. (D57)
 - **Real data**: rebuild the book from a LOBSTER file pair, next to the published book, row by row. It starts with the
   hand-written example; you can choose two real files, which are read in the browser tab only.
 
@@ -520,7 +531,8 @@ limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7
 around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found by the OCaml engine;
 B10: the LOBSTER reader and times with too many digits, found by the first real file; B11: recovery cut a log that a
 newer version had written; B12, B13: a double click that gave two orders, and a page that was older than its server, both
-found in a browser) and bugs planted on purpose to check that the tests catch them, each with the minimal
+found in a browser; B14 to B20: a damaged log that lost its good records, too, histories that got mixed, and two programs on one
+market) and bugs planted on purpose to check that the tests catch them, each with the minimal
 failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
@@ -558,8 +570,12 @@ incoming order, U = order ids accepted so far.
 - **Feeds by diffing the book**: the L3 feed, like L2, compares the book before and after each event
   by order id instead of translating outputs, so an order that lost its place is simply Removed then
   Added. Simpler to trust, more work per event. (D16, D36)
-- **A checksum per log record**: CRC-32 over the record's exact text catches any changed character
-  and lets recovery cut the log at the first bad record. (D38)
+- **A checksum per log record**: CRC-32 over the record's exact text catches any changed character, so recovery can tell a
+  damaged record from a write that was not finished. (D38, D63)
+- **Refuse a damaged log instead of cutting it**: a market that asks before it starts is a nuisance; one that starts without
+  a part of its confirmed orders is worse. (D63)
+- **The lock that SQLite takes instead of a native module**: Node has no function for a lock on a file, but its built-in SQLite
+  uses one on every system. (D64)
 - **Stop on a failed fsync instead of retrying**: after a failed fsync the data may already be gone,
   so a retry could report success for lost data. (D39)
 - **Snapshot + log replay for recovery**: a snapshot holds the canonical state and its hash and is
@@ -591,6 +607,10 @@ incoming order, U = order ids accepted so far.
 - The market is on one machine: one log file, and snapshots in the same directory. If the disk dies, the market is gone.
   A design for three machines exists only on paper and as a model ([docs/three-machines.md](docs/three-machines.md), D62).
   The model is checked within small bounds, and it says nothing about code (D61).
+- A damaged log can't be repaired here, only refused or cut. The market can't go on from a good snapshot behind the damage either,
+  because every browser replays the log from its first event (D63).
+- The market lock was tried on Linux only. On a network drive, or between a virtual machine and its host, it may not hold; then
+  the second writer is only noticed when it writes ([docs/storage.md](docs/storage.md)).
 - A failed fsync stops the exchange. After a failed fsync some kernels drop the unwritten data but still show it to
   readers; reopening without a reboot then trusts data that is not on the disk (D49).
 - The TLA+ model is checked within small bounds (events, power cuts, process deaths), and that the code does what the
@@ -624,7 +644,7 @@ src/auction/      trading phases, price band, random close, uncross
 src/risk/         pre-trade risk gate
 src/sequencer/    sequencer, clocks
 src/log/          NDJSON event log writer/reader, CRC-32
-src/storage/      FileSystem interface (Node and in-memory), snapshots, recovery
+src/storage/      FileSystem interface (Node and in-memory), snapshots, recovery, the lock on a file
 src/exchange/     live run and durable run: sequencer -> log -> engine
 src/replay/       replay, state hash, checkpoints
 src/marketdata/   L2 and L3 feed publishers and clients
@@ -638,7 +658,7 @@ src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve, m
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, mutation notes, the TLA+ model, the OCaml engine, the design for three machines
+docs/             design notes, storage for operators, mutation notes, the TLA+ model, the OCaml engine, the design for three machines
 spec/             TLA+ model of recovery
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/

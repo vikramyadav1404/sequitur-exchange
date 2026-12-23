@@ -1,0 +1,99 @@
+# Storage: the files of a market, and what they rely on
+
+How recovery works is in the [README](../README.md#how-recovery-works), why it works like that in D37 to D41, D49, D63 and D64 of
+[DECISIONS.md](../DECISIONS.md). This page is for somebody who runs a market: which files there are, what to do if a
+market does not open, and what the code takes for granted about the operating system and the disk.
+
+## The files in a market directory
+
+| File | What it is | May it be deleted? |
+|---|---|---|
+| `log.ndjson` | the event log, the truth about the market | never |
+| `snap-<seq>.json` | the state after event `<seq>`, to start faster | yes, while nothing has the market open; the start then replays more |
+| `*.tmp`, `names.key.part` | a file that was not finished when the process ended | yes, while nothing has the market open |
+| `log.cut-<seq>` | what recovery has cut off the log; `<seq>` is the number of the first record in it | when nobody needs it any more |
+| `snap-<seq>.json.stale` | a snapshot that was ahead of the log when a loss was accepted | when nobody needs it any more |
+| `market.lock` | the lock of the program that has the market open; it is always empty | no: see [the lock](#one-program-per-market) |
+| `names.key` | the key for the names of the traders | no: all traders would lose their names |
+
+A second file of the same kind has a number in its name, for example `log.cut-000000000010.2`. Nothing is ever replaced.
+
+## What recovery finds, and what it does
+
+| Behind the last good record of the log | Can a crash leave it? | What happens |
+|---|---|---|
+| nothing | yes | the market opens |
+| one record without its end | yes | it is copied to `log.cut-<seq>` and cut off, the market opens and says so |
+| one record with a whole sector that reads as zeros | yes | the same |
+| a whole line that can't be read, also if it is the last one | no | refused |
+| several lines, good or not | no | refused |
+| a good record with the wrong number (one is missing, or there twice) | no | refused |
+| a record of a newer version, with the right checksum | - | refused (D59); accepting a loss does not help |
+
+And whatever the log looks like: if there is a snapshot that is ahead of it, or if it is gone and there is a snapshot, the market
+is refused. A snapshot that can't be used, but is not ahead of the log, is named and left where it is, and an older one or the whole log
+is used instead.
+
+## If a market is refused
+
+Nothing has been changed, so there is no hurry.
+
+1. Copy the whole directory to another place first.
+2. Read the message. It says where the damage is, how many good records are behind it and which snapshot is still good.
+3. **Is there a good copy of the log**, for example a backup? Put it in the place of `log.ndjson`. It may be older than the
+   damaged one. Then the later events are missing, and the market is refused again as long as there is a snapshot of them; go on
+   with step 4. A snapshot from another history does no harm: it names the log that it belongs to, and is not used.
+4. **If there is none**, `npm run recover -- <dir> --accept-loss` goes on after the last good record before the damage. All
+   later events do not count any more, also the undamaged ones, and the next event gets the number of the first one that was
+   lost. So this is a decision about confirmed orders, and not a repair.
+
+The old log can always be put together again. If the damage was at record 10:
+
+```bash
+head -n 9 log.ndjson > old.ndjson && cat log.cut-000000000010 >> old.ndjson
+```
+
+`npm run replay -- <file>` reads a log, also the one of a running market, and never changes anything.
+
+## One program per market
+
+`serve`, `recover` and `simulate --dir` take the lock on `market.lock` before they read anything else, and keep it until they end.
+If another program has it, they say so and stop with exit code 2. Deleting the file does not help against that message: it only
+makes it possible to open the market twice. (If that happens, the first program that writes wins, and the other one stops at
+its next command, before it writes.) After a crash there is nothing to clean up.
+
+## What is taken for granted
+
+All of this was tried on Linux with ext4 only: with real processes, `kill -9`, links, mounts, namespaces like the ones of a second
+container, a full disk, and system calls that were made to fail. No power was cut. Windows and macOS were not tried. What stands
+here about them was read, and "?" means that nobody has looked it up.
+
+| Assumption | Who needs it | Linux | macOS | Windows | If it is wrong |
+|---|---|---|---|---|---|
+| What `fsync` has confirmed survives a power cut | everything | yes, if the disk does not lie about its cache | Node asks for `F_FULLFSYNC`, and for less if the disk can't do that | `FlushFileBuffers` | confirmed events can be lost. The start notices a gap, but an end that is missing only if there is a snapshot of it |
+| `fsync` of a directory makes the names in it durable | the log's name, snapshots, `log.cut-*` | yes | ? | there is no such call, `fsyncDir` does nothing (D49) | after a power cut a new file can be missing, also a new log |
+| `rename` replaces a file as a whole | snapshots, `log.cut-*` | yes | ? | not promised | a half file under a real name; a snapshot shows it by its hash |
+| A sector of 512 bytes is written as a whole or not at all | telling an unfinished write from damage | usual | usual | usual | a start is refused although nothing was lost |
+| Bytes that were not written read as zeros | the same | yes | ? | ? | the same |
+| With `batch:N` and `none`, later records do not get to the disk before earlier ones | the same | usual | ? | ? | a start is refused although nothing was lost that was promised |
+| A lock ends with its process | the market lock | yes (fcntl) | yes (fcntl) | yes (LockFileEx), but it can take a moment, so a start waits for up to a second | the next start is refused |
+| Nobody in the same process opens and closes `market.lock` in another way | the market lock | needed | needed | not needed | the lock is gone without a sign |
+| The directory is on a local disk | the market lock, `fsync` | with NFS it depends on the server | the same | the same | two servers. The check of the length finds the second one when it writes |
+| One kernel sees all programs | the market lock | also for containers on one machine | not from inside a virtual machine | not from inside a virtual machine, as with WSL 2 | the same |
+
+Where this comes from: [fcntl locks on Linux](https://man7.org/linux/man-pages/man2/fcntl_locking.2.html),
+[LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex),
+[locking in SQLite](https://www.sqlite.org/lockingv3.html) and
+[how to corrupt an SQLite database](https://www.sqlite.org/howtocorrupt.html), which is about locks, links and deleted files as much
+as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.html), and
+[fsync in Node's library](https://raw.githubusercontent.com/libuv/libuv/v1.x/src/unix/fs.c).
+
+## What is not covered
+
+- **A disk that dies.** There is one copy. A backup has to be on another disk, and the design for three machines is not built (D62).
+- **A sector at the very end of the log that is wiped**, if what is missing would fit into one record: it looks like an unfinished
+  write, and is cut off with a note.
+- **Somebody who changes the files on purpose.** The checksums have no key.
+- **Pages that the system drops after a failed fsync** and still shows until the next reboot (D49).
+- **A log that is too long for one string of JavaScript**, and an event with more outputs than one call can take as arguments: such a
+  market can't be opened. The files are whole, and nothing is changed.
