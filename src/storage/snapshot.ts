@@ -30,6 +30,8 @@ import { createHash } from "node:crypto";
 
 const NAME = /^snap-(\d{12})\.json$/;
 export const snapshotName = (lastSeq: number): string => `snap-${String(lastSeq).padStart(12, "0")}.json`;
+/** The lastSeq in a snapshot file name (as listed by `listSnapshots`). */
+export const snapshotSeq = (name: string): number => Number(name.slice("snap-".length, -".json".length));
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 

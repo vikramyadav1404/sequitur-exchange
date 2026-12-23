@@ -11,7 +11,7 @@ import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, recover } from "../../src/storage/recovery.js";
-import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
+import { decodeSnapshot, encodeSnapshot, listSnapshots, snapshotName, snapshotSeq, writeSnapshot } from "../../src/storage/snapshot.js";
 import type { EngineCommand, RiskConfig, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, engineCommandsArb, propParams } from "../gen/commands.js";
 import { amend, buy, cancel, postSell, sell, who } from "../support/builders.js";
@@ -324,6 +324,49 @@ describe("promises that broke around a restart (D49, D50)", () => {
     fs.failNextFsync = true;
     expect(() => ex.snapshot()).toThrow("injected fsync failure");
     expect(() => ex.submit(buy(2, 100, 1))).toThrow("the exchange stopped after an error");
+  });
+
+  it("a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it", () => {
+    const fs = new MemoryFileSystem();
+    const first = open(fs, { ...perEvent, snapshotEvery: 2 });
+    first.submit(buy(1, 100, 1));
+    first.submit(buy(2, 101, 2)); // writes snapshot 2
+    fs.corrupt(LOG, 10, "#"); // the log is cut to nothing, so event 2 will be another one
+    const second = open(fs);
+    expect(second.recovered.skippedSnapshots).toEqual([`${snapshotName(2)}: lastSeq 2 is beyond the log (0 events)`]);
+    second.submit(buy(3, 90, 3));
+    second.submit(buy(4, 91, 4));
+    fs.crash();
+    expect(fs.list(DIR)).toEqual([LOG_NAME, `${snapshotName(2)}.stale`]);
+    const r = recover(fs, DIR);
+    expect(r.from).toBe("empty");
+    expect(stateHash(r.state)).toBe(stateHash(second.current()));
+  });
+
+  it("a damaged snapshot beyond the log is set aside as well, and without a log every snapshot is", () => {
+    const { fs } = runDurable([buy(1, 100, 1), buy(2, 100, 1), buy(3, 100, 1)], { snapshotEvery: 1 });
+    fs.corrupt(`${DIR}/${snapshotName(3)}`, 40, "#");
+    fs.truncate(LOG, (fs.read(LOG) as string).indexOf("\n") + 1);
+    expect(recover(fs, DIR).from).toBe(snapshotName(1));
+    expect(listSnapshots(fs, DIR)).toEqual([snapshotName(1)]);
+    fs.remove(LOG);
+    expect(recover(fs, DIR).state.lastSeq).toBe(0);
+    fs.crash();
+    expect(listSnapshots(fs, DIR)).toEqual([]);
+  });
+
+  it("only names of exactly the snapshot form are listed", () => {
+    const fs = new MemoryFileSystem();
+    for (const n of [`old-${snapshotName(9)}`, `${snapshotName(8)}.stale`, snapshotName(7), "snap-1.json"]) fs.create(`${DIR}/${n}`);
+    expect(listSnapshots(fs, DIR)).toEqual([snapshotName(7)]);
+    expect(snapshotSeq(snapshotName(120))).toBe(120);
+  });
+
+  it("a snapshot whose content is from another seq than its name says is skipped", () => {
+    const { fs } = runDurable([buy(1, 100, 1), buy(2, 100, 1), buy(3, 100, 1)], { snapshotEvery: 2 });
+    fs.rename(`${DIR}/${snapshotName(2)}`, `${DIR}/${snapshotName(3)}`);
+    const r = recover(fs, DIR);
+    expect([r.from, r.state.lastSeq, r.skippedSnapshots]).toEqual(["empty", 3, [`${snapshotName(3)}: holds lastSeq 2`]]);
   });
 });
 
