@@ -684,7 +684,8 @@ code {
 }
 .events li {
   display: grid;
-  grid-template-columns: 40px 1fr auto;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
   gap: 10px;
   align-items: center;
   padding: 6px 0;
