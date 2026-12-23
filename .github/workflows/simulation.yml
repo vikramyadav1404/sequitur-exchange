@@ -1,0 +1,30 @@
+name: Simulation
+# Many seeds of the durable exchange simulator. A small fixed range runs in ci.yml on every push;
+# start this one by hand from the Actions tab. A failing seed is printed with the command to rerun it.
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: First seed
+        default: "1000"
+      seeds:
+        description: How many seeds
+        default: "20000"
+      steps:
+        description: Steps per seed
+        default: "400"
+jobs:
+  sim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run sim -- --start "$START" --seeds "$SEEDS" --steps "$STEPS"
+        env:
+          START: ${{ inputs.start }}
+          SEEDS: ${{ inputs.seeds }}
+          STEPS: ${{ inputs.steps }}
