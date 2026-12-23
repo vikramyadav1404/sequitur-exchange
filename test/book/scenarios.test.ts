@@ -16,7 +16,7 @@ import {
   sell,
 } from "../support/builders.js";
 
-describe.each(BOOKS)("%s book — limit + cancel scenarios", (_name, makeBook) => {
+describe.each(BOOKS)("%s book - limit + cancel scenarios", (_name, makeBook) => {
   it("1. empty book renders as empty", () => {
     expect(render(makeBook())).toMatchInlineSnapshot(`"(empty book)"`);
   });

@@ -18,7 +18,7 @@
 
 ### Reference book (`src/reference/referenceBook.ts`)
 One array of resting orders, each with an arrival counter. To match, it filters the opposite side
-and sorts it by (price, arrival) every time. Cost per match is O(R log R) — deliberately naive,
+and sorts it by (price, arrival) every time. Cost per match is O(R log R) - deliberately naive,
 because its job is to be obviously right.
 
 ### Real book (`src/book/orderBook.ts`)
@@ -111,9 +111,9 @@ the replay property test (and the purity scan) would fail.
 - `seq` is the feed's own gap-free counter; `eventSeq` links back to the engine event. A separate
   counter is needed because many events (rejects, unknown cancels) publish nothing.
 - L2 updates come from diffing the aggregated book before and after each event: every level whose
-  total changed is published. Trades come first (fill order), then L2 updates, bids best → worst,
-  then asks best → worst. No order ids are published.
-- The client keeps its own price → qty maps, built from the feed only. If a message's `seq` is not
+  total changed is published. Trades come first (fill order), then L2 updates, bids best -> worst,
+  then asks best -> worst. No order ids are published.
+- The client keeps its own price -> qty maps, built from the feed only. If a message's `seq` is not
   `lastSeq + 1` (lost or duplicated), it reports the gap and goes stale.
 - Property: after every event, the client's L2 book equals the engine's book aggregated to L2.
 - During the closing auction the L2 feed also publishes `Indicative { price, volume, imbalance,

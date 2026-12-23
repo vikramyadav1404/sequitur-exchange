@@ -1,4 +1,4 @@
-// REFERENCE BOOK — the "obviously correct" oracle.
+// REFERENCE BOOK - the "obviously correct" oracle.
 //
 // It must NEVER be optimised. Its only job is to be so simple that it is clearly right,
 // so the real book (src/book/orderBook.ts) can be tested against it.

@@ -556,4 +556,4 @@ web/              browser app (Vite + React) on top of src/
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).

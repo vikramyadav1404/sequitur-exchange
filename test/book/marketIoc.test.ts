@@ -18,7 +18,7 @@ import {
   sell,
 } from "../support/builders.js";
 
-describe.each(BOOKS)("%s book — market + IOC scenarios", (_name, makeBook) => {
+describe.each(BOOKS)("%s book - market + IOC scenarios", (_name, makeBook) => {
   it("1. market order on an empty book is accepted, then fully cancelled", () => {
     const book = makeBook();
     expect(book.apply(marketBuy(1, 5))).toEqual([accepted(1), cancelled(1, 5)]);

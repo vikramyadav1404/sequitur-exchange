@@ -11,7 +11,7 @@ Three kinds of entries, always labelled:
 How to add an entry when a property fails:
 1. Copy the "Minimal command sequence" and the `PROP_SEED=... PROP_PATH=...` line from the failure.
 2. Reproduce: `PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop`
-3. Write: counterexample · root cause · fix · which test now covers it.
+3. Write: counterexample - root cause - fix - which test now covers it.
 
 When the simulator fails, it prints the shrunk steps and the command that runs the same seed again.
 
