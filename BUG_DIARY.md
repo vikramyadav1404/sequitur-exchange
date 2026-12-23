@@ -140,9 +140,9 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Found by**: the first run on a real file (D56).
 - **Counterexample**: a time like `34200.100000000004` (this number is invented).
 - **Effect**: the row was reported as unreadable and left out, so the rebuilt book differed there and the run
-  stopped, in the first hour of the day.
+  stopped, in the first hour of trading.
 - **Root cause**: the description of the format goes down to nanoseconds, so the reader allowed 9 decimals. A few
-  times in the file have more. They look like what is left when a program keeps the time as a float.
+  timestamps in the file have more. They look like what is left when a program keeps the time as a float.
 - **Why no test had noticed**: the writer that makes the test files followed the same description.
 - **Fix**: `parseTime()` rounds to the nearest nanosecond, with whole numbers only. The writer of the test files now
   gives every second row such a time.

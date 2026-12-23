@@ -154,13 +154,13 @@ the log. A replay therefore [closes at the same event](../test/auction/rules.tes
 
 ## Somebody else's data
 
-All of this used data that my own code had made, so it contained only what I had thought of. LOBSTER has free samples
+Everything so far was tested with data that my own code had made, so it contained only what I had thought of. LOBSTER has free samples
 of real NASDAQ days: one file with every order, cancel and execution, and one with the best levels of the book after
 each of them. [An adapter](../src/adapters/lobsterRebuild.ts) rebuilds the book from the first file and compares it with the second one after every
 row.
 
-It had passed [all tests with generated files](../test/adapters/lobster.prop.test.ts "a file with little depth that starts in the middle of a run matches on every row"). The first real file stopped it in the first hour of the day: a few
-times had [more digits than the format has](../BUG_DIARY.md#b10---real-the-lobster-reader-refused-times-with-more-than-9-decimals). My generated files never did, because I had written them from the same
+It had passed [all tests with generated files](../test/adapters/lobster.prop.test.ts "a file with little depth that starts in the middle of a run matches on every row"). The first real file stopped it in the first hour of trading: a few
+timestamps had [more digits than the format allows](../BUG_DIARY.md#b10---real-the-lobster-reader-refused-times-with-more-than-9-decimals). My generated files never did, because I had written them from the same
 description of the format as the reader. With that fixed, the book is right after every row of the day.
 [How to run it](../README.md#real-market-data) with the free sample is in the README.
 

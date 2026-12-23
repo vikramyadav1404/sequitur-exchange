@@ -2,7 +2,7 @@
 // Format documentation: https://php.lobsterdata.com/info/DataStructure.php
 //
 // Message file, 6 columns: time, type, order id, size, price, direction
-//   time       seconds after midnight, up to 9 decimals; a few times in real files have more (B10)
+//   time       seconds after midnight, up to 9 decimals; real files have a few with more (B10)
 //   type       1 new limit order        2 partial cancel          3 delete
 //              4 execution of a visible order   5 execution of a hidden order
 //              6 cross trade            7 trading halt (price -1 halted, 0 quoting again, 1 trading again)
