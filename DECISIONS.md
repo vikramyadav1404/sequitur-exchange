@@ -616,6 +616,12 @@ Two more pages, on the same code as the commands:
   its checksums. The server's state hashes show that a replica is right. A real exchange sends feeds instead (D16, D36) and
   hides who trades; here everybody sees everything, and a client that joins has to replay the whole log. If that becomes too
   long, it could start from a snapshot, as recovery does (D41).
+- **A long poll, not WebSocket or server-sent events.** Node has no WebSocket server of its own, so that would be the first
+  runtime dependency. Server-sent events do not get through Cloudflare's quick tunnels, the easiest way to show a server on
+  one's own computer to somebody else. A long poll is an ordinary request, and because it names the client's last event, a
+  broken connection needs no special care. Events that happen while an answer is on its way come together in the next one.
+  What it costs: a request per client and event, and one open connection per page. Over HTTP/1.1 a browser opens at most six
+  connections to one address, so a seventh window of the same browser finds no server.
 - **The checksum in the request** proves that the client's last event is an event of this log. If the directory was replaced
   or lost its end, the client is told so and starts again from 0.
 - **The server checks only what the engine can't know**: whose name it is, whose order it is (D19), and how many commands

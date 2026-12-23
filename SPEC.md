@@ -292,11 +292,17 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N9 | Only the operator can change the phase or the risk limits | `test/server/market.test.ts` > "only the operator can change the phase or the limits" |
 | N10 | What the server refuses is not in the log and uses up no id | `test/server/market.test.ts` > "what is not a valid command is refused and is not in the log" |
 | N11 | The number of commands of one trader is limited, for each trader alone | `test/server/market.test.ts` > "a trader can send some commands at once and then so many a second; the house is not limited" |
+| N12 | Two traders on two connections trade with each other, and both have the server's state | `test/server/http.test.ts` > "two traders on two connections trade with each other, and both have the server's state" |
+| N13 | A client that has everything gets the next event as soon as it happens | `test/server/http.test.ts` > "a client that has everything waits, and gets the next event as soon as it happens" |
+| N14 | A client that has gone does not wait any more | `test/server/http.test.ts` > "a client that goes away does not wait any more" |
 | N15 | After a disk error nothing is accepted until the market is opened again (D49) | `test/server/market.test.ts` > "after a disk error nothing is accepted until the market is opened again" |
+| N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |
 | N20 | The key of the tokens is written completely or not at all | `test/server/market.test.ts` > "a power cut while the key is written leaves the whole key or none" |
+| N21 | The number of clients that wait at a time is limited | `test/server/http.test.ts` > "only so many clients can wait at a time" |
 | N22 | The ones who wait are told when another trader comes | `test/server/market.test.ts` > "the ones who wait are told when somebody comes, but not that somebody is still there" |
+| N23 | A client that does not know how many traders there are, for example after a lost connection, gets an answer at once | `test/server/http.test.ts` > "the answer also comes at once if the client does not know how many traders there are" |
 
 ## Documentation
 
