@@ -155,7 +155,7 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Found by**: trying the next field of the log on a copy, and then opening that log with the version before it.
 - **Counterexample**: a log of ten events, where the records from the fifth on have one more field, each with the right
   checksum. The older version opened it, kept four events and cut the file there.
-- **Effect**: whoever goes back to an older version loses everything that the newer one has written.
+- **Effect**: whoever goes back to an older version loses everything from the first such record on.
 - **Root cause**: recovery knew two kinds of records, good and damaged. A record that the reader does not know was
   damaged to it, although its checksum said that it is exactly what somebody wrote.
 - **Fix**: the scan says when it stopped at a record with the right checksum. Recovery then throws and changes no file
@@ -175,7 +175,7 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 ## B13 - REAL: a page that was older than its server asked for the whole log, over and over
 - **Found by**: leaving a page open, putting a newer server in the place of the old one, and counting the requests.
 - **Effect**: the page could not read the new kind of line, started again with an empty copy, came to the same line, and so on
-  without a pause. The trader saw a market that flickered, and the server got request after request.
+  without a pause, for as long as it was open.
 - **Root cause**: "this copy can't go on" was always answered with a new copy. That helps if the server has another log now,
   but not if the page is what does not fit.
 - **Fix**: if the second copy fails at the same event, the page stops and asks to be loaded again (D60).

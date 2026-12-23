@@ -515,11 +515,12 @@ npm run dev
 
 ## Bug diary
 
-Real bugs the tests found (B1: the log reader crashed on a command type named like an inherited property; B2: a
+Real bugs that were found (B1: the log reader crashed on a command type named like an inherited property; B2: a
 limit order that traded on arrival rested in the wrong lifecycle state; B3 to B7: durability promises that broke
 around a restart, found by the simulator; B8 and B9: the auction with numbers near 2^53, found by the OCaml engine;
 B10: the LOBSTER reader and times with too many digits, found by the first real file; B11: recovery cut a log that a
-newer version had written) and bugs planted on purpose to check that the tests catch them, each with the minimal
+newer version had written; B12, B13: a double click that gave two orders, and a page that was older than its server, both
+found in a browser) and bugs planted on purpose to check that the tests catch them, each with the minimal
 failing sequence and the fix: [BUG_DIARY.md](BUG_DIARY.md).
 
 ## Tradeoffs and rejected alternatives
