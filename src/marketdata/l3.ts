@@ -9,9 +9,10 @@
 // (amend to a new price, or more qty) is Removed then Added, because it lost its place.
 // Built from the book before and after each event, by order id - simple and obviously right.
 
+import { pricesBestFirst, SortedLevels } from "../book/levelIndex.js";
 import { commandSide, fillAggressor } from "../domain/aggressor.js";
 import type { BookSnapshot } from "../domain/book.js";
-import type { OrderId, Output, Price, Qty, SeqNo, SequencedEvent, Side } from "../domain/types.js";
+import { assertNever, type OrderId, type Output, type Price, type Qty, type SeqNo, type SequencedEvent, type Side } from "../domain/types.js";
 import type { L2Book } from "./feed.js";
 
 export type OrderAdded = { readonly type: "OrderAdded"; readonly seq: number; readonly eventSeq: SeqNo; readonly orderId: OrderId; readonly side: Side; readonly price: Price; readonly qty: Qty };
@@ -72,8 +73,8 @@ export type L3Book = {
 
 /** Rebuilds the full order book (ids, FIFO order, qty) from L3 messages only. Goes stale on a gap. */
 export class L3Client {
-  private readonly orders = new Map<OrderId, { side: Side; price: Price; qty: number; arrival: number }>();
-  private arrival = 0;
+  private readonly orders = new Map<OrderId, Resting>();
+  private readonly levels = { Buy: new SortedLevels<Level>("Buy"), Sell: new SortedLevels<Level>("Sell") };
   private lastSeq = 0;
   private gap: string | undefined;
   readonly trades: L3Trade[] = [];
@@ -90,16 +91,17 @@ export class L3Client {
         this.trades.push(msg);
         break;
       case "OrderAdded":
-        this.orders.set(msg.orderId, { side: msg.side, price: msg.price, qty: msg.qty, arrival: this.arrival++ });
+        this.remove(msg.orderId);
+        this.add(msg.orderId, msg.side, msg.price, msg.qty);
         break;
-      case "OrderReduced": {
-        const o = this.orders.get(msg.orderId);
-        if (o !== undefined) o.qty = msg.qty;
+      case "OrderReduced":
+        this.reduce(msg.orderId, msg.qty);
         break;
-      }
       case "OrderRemoved":
-        this.orders.delete(msg.orderId);
+        this.remove(msg.orderId);
         break;
+      default:
+        assertNever(msg);
     }
     return { ok: true };
   }
@@ -108,20 +110,20 @@ export class L3Client {
     return this.gap !== undefined;
   }
 
+  /** One order, if it is in the book. */
+  order(id: OrderId): (L3Order & { readonly side: Side; readonly price: Price }) | undefined {
+    const o = this.orders.get(id);
+    return o === undefined ? undefined : { orderId: id, qty: o.qty, side: o.level.side, price: o.level.price };
+  }
+
+  /** The orders of one level, in arrival (FIFO) order. */
+  ordersAt(side: Side, price: Price): L3Order[] {
+    return [...(this.levels[side].get(price)?.queue ?? [])].map(([orderId, o]) => ({ orderId, qty: o.qty }));
+  }
+
   /** Levels best price first, orders in arrival (FIFO) order. */
   book(): L3Book {
-    const side = (s: Side) => {
-      const levels = new Map<Price, { orderId: OrderId; qty: number; arrival: number }[]>();
-      for (const [orderId, o] of this.orders) {
-        if (o.side !== s) continue;
-        const list = levels.get(o.price) ?? [];
-        list.push({ orderId, qty: o.qty, arrival: o.arrival });
-        levels.set(o.price, list);
-      }
-      return [...levels.entries()]
-        .sort(([a], [b]) => (s === "Buy" ? b - a : a - b))
-        .map(([price, list]) => ({ price, orders: list.sort((x, y) => x.arrival - y.arrival).map((x) => ({ orderId: x.orderId, qty: x.qty as Qty })) }));
-    };
+    const side = (s: Side) => pricesBestFirst(this.levels[s]).map((price) => ({ price, orders: this.ordersAt(s, price) }));
     return { bids: side("Buy"), asks: side("Sell") };
   }
 
@@ -131,7 +133,50 @@ export class L3Client {
     const b = this.book();
     return { bids: agg(b.bids), asks: agg(b.asks) };
   }
+
+  /** The best `n` levels of `l2()`, from totals that are kept up to date: does not visit the orders. */
+  top(n: number): L2Book {
+    const side = (s: Side) => {
+      const out: [Price, number][] = [];
+      this.levels[s].walk((price, level) => out.length < n && (out.push([price, level.total]), true));
+      return out;
+    };
+    return { bids: side("Buy"), asks: side("Sell") };
+  }
+
+  private add(id: OrderId, side: Side, price: Price, qty: Qty): void {
+    let level = this.levels[side].get(price);
+    if (level === undefined) {
+      level = { side, price, queue: new Map(), total: 0 };
+      this.levels[side].add(price, level);
+    }
+    const o = { level, qty };
+    level.queue.set(id, o);
+    level.total += qty;
+    this.orders.set(id, o);
+  }
+
+  private reduce(id: OrderId, qty: Qty): void {
+    const o = this.orders.get(id);
+    if (o === undefined) return; // an order this client never saw
+    o.level.total += qty - o.qty;
+    o.qty = qty; // keeps its place
+  }
+
+  private remove(id: OrderId): void {
+    const o = this.orders.get(id);
+    if (o === undefined) return;
+    const { level } = o;
+    this.orders.delete(id);
+    level.queue.delete(id);
+    level.total -= o.qty;
+    if (level.queue.size === 0) this.levels[level.side].delete(level.price);
+  }
 }
+
+type Resting = { readonly level: Level; qty: Qty };
+/** `queue` is in arrival order, because a Map keeps insertion order. */
+type Level = { readonly side: Side; readonly price: Price; readonly queue: Map<OrderId, Resting>; total: number };
 
 /** The engine's snapshot in L3 form (participant and post-only flag dropped), to compare with L3Client.book(). */
 export function toL3Book(snap: BookSnapshot): L3Book {
