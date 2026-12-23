@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { WITHOUT } from "../../src/machines/cases.js";
-import { allBut, next, RULES, start, type Bounds, type Rule, type World } from "../../src/machines/model.js";
+import { allBut, next, PROMISES, RULES, start, type Bounds, type Rule, type World } from "../../src/machines/model.js";
 import { print, search } from "../../src/machines/search.js";
 import { readText } from "../support/text.js";
 
@@ -14,11 +14,17 @@ describe("docs/three-machines.md", () => {
     expect(doc.split("\n")[2]).toMatch(/^This is a design, and it is not built\./);
   });
 
-  it("has the rules of the model, and for each one the story that the model tells today", () => {
+  // Both in one test, because every search takes a while.
+  it("every rule is needed: without it the promise breaks that SPEC.md names, and the story in the document is the one that the model tells today", () => {
     const parts = doc.split(/^#### /m).slice(1);
     expect(parts.map((p) => p.split("\n")[0])).toEqual(rules.map((r) => `\`${r}\`: ${RULES[r]}`));
+    const spec = [...readText("SPEC.md").matchAll(/^\| Q\d+ \| `(\w+)`: (.+?)(?:\. Without it `(\w+)` breaks)? \|/gm)].map(([, name, text, breaks]) => ({ name, text, breaks }));
+    const promises = Object.entries(PROMISES).map(([name, text]) => ({ name, text, breaks: undefined }));
+    expect(spec).toEqual([...promises, ...rules.map((name) => ({ name, text: RULES[name], breaks: WITHOUT[name].breaks }))]);
+    expect(new Set(rules.map((r) => WITHOUT[r].breaks))).toEqual(new Set(Object.keys(PROMISES))); // so no promise is true whatever happens
     for (const [k, rule] of rules.entries()) {
       const { found } = search(allBut(rule), WITHOUT[rule].max);
+      expect(found?.broken.promise, rule).toBe(WITHOUT[rule].breaks);
       expect(/^```\n([\s\S]*?)\n```$/m.exec(parts[k] ?? "")?.[1], rule).toBe(found === undefined ? undefined : print(found));
     }
   });
@@ -44,7 +50,9 @@ describe("the guide for the operator, step by step in the model", () => {
   const isMain = (w: World): string[] => w.machines.flatMap((m, i) => (m.is === "main" ? [`machine ${i + 1}, period ${m.period}`] : []));
 
   it("the main has burned: after the change its orders go on, and an empty machine takes its place", () => {
-    const w = walk(start(max), "order 1 comes to machine 1", "machine 2 copies from machine 1 (main of period 1) up to line 2", "machine 1 burns", ...change(2, 3, 2, 2));
+    const burning = walk(start(max), "order 1 comes to machine 1", "machine 2 copies from machine 1 (main of period 1) up to line 2", "machine 1 burns");
+    const w = walk(burning, ...change(2, 3, 2, 2)); // machine 2 has more lines, whichever of them he locks first
+    expect(walk(burning, ...change(2, 2, 3, 2))).toEqual(w);
     // Order 1 was on two disks, but nobody had confirmed it. Now it is confirmed together with the first line of the new main.
     const done = walk(w, "machine 3 copies from machine 2 (main of period 2) up to line 3", "machine 2 (main of period 2) confirms up to line 3");
     expect(done.confirmed).toBe("101120");

@@ -80,10 +80,14 @@ export function key(w: World): string {
     const [a, b, c] = order;
     if (plain[a] > plain[b] || plain[b] > plain[c]) continue;
     const name = (i: number): number => order.indexOf(i as 0);
-    const machines = order.map((i) => (w.machines[i]?.is === "main" ? `${plain[i]}:${order.map((h) => w.machines[i]?.has[h]).join("")}` : plain[i]));
-    const changes = w.changes.map((x) => (x === undefined ? "" : `${x.period}${x.locked}${x.sure ? "!" : ""}${x.told.map((t) => `,${name(t.machine)}${t.life}${t.last}${t.lines}`).join("")}>${x.begins.map(name).sort().join("")}`)).sort();
+    const machines = order.map((i) => `${plain[i]}:${order.map((h) => w.machines[i]?.has[h]).join("")}`);
+    const changes = w.changes.map((x) => {
+      if (x === undefined) return "";
+      if ("begins" in x) return `${x.period}>${x.begins.map(name).join("")}`;
+      return `${x.period}${x.locked}${x.sure ? "!" : ""}${x.told.map((t) => `,${name(t.machine)}${t.life}${t.last}${t.lines}`).join("")}`;
+    });
     const late = w.late === undefined ? "" : `${name(w.late.from)}${name(w.late.to)}${w.late.period}${w.late.log}@${w.late.askedAt}`;
-    const text = `${machines.join(" ")}|${changes.join(";")}|${late}`;
+    const text = `${machines.join(" ")}|${changes.sort().join(";")}|${late}`;
     if (best === "" || text < best) best = text;
   }
   return `${best}|${w.confirmed}|${w.confirmedIn}|${w.shown}|${w.sent}${w.burnt}${w.restarts}`;

@@ -65,14 +65,10 @@ type Machine = Saved & {
 };
 /** What a machine has told the operator: who it is, the period of its last line, and how many lines it has. */
 type Told = { readonly machine: number; readonly life: number; readonly last: number; readonly lines: number };
-/** A change of the main: what the operator knows. */
-type Change = {
-  readonly period: number;
-  readonly told: readonly Told[];
-  readonly locked: number;
-  readonly sure: boolean; // the first machine was still the same one after the second lock
-  readonly begins: readonly number[]; // after he has decided: the machine that he tells to begin
-};
+/** A change of the main: what the operator knows until he has decided, and then only the machine that he tells to begin. */
+type Change =
+  | { readonly period: number; readonly told: readonly Told[]; readonly locked: number; readonly sure: boolean }
+  | { readonly period: number; readonly begins: readonly number[] };
 /** An answer of a main to a helper that is still on its way. */
 type Late = Saved & { readonly from: number; readonly to: number; readonly askedAt: string };
 
@@ -88,7 +84,7 @@ export type World = {
   readonly restarts: number;
 };
 
-export type Kind = "order" | "copy" | "slow" | "arrive" | "lose" | "confirm" | "restart" | "save" | "burn" | "replace" | "join" | "operator" | "main";
+export type Kind = "order" | "copy" | "slow" | "arrive" | "lose" | "confirm" | "restart" | "burn" | "replace" | "join" | "operator" | "main";
 export type Broken = { readonly promise: Promised; readonly text: string };
 /** One thing that happens. */
 export type Step = { readonly kind: Kind; readonly text: string; readonly world: World; readonly broken?: Broken | undefined };
@@ -146,12 +142,11 @@ const at = (w: World, i: number): Machine => w.machines[i] as Machine;
 const name = (i: number): string => `machine ${i + 1}`;
 const main = (i: number, period: number): string => `${name(i)} (main of period ${period})`;
 const put = <T>(list: readonly T[], place: number, item: T): readonly T[] => list.map((x, i) => (i === place ? item : x));
-const notMain = (m: Machine): Machine["is"] => (m.is === "main" ? "helper" : m.is);
 
 /** Does this machine take part? */
 const counts = (m: Machine, kept: Kept): boolean => m.is === "main" || m.is === "helper" || (m.is === "empty" && !kept.empty);
 
-/** A machine has something new. It goes to its disk at once, unless the rule `disk` is left out. */
+/** A machine has something new. It goes to its disk at once. Without the rule `disk` it stays in the memory. */
 function set(w: World, kept: Kept, i: number, news: Partial<Machine>): World {
   const m = { ...at(w, i), ...news };
   return { ...w, machines: put(w.machines, i, kept.disk ? { ...m, disk: { period: m.period, log: m.log } } : m) };
@@ -176,8 +171,7 @@ export function* next(w: World, kept: Kept, max: Bounds): Generator<Step> {
 /** An order comes to a main, for the first time or again. The main may be an old one that does not know it. */
 function* takeOrders({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
   for (let order = 1; order <= Math.min(max.orders, w.sent + 1); order++) {
-    const times = orders(m.log).filter((o) => o === String(order)).length;
-    if (kept.number ? times > 0 : times > 1 || orders(w.confirmed).includes(String(order))) continue; // it is there: nothing changes
+    if (orders(kept.number ? m.log : w.confirmed).includes(String(order))) continue; // it is there: nothing changes
     const log = `${m.log}${m.period}${order}`;
     const world = { ...set(w, kept, i, { log }), sent: Math.max(w.sent, order) };
     const text = `order ${order} comes${order <= w.sent ? " again" : ""} to ${main(i, m.period)}, which writes it down as line ${lines(log)}`;
@@ -261,11 +255,9 @@ function show(w: World, log: string): { readonly world: World; readonly broken: 
 
 /** A machine loses its power and starts again as a helper, or it burns together with its disk. */
 function* trouble({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
-  const isSaved = m.disk.log === m.log && m.disk.period === m.period;
-  if (!isSaved) yield { kind: "save", text: `${name(i)} writes to its disk what it has`, world: set(w, { ...kept, disk: true }, i, {}) };
   if (counts(m, kept) && w.restarts < max.restarts) {
-    const world = { ...set(w, kept, i, { ...m.disk, is: notMain(m), has: NONE }), restarts: w.restarts + 1 };
-    yield { kind: "restart", text: `${name(i)} loses its power and starts again${isSaved ? "" : "; what was not on its disk is gone"}`, world };
+    const world = { ...set(w, kept, i, { ...m.disk, is: "helper", has: NONE }), restarts: w.restarts + 1 };
+    yield { kind: "restart", text: `${name(i)} loses its power and starts again${kept.disk ? "" : "; what was only in its memory is gone"}`, world };
   }
   if (w.burnt < max.burnt && w.machines.every((x) => x.is === "main" || x.is === "helper")) {
     const world = { ...set(w, kept, i, { ...NOTHING, disk: NOTHING, is: "burnt", has: NONE }), burnt: w.burnt + 1 };
@@ -297,24 +289,25 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   const step = (kind: Kind, text: string, world: World, to: Change | undefined): Step => ({ kind, text, world: { ...world, changes: put(w.changes, n, to) } });
   const ask = (i: number): Told => ({ machine: i, life: at(w, i).life, last: lastPeriod(at(w, i).log), lines: lines(at(w, i).log) });
   const canLock = (i: number, period: number): boolean => counts(at(w, i), kept) && (at(w, i).period < period || !kept.higher);
-  const lock = (i: number, period: number): World => set(w, kept, i, { is: notMain(at(w, i)), period: Math.max(period, at(w, i).period), has: NONE });
+  const lock = (i: number, period: number): World => set(w, kept, i, { is: "helper", period: Math.max(period, at(w, i).period), has: NONE });
 
   // One operator never takes the same number twice. Two of them, who do not know of each other, can.
   const used = Math.max(...w.machines.map((m) => m.period), ...w.changes.map((c) => c?.period ?? 0));
   for (let period = max.changes === 1 ? used + 1 : 2; period <= max.periods; period++) {
     for (const i of PLACES.filter((p) => canLock(p, period))) {
-      const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false, begins: [] };
+      const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false };
       if (kept.first) yield step("operator", `the operator begins a change to period ${period} and locks ${name(i)}`, lock(i, period), to);
       else yield step("operator", `the operator begins a change to period ${period} and looks at the log of ${name(i)}`, w, to);
     }
   }
   if (change === undefined) return;
-  const { period, told, locked, sure, begins } = change;
+  if ("begins" in change) {
+    for (const i of change.begins) yield* begin(i, change);
+    return;
+  }
+  const { period, told, locked, sure } = change;
   const [one, two] = told as [Told, Told | undefined];
-
-  if (begins.length > 0) {
-    for (const i of begins) yield* begin(i, change);
-  } else if (two === undefined) {
+  if (two === undefined) {
     for (const i of others(one.machine)) {
       if (kept.first && canLock(i, period)) yield step("operator", `the operator locks ${name(i)} for period ${period}, too`, lock(i, period), { ...change, told: [one, ask(i)], locked: 2 });
       if (!kept.first && counts(at(w, i), kept)) yield step("operator", `the operator looks at the log of ${name(i)}, too`, w, { ...change, told: [one, ask(i)] });
@@ -328,7 +321,7 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   } else {
     const better = (kept.newest ? one.last - two.last : 0) || one.lines - two.lines;
     const best = (better > 0 ? [one] : better < 0 ? [two] : [one, two]).map((x) => x.machine);
-    for (const i of best) yield* begin(i, { period, told: [], locked: 0, sure: false, begins: kept.one ? [i] : best });
+    for (const i of best) yield* begin(i, { period, begins: kept.one ? [i] : best });
   }
 
   function* begin(i: number, to: Change): Generator<Step> {

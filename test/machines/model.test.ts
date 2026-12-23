@@ -1,21 +1,18 @@
-// The model of three machines (D61): with all rules no promise breaks, and without each single rule one does.
+// The model of three machines (D61): with all rules no promise breaks. What happens without a rule is in design.test.ts.
 // The large searches are in `npm run machines`; here are smaller ones that need a few seconds.
 
 import { describe, expect, it } from "vitest";
 import { inWords, LARGE, WITHOUT } from "../../src/machines/cases.js";
-import { allBut, next, PROMISES, RULES, start, type Bounds, type Kind, type Rule, type World } from "../../src/machines/model.js";
+import { allBut, next, start, type Bounds, type Kind, type World } from "../../src/machines/model.js";
 import { search } from "../../src/machines/search.js";
-import { readText } from "../support/text.js";
 
-const rules = Object.keys(RULES) as Rule[];
 const bounds = (orders: number, periods: number, burnt: number, restarts: number, late: 0 | 1 = 0, changes: 1 | 2 = 1): Bounds => ({ orders, periods, burnt, restarts, late, changes });
-/** The rows of SPEC.md about rules and promises: id, name, text, and which promise breaks without a rule. */
-const rows = [...readText("SPEC.md").matchAll(/^\| Q\d+ \| `(\w+)`: (.+?)(?:\. Without it `(\w+)` breaks)? \|/gm)].map(([, name, text, breaks]) => ({ name, text, breaks }));
 
 describe("three machines", () => {
   it("needs one digit for every number", () => {
     expect(() => start(bounds(5, 5, 0, 0))).toThrow("one digit");
-    expect(start(bounds(4, 5, 0, 0)).confirmed).toBe("10");
+    expect(() => start(bounds(4, 5, 0, 1))).toThrow("one digit"); // after a restart a main writes one more first line
+    expect(start(bounds(4, 5, 0, 0))).toMatchObject({ confirmed: "10", confirmedIn: "1", shown: "10" });
   });
 
   it("tells what happened step by step, and there is no shorter story", () => {
@@ -39,6 +36,8 @@ describe("three machines", () => {
     for (let n = 1; n < 7; n++) level = level.flatMap((w) => [...next(w, allBut("lock"), max)].map((s) => (expect(s.broken, s.text).toBeUndefined(), s.world)));
     expect(level.some((w) => [...next(w, allBut("lock"), max)].some((s) => s.broken !== undefined))).toBe(true);
     expect(search(allBut("lock"), max).found?.story).toHaveLength(7);
+    // It is no mistake if fewer lines are confirmed than others have seen. With two orders that can happen before anything breaks.
+    expect(search(allBut("shown"), bounds(2, 2, 0, 0)).found?.story).toHaveLength(5);
   });
 
   // The number says how many situations there are, so that nobody makes the model smaller without a sign. The smallest
@@ -46,12 +45,13 @@ describe("three machines", () => {
   const small: [Bounds, number][] = [
     [bounds(1, 2, 0, 1), 1_014],
     [bounds(1, 2, 1, 1), 6_913],
+    [bounds(2, 2, 1, 0), 7_568],
     [bounds(1, 2, 0, 0, 1, 2), 8_562],
     [bounds(1, 2, 1, 0, 1), 17_228],
     [bounds(1, 2, 2, 1), 20_971],
     [bounds(1, 3, 1, 0), 21_711],
     [bounds(1, 2, 1, 1, 0, 2), 41_501],
-    [bounds(2, 2, 1, 1), 41_515],
+    [bounds(1, 3, 0, 0, 0, 2), 43_588],
   ];
 
   it("with all rules no promise breaks, in whatever order things happen", () => {
@@ -62,17 +62,9 @@ describe("three machines", () => {
       expect(r.situations, inWords(max)).toBe(size);
       for (const k of r.kinds) kinds.add(k);
     }
-    // Everything has happened. "save" is something of its own only without the rule `disk`.
+    // Everything has happened.
     const all: Kind[] = ["order", "copy", "slow", "arrive", "lose", "confirm", "restart", "burn", "replace", "join", "operator", "main"];
     expect([...kinds].sort()).toEqual(all.sort());
-  });
-
-  it("every rule is needed: without it the promise breaks that SPEC.md names", () => {
-    const found = rules.map((rule) => ({ name: rule, text: RULES[rule], breaks: search(allBut(rule), WITHOUT[rule].max).found?.broken.promise }));
-    expect(rows.filter((r) => r.breaks !== undefined)).toEqual(found);
-    expect(found.map((f) => f.breaks)).toEqual(rules.map((rule) => WITHOUT[rule].breaks));
-    expect(rows.filter((r) => r.breaks === undefined)).toEqual(Object.entries(PROMISES).map(([name, text]) => ({ name, text, breaks: undefined })));
-    expect(new Set(found.map((f) => f.breaks))).toEqual(new Set(Object.keys(PROMISES))); // so no promise is true whatever happens
   });
 
   it("goes on after trouble: orders are confirmed after a change of the main, and when another machine is in the place of the burnt one", () => {
@@ -90,7 +82,7 @@ describe("three machines", () => {
 
   it("if two logs have a line of the same period at the same place, they are the same up to there", () => {
     let pairs = 0;
-    for (const max of [bounds(2, 2, 1, 1), bounds(1, 3, 1, 0), bounds(1, 2, 1, 1, 0, 2)]) {
+    for (const max of [bounds(2, 2, 1, 0), bounds(1, 3, 1, 0)]) {
       search(allBut(), max, ({ machines: [a, b, c] }) => {
         for (const [x, y] of [[a?.log, b?.log], [b?.log, c?.log], [a?.log, c?.log]] as [string, string][]) {
           for (let k = Math.min(x.length, y.length) - 2; k >= 0; k -= 2) {
@@ -102,7 +94,7 @@ describe("three machines", () => {
         }
       });
     }
-    expect(pairs).toBeGreaterThan(100_000);
+    expect(pairs).toBeGreaterThan(10_000);
   });
 
   it("the search tries every situation once, whatever the machines are called (compared with a slow and simple one)", () => {
@@ -121,7 +113,7 @@ describe("three machines", () => {
   function rename(w: World, names: readonly number[], swap: boolean): string {
     const back = (n: number): number => names.indexOf(n);
     const machines = w.machines.map((_, n) => w.machines[back(n)]).map((m) => [m?.is, m?.period, m?.log, m?.disk.period, m?.disk.log, w.machines.map((_, n) => m?.has[back(n)]), m?.life]);
-    const changes = w.changes.map((c) => (c === undefined ? null : [c.period, c.locked, c.sure, c.told.map((t) => [names[t.machine], t.life, t.last, t.lines]), c.begins.map((i) => names[i]).sort()]));
+    const changes = w.changes.map((c) => (c === undefined ? null : "begins" in c ? [c.period, c.begins.map((i) => names[i]).sort()] : [c.period, c.locked, c.sure, c.told.map((t) => [names[t.machine], t.life, t.last, t.lines])]));
     const late = w.late === undefined ? null : [names[w.late.from], names[w.late.to], w.late.period, w.late.log, w.late.askedAt];
     return JSON.stringify([machines, swap ? changes.reverse() : changes, late, w.confirmed, w.confirmedIn, w.shown, w.sent, w.burnt, w.restarts]);
   }

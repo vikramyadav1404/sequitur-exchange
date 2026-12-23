@@ -185,7 +185,7 @@ What a machine says counts only if it still knows it after a power cut. That goe
  1. order 1 comes to machine 1 (main of period 1), which writes it down as line 2
  2. machine 2 copies from machine 1 (main of period 1) up to line 2 and says so
  3. machine 1 (main of period 1) confirms up to line 2: a second machine has said that it has that
- 4. machine 1 loses its power and starts again; what was not on its disk is gone
+ 4. machine 1 loses its power and starts again; what was only in its memory is gone
  5. the operator begins a change to period 2 and locks machine 1
  6. the operator locks machine 3 for period 2, too
  7. the operator asks machine 1 again: it is still the same machine
