@@ -304,3 +304,42 @@ Remaining, **equivalent** or unreachable:
 | `lobsterRebuild.ts` `followView` | `undefined` checks of the last level | a side with N filled levels has a last level |
 | `l3.ts` publisher | `n.side !== w.side` | an order never changes its side |
 | `l3.ts` client | `"Sell"` -> `""` | the level index only asks "is it Buy?" |
+
+## OCaml engine: `ocaml/core`, `ocaml/log`
+
+`npm run ocaml:mutants` (D55): one change of the text at a time; first the random logs with both books, then the
+OCaml tests. Most changes are noticed by the random logs alone.
+
+**Gaps** found and fixed:
+- A market order in the auction whose id was already used: a wrong reject reason was not noticed. The random logs
+  repeat ids only for limit orders. New story B8, in both languages.
+- The reader's limits (`bandPercent` 0 and 101, the largest seed), JSON words cut short, a number at the end of the
+  text, `\u` with capital hex digits: now in `ocaml/test/event_log_test.ml`.
+- Participants with a `0` or with one character.
+- Two pieces of code that did more than they had to (a check that the checksum is hex, a value that nobody
+  read) were removed instead of being explained here.
+
+Remaining, all **equivalent**:
+| Where | Change | Why |
+|---|---|---|
+| `order_book.ml` | arrival numbers start at 1, or go up by 2 | only their order matters |
+| `uncross.ml`, `reference_uncross.ml` | `buys @ sells` -> `sells @ buys` | the prices are sorted afterwards |
+| `uncross.ml`, `reference_uncross.ml` | the largest volume starts at 1 | a volume of 0 then finds no candidate, which is the same answer: nothing trades |
+| `uncross.ml`, `reference_uncross.ml` | the other one of two equally close prices | cannot happen: the reference price is a candidate and is closer than both (D43) |
+| `crc32.ml` | 257 table entries | the last one is never read |
+| `event_log.ml` `split_checksum` | `< 0` -> `<= 0` | a line that is only a checksum is refused either way |
+| `event_log.ml` `parse_line` | another reason for a refused record | the reasons are for people |
+| `json.ml` | another start size of the buffer | it grows |
+
+### The TypeScript code that came with it
+
+`npx stryker run --mutate "src/replay/canonical.ts,src/sim/crossCheck.ts,src/sim/logText.ts,src/sim/shrink.ts,src/auction/uncross.ts,src/auction/phase.ts"`
+
+**Gaps** found and fixed:
+- `canonicalOutput`: only the outputs that small examples need were checked in `npm test` (the comparison with OCaml
+  covers all of them, but it does not run there). One test now has every output and flag.
+- `tieBreak`: with buyers over at one price and sellers over at another, "every" -> "some" was only noticed if the
+  random orders happened to give such a tie. It is a fixed story now (U11).
+- The filter for orders that can trade at the price was equivalent before (see the auction section), because the volume ran out before
+  the first order that can't. `allocate` no longer counts the volume (BUG_DIARY B8), so the filter is needed, and
+  removing it is noticed.
