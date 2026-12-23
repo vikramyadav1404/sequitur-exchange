@@ -1,6 +1,6 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Checkpoint } from "../../../src/replay/replay.js";
-import { STP_MODES, type OrderId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
+import { STP_MODES, type EngineCommand, type OrderId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
 import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
 import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
@@ -15,22 +15,24 @@ import {
   phaseCommand,
   PHASE_SHORT,
   STP_LABELS,
+  LiveSession,
   type HistoryEntry,
-  type LiveSession,
+  type MarketView,
   type OpenOrder,
   type OrderType,
   type PhaseForm,
 } from "../exchange/session.js";
+import { RemoteSession } from "../exchange/remote.js";
 
 type Props = {
-  readonly session: LiveSession;
+  readonly session: MarketView;
   readonly trader: string;
   readonly sampleCheckpoints: readonly Checkpoint[];
 };
 
 export function Trade({ session, trader, sampleCheckpoints }: Props) {
-  // The session is mutable (it wraps the engine); bump this after each submit to re-render.
-  const [version, setVersion] = useState(0);
+  // The session is mutable (it wraps the engine) and says when it has changed.
+  const version = useSyncExternalStore(session.subscribe, session.version);
   const [side, setSide] = useState<Side>("Buy");
   const [type, setType] = useState<OrderType>("Limit");
   const [priceText, setPriceText] = useState("99");
@@ -40,6 +42,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const [amending, setAmending] = useState<{ id: OrderId; price: string; qty: string; error?: string } | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [last, setLast] = useState<HistoryEntry | undefined>();
+  const [sending, setSending] = useState(false);
   const [level, setLevel] = useState<LevelKey | undefined>({ side: "Sell", price: 104 });
 
   const view = useMemo(() => {
@@ -50,7 +53,6 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
       trades: session.trades(),
       hash: session.stateHash(),
       lastSeq: session.lastSeq(),
-      checkpoints: session.checkpoints(),
       mine: session.openOrders(trader),
       recent: session.history.slice(-8).reverse(),
       bestBid: l2.bids[0]?.[0],
@@ -66,26 +68,31 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const lastTrade = view.trades[view.trades.length - 1];
   const expected = new Map(sampleCheckpoints.map((c) => [c.seq as number, c.stateHash]));
 
-  const send = (e: FormEvent) => {
+  /** Send a command and show the engine's answer. Returns an error text if the command did not get to the engine. */
+  const submit = async (command: EngineCommand): Promise<string | undefined> => {
+    setSending(true);
+    const r = await session.send(command, trader);
+    setSending(false);
+    if (!r.ok) return r.error;
+    setLast(r.value);
+    return undefined;
+  };
+
+  const send = async (e: FormEvent) => {
     e.preventDefault();
     const cmd = buildCommand({ side, type, price: priceText, qty: qtyText, postOnly, stp }, session.nextOrderId(), trader);
     if (!cmd.ok) {
       setError(cmd.error);
       return;
     }
-    setError(undefined);
-    setLast(session.submit(cmd.value, trader));
-    setVersion((v) => v + 1);
+    setError(await submit(cmd.value));
   };
 
-  const cancel = (id: OrderId) => {
-    setLast(session.submit(cancelCommand(id), trader));
-    setVersion((v) => v + 1);
-  };
+  const cancel = async (id: OrderId) => setError(await submit(cancelCommand(id)));
 
   const startAmend = (o: OpenOrder) => setAmending({ id: o.orderId, price: String(o.price), qty: String(o.qty) });
 
-  const sendAmend = (e: FormEvent, o: OpenOrder) => {
+  const sendAmend = async (e: FormEvent, o: OpenOrder) => {
     e.preventDefault();
     if (amending === undefined) return;
     const cmd = amendCommand(o.orderId, amending.price, amending.qty, o);
@@ -93,17 +100,13 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
       setAmending({ ...amending, error: cmd.error });
       return;
     }
-    setAmending(undefined);
-    setLast(session.submit(cmd.value, trader));
-    setVersion((v) => v + 1);
+    const refused = await submit(cmd.value);
+    setAmending(refused === undefined ? undefined : { ...amending, error: refused });
   };
 
-  const changePhase = (to: PhaseName, form: PhaseForm): string | undefined => {
+  const changePhase = async (to: PhaseName, form: PhaseForm): Promise<string | undefined> => {
     const cmd = phaseCommand(to, form);
-    if (!cmd.ok) return cmd.error;
-    setLast(session.submit(cmd.value, trader));
-    setVersion((v) => v + 1);
-    return undefined;
+    return cmd.ok ? submit(cmd.value) : cmd.error;
   };
 
   const inAuction = view.phase.kind === "ClosingAuction";
@@ -209,8 +212,9 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                   {error}
                 </p>
               )}
-              <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`}>
-                {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : type === "FOK" ? "FOK" : postOnly ? "post-only" : "limit"} · event {view.lastSeq + 1}
+              <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`} disabled={sending}>
+                {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : type === "FOK" ? "FOK" : postOnly ? "post-only" : "limit"}
+                {!session.shared && ` · event ${view.lastSeq + 1}`}
               </button>
             </form>
           </Panel>
@@ -234,6 +238,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
               trader={trader}
               suggestedReference={lastTrade?.price}
               lastSeq={view.lastSeq}
+              mayChange={session.canChangePhase}
               onChange={changePhase}
             />
           </Panel>
@@ -298,8 +303,15 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
           </Panel>
           <Panel title="State hash" aside={<span className="muted small">seq {view.lastSeq}</span>}>
             <Hash value={view.hash} />
+            {session instanceof RemoteSession && (
+              <p className="hint">
+                {session.checked() === 0
+                  ? "This page replays the server's log. The first comparison with the server's hash is still to come."
+                  : `This page replays the server's log. After event ${session.checked()} it had the same hash as the server.`}
+              </p>
+            )}
             <ul className="checkpoints">
-              {view.checkpoints.slice(-5).map((c) => {
+              {(session instanceof LiveSession ? session.checkpoints() : []).slice(-5).map((c) => {
                 const want = expected.get(c.seq);
                 const status = want === undefined ? "new" : want === c.stateHash ? "match" : "differs";
                 return (
@@ -322,7 +334,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                 <li key={h.event.seq}>
                   <span className="muted mono">{h.event.seq}</span>
                   <span className="mono">{describeCommand(h.event.command)}</span>
-                  {h.owner !== "sample" && <span className="tag">{h.owner}</span>}
+                  {h.owner !== "sample" && h.owner !== "" && <span className="tag">{h.owner}</span>}
                 </li>
               ))}
             </ol>

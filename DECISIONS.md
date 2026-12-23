@@ -436,7 +436,7 @@ commands with the same validating constructors (`buildCommand`, `amendCommand`, 
 `web/src/exchange/session.ts`), the session submits them to `LiveExchange`, publishes the feed with
 `indicative(state)` during the auction, and folds positions with `PositionProjection`. The STP
 field is written only when it is not the default, so default orders look the same in the log as
-before. The page keeps its log in memory (D37), so a reload starts again from the sample log.
+before. Without a server (D58) the page keeps its log in memory (D37), so a reload starts again from the sample log.
 The Pages workflow builds `web/` alone, without the root `node_modules`. That works because the core has
 no runtime dependencies: the benchmark's `hdr-histogram-js` is imported only by `src/cli/bench.ts`.
 

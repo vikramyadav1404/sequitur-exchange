@@ -416,6 +416,26 @@ code {
 .user-name {
   font-weight: 600;
 }
+.market-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.market-status.ok {
+  color: var(--ok);
+}
+.market-status.wait {
+  color: var(--ask);
+}
+.market-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .page {
   max-width: 1480px;
   margin: 0 auto;

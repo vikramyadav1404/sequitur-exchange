@@ -1,10 +1,11 @@
 // The web app's link to the engine. Everything here calls the same code the CLIs use:
 // LiveExchange (sequencer -> log -> engine), the market-data feed and client, and the state hash.
+// The Trade page shows a MarketView: the exchange in this tab (LiveSession, here) or the one of a server (remote.ts).
 // Who placed an order is the engine's own `participant` (the signed-in trader's name), so the UI reads
 // "your orders" straight from the engine's snapshot.
 
 import { phaseName, type TradingPhase } from "../../../src/auction/phase.js";
-import { indicative } from "../../../src/engine/engine.js";
+import { indicative, type EngineState } from "../../../src/engine/engine.js";
 import { LiveExchange } from "../../../src/exchange/liveExchange.js";
 import { PositionProjection, type PositionReport } from "../../../src/projection/positions.js";
 import { FileLogWriter, parseLog } from "../../../src/log/eventLog.js";
@@ -43,7 +44,7 @@ export type HistoryEntry = {
   readonly event: SequencedEvent;
   readonly outputs: readonly Output[];
   readonly feed: readonly FeedMessage[];
-  readonly owner: string; // who sent it in this browser tab ("sample" for the seed log)
+  readonly owner: string; // who sent it ("sample" for the seed log, "" if the log does not say it)
 };
 
 export type OpenOrder = {
@@ -88,30 +89,43 @@ export function loadSampleCheckpoints(): Checkpoint[] {
 
 // ---------- live trading ----------
 
-export class LiveSession {
-  // The browser has no disk: the log goes to the in-memory file system (D37), with no fsync.
-  private readonly fs = (() => {
-    const fs = new MemoryFileSystem();
-    fs.create("session.ndjson");
-    return fs;
-  })();
-  private readonly exchange = new LiveExchange(systemClock, new FileLogWriter("session.ndjson", this.fs, { kind: "none" }), CHECKPOINT_EVERY);
+/** What the Trade page shows of a market, kept up to date event by event. */
+export abstract class MarketView {
+  /** True if this is one market for everybody on a server, false if it is only in this tab. */
+  abstract readonly shared: boolean;
+  /** May this trader move the market to another phase? */
+  abstract readonly canChangePhase: boolean;
+  readonly history: HistoryEntry[] = [];
+
   private readonly publisher = new FeedPublisher();
   private readonly client = new MarketDataClient();
   private readonly positionsProjection = new PositionProjection(); // rebuilt from events + outputs only (D35)
-  readonly history: HistoryEntry[] = [];
+  private levels: L2Book = { bids: [], asks: [] }; // the book after the last event
+  private readonly listeners = new Set<() => void>();
+  private changes = 0;
 
-  /** Starts from the sample log, so the book has liquidity and the first checkpoints can be compared with the sample's. */
-  constructor(seed: readonly SequencedEvent[]) {
-    for (const e of seed) this.submit(e.command, "sample");
+  abstract current(): EngineState;
+
+  /** Send a command. The value is what the engine did; an error means that the command did not get to it. */
+  abstract send(command: EngineCommand, trader: string): Promise<Result<HistoryEntry>>;
+
+  // For useSyncExternalStore: the views below are new whenever version() is.
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  readonly version = (): number => this.changes;
+  protected changed(): void {
+    this.changes++;
+    for (const listener of this.listeners) listener();
   }
 
-  submit(command: EngineCommand, owner: string): HistoryEntry {
-    const before = aggregateL2(this.exchange.current().book.snapshot());
-    const { event, outputs } = this.exchange.submit(command);
-    const after = aggregateL2(this.exchange.current().book.snapshot());
+  /** Take in one event that the engine has just handled. */
+  protected record(event: SequencedEvent, outputs: readonly Output[], owner: string): HistoryEntry {
+    const before = this.levels;
+    this.levels = aggregateL2(this.current().book.snapshot());
     // During the closing auction the feed also publishes the indicative uncross (D43).
-    const feed = this.publisher.publish(event, outputs, before, after, indicative(this.exchange.current()));
+    const feed = this.publisher.publish(event, outputs, before, this.levels, indicative(this.current()));
     this.positionsProjection.apply(event, outputs);
     for (const m of feed) {
       const r = this.client.apply(m);
@@ -124,12 +138,12 @@ export class LiveSession {
 
   /** The next id nobody has used. Ids are never reused (D8). */
   nextOrderId(): number {
-    const used = this.exchange.current().book.usedIdList();
+    const used = this.current().book.usedIdList();
     return (used[used.length - 1] ?? 0) + 1;
   }
 
   snapshot(): BookSnapshot {
-    return this.exchange.current().book.snapshot();
+    return this.current().book.snapshot();
   }
 
   /** What a public market-data client sees: rebuilt from feed messages only. */
@@ -142,20 +156,16 @@ export class LiveSession {
   }
 
   lastSeq(): number {
-    return this.exchange.current().lastSeq;
+    return this.current().lastSeq;
   }
 
   stateHash(): string {
-    return stateHash(this.exchange.current());
-  }
-
-  checkpoints(): readonly Checkpoint[] {
-    return this.exchange.checkpoints();
+    return stateHash(this.current());
   }
 
   /** The market phase (D42). */
   phase(): TradingPhase {
-    return this.exchange.current().phase;
+    return this.current().phase;
   }
 
   phaseName(): PhaseName {
@@ -186,6 +196,44 @@ export class LiveSession {
       }
     }
     return out;
+  }
+}
+
+/** The exchange in this browser tab: the engine, the sequencer and the log all run here. */
+export class LiveSession extends MarketView {
+  readonly shared = false;
+  readonly canChangePhase = true;
+  // The browser has no disk: the log goes to the in-memory file system (D37), with no fsync.
+  private readonly fs = (() => {
+    const fs = new MemoryFileSystem();
+    fs.create("session.ndjson");
+    return fs;
+  })();
+  private readonly exchange = new LiveExchange(systemClock, new FileLogWriter("session.ndjson", this.fs, { kind: "none" }), CHECKPOINT_EVERY);
+
+  /** Starts from the sample log, so the book has liquidity and the first checkpoints can be compared with the sample's. */
+  constructor(seed: readonly SequencedEvent[]) {
+    super();
+    for (const e of seed) this.submit(e.command, "sample");
+  }
+
+  current(): EngineState {
+    return this.exchange.current();
+  }
+
+  checkpoints(): readonly Checkpoint[] {
+    return this.exchange.checkpoints();
+  }
+
+  send(command: EngineCommand, trader: string): Promise<Result<HistoryEntry>> {
+    const entry = this.submit(command, trader);
+    this.changed();
+    return Promise.resolve(ok(entry));
+  }
+
+  private submit(command: EngineCommand, owner: string): HistoryEntry {
+    const { event, outputs } = this.exchange.submit(command);
+    return this.record(event, outputs, owner);
   }
 }
 

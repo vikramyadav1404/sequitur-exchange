@@ -23,24 +23,25 @@ type Props = {
   readonly trader: string;
   readonly suggestedReference: number | undefined;
   readonly lastSeq: number;
-  readonly onChange: (to: PhaseName, form: PhaseForm) => string | undefined; // returns an error message
+  readonly mayChange: boolean;
+  readonly onChange: (to: PhaseName, form: PhaseForm) => Promise<string | undefined>; // an error message, if it was refused
 };
 
-export function MarketPhase({ phase, current, indicative, trader, suggestedReference, lastSeq, onChange }: Props) {
+export function MarketPhase({ phase, current, indicative, trader, suggestedReference, lastSeq, mayChange, onChange }: Props) {
   const [edited, setEdited] = useState<PhaseForm>({ referencePrice: "", bandPercent: "10", seed: "7", window: "5" });
   const [refTouched, setRefTouched] = useState(false);
   // Until the user types a reference price, follow the last trade.
   const form: PhaseForm = refTouched ? edited : { ...edited, referencePrice: String(suggestedReference ?? 100) };
   const [error, setError] = useState<string | undefined>();
-  const next = PHASE_NAMES.filter((to) => transitionAllowed(current, to));
+  const next = mayChange ? PHASE_NAMES.filter((to) => transitionAllowed(current, to)) : [];
   const set = (k: keyof PhaseForm) => (e: { target: { value: string } }) => {
     if (k === "referencePrice") setRefTouched(true);
     setEdited({ ...form, [k]: e.target.value });
     setError(undefined);
   };
-  const go = (to: PhaseName) => (e: FormEvent) => {
+  const go = (to: PhaseName) => async (e: FormEvent) => {
     e.preventDefault();
-    setError(onChange(to, form));
+    setError(await onChange(to, form));
   };
 
   return (
@@ -49,6 +50,7 @@ export function MarketPhase({ phase, current, indicative, trader, suggestedRefer
         <span className={`tag phase-${phase.kind}`}>{PHASE_LABELS[current]}</span>
       </p>
       <p className="hint">{HELP[current]}</p>
+      {!mayChange && <p className="hint">Only the operator of this server can change the phase.</p>}
 
       {phase.kind === "ClosingAuction" && (
         <dl className="facts">

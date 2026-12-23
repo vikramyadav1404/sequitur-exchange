@@ -1,15 +1,19 @@
 import { useState, type FormEvent } from "react";
 import { Icon } from "../components/Bits.js";
 
-type Props = { readonly onEnter: (trader: string) => void };
+type Props = {
+  readonly shared: boolean; // is there a server, with one market for everybody?
+  readonly refused: string | undefined; // why the server did not take the last name
+  readonly onEnter: (trader: string) => void;
+};
 
 const NAME_RULE = /^[A-Za-z0-9 _-]{2,24}$/;
 
-// Name-only sign-in. The exchange runs entirely in the browser, so there is no server and no password:
-// the name only tags the orders this trader places, so the UI can show "yours" and let you cancel them.
-export function Login({ onEnter }: Props) {
+// Name-only sign-in, no password. The name tags the orders this trader places, so the UI can show "yours" and let you
+// cancel them. On a server the first one who takes a name keeps it (src/server/names.ts).
+export function Login({ shared, refused, onEnter }: Props) {
   const [name, setName] = useState("");
-  const [error, setError] = useState<string | undefined>();
+  const [error, setError] = useState<string | undefined>(refused);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -39,8 +43,9 @@ export function Login({ onEnter }: Props) {
             replayable.
           </h1>
           <p>
-            A limit order book and matching engine that runs in your browser. Place orders, watch them match by price-time
-            priority, then replay the whole log and check that every state hash comes out the same.
+            {shared
+              ? "A limit order book and matching engine. Trade live with everybody on this server; your browser replays the server's log and checks that every state hash comes out the same."
+              : "A limit order book and matching engine that runs in your browser. Place orders, watch them match by price-time priority, then replay the whole log and check that every state hash comes out the same."}
           </p>
         </div>
         <div className="hero-book" aria-hidden="true">
@@ -81,7 +86,11 @@ export function Login({ onEnter }: Props) {
       <section className="login-panel" aria-label="Sign in">
         <form className="login-card" onSubmit={submit} noValidate>
           <h2>Enter the trading floor</h2>
-          <p className="muted">No account needed. Your name labels the orders you place in this session.</p>
+          <p className="muted">
+            {shared
+              ? "No account needed. This is one market for everybody on this server: the others see your name and your orders."
+              : "No account needed. Your name labels the orders you place in this session."}
+          </p>
           <label className="field">
             <span>Trader name</span>
             <input
@@ -108,7 +117,7 @@ export function Login({ onEnter }: Props) {
           <div className="or">
             <span>or</span>
           </div>
-          <button type="button" className="btn ghost block" onClick={() => onEnter("Guest")}>
+          <button type="button" className="btn ghost block" onClick={() => onEnter(shared ? `Guest ${Math.floor(1000 + Math.random() * 9000)}` : "Guest")}>
             Continue as guest
           </button>
         </form>
