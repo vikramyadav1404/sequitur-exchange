@@ -11,7 +11,7 @@ import { nodeFs } from "../storage/nodeFs.js";
 import { stateHash } from "../replay/replay.js";
 import { FakeClock } from "../sequencer/sequencer.js";
 import type { Command, OrderId, ParticipantId, Price, Qty, Side } from "../domain/types.js";
-import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
+import { durabilityFlag, fail, intFlag, openLog, outputFile, parseArgs } from "./args.js";
 import { takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), ["out", "n", "seed", "every", "checkpoints-out", "dir", "durability", "snapshot-every"]);
@@ -45,7 +45,7 @@ let live: { submit(c: Command): unknown; current(): Parameters<typeof stateHash>
 let lw: LiveExchange | undefined;
 let dw: DurableExchange | undefined;
 if (out !== undefined) {
-  createEmptyLog(out);
+  createEmptyLog(outputFile(out));
   lw = new LiveExchange(new FakeClock(1_000, 1), new FileLogWriter(out), every);
   live = lw;
 } else {
@@ -81,7 +81,7 @@ dw?.flush();
 const cpOut = args.flags.get("checkpoints-out");
 if (cpOut !== undefined) {
   if (lw === undefined) fail("--checkpoints-out works with --out only");
-  nodeFs.create(cpOut);
+  nodeFs.create(outputFile(cpOut));
   nodeFs.append(cpOut, lw.checkpoints().map((c) => JSON.stringify(c) + "\n").join(""));
 }
 

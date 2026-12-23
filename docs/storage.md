@@ -59,6 +59,7 @@ head -n 9 log.ndjson > old.ndjson && cat log.cut-000000000010 >> old.ndjson
 ## One program per market
 
 `serve`, `recover` and `simulate --dir` take the lock on `market.lock` before they read anything else, and keep it until they end.
+No other program writes to a market, and the ones that write a new file (`--out`, `--checkpoints-out`) refuse a `log.ndjson` that is there.
 If another program has it, they say so and stop with exit code 2. Deleting the file does not help against that message: it only
 makes it possible to open the market twice. (If that happens, the first program that writes wins, and the other one stops at
 its next command, before it writes.) After a crash there is nothing to clean up.

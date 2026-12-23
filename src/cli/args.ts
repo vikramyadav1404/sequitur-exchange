@@ -1,7 +1,9 @@
 // Tiny argument parser for the CLIs: positional args + `--flag value` pairs + `--switch` (no value).
 
+import { basename } from "node:path";
 import type { Durability } from "../log/eventLog.js";
-import { DamagedLogError, UnknownRecordError } from "../storage/recovery.js";
+import { nodeFs } from "../storage/nodeFs.js";
+import { DamagedLogError, LOG_NAME, UnknownRecordError } from "../storage/recovery.js";
 
 export type Args = { readonly positional: string[]; readonly flags: Map<string, string>; readonly switches: Set<string> };
 
@@ -45,6 +47,12 @@ export function durabilityFlag(args: Args): Durability | undefined {
   const m = /^batch:(\d+)$/.exec(v);
   if (m !== null && Number(m[1]) > 0) return { kind: "batch", every: Number(m[1]) };
   return fail(`--durability must be none, per-event or batch:N, got ${v}`);
+}
+
+/** A file that a program is told to write from its beginning. The log of a market would be empty then, so it is refused. */
+export function outputFile(path: string): string {
+  if (basename(path) === LOG_NAME && nodeFs.read(path) !== undefined) fail(`${path} is the log of a market, and this would empty it. Choose another name.`);
+  return path;
 }
 
 /** Open or recover a log directory. If it is damaged, or a newer version has written it, say so and stop (D59, D63). */

@@ -255,6 +255,14 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Covered by**: `test/storage/damage.test.ts` > "no byte is ever gone, and the next recovery comes to the same end", which stops a
   recovery before every single step, and `npm run tla -- --skip fsync-kept-end`.
 
+## B21 - REAL: a program that was told to write a new file emptied the log of a market
+- **Found by**: reading every place that makes a file, at the end of the work on B14 to B20.
+- **Counterexample**: `npm run simulate -- --out data/market/log.ndjson`, for example by a completed file name, or the same with
+  `--checkpoints-out`. The log was empty before the first new record was written, also while a server had the market open.
+- **Root cause**: these files are written from their beginning, whatever they are. Nobody had asked if it can be a market.
+- **Fix**: both options refuse a file with the name `log.ndjson` that is there.
+- **Covered by**: `test/cli/programs.test.ts` > "no program empties the log of a market because it was told to write to that file".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

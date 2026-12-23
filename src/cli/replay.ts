@@ -9,7 +9,7 @@ import { projectPositions, showPosition } from "../projection/positions.js";
 import { readLog } from "../log/eventLog.js";
 import { firstMismatch, replay, stateHash, type Checkpoint } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
-import { fail, intFlag, parseArgs } from "./args.js";
+import { fail, intFlag, outputFile, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["until", "every", "checkpoints-out", "verify"]);
 const logPath = args.positional[0];
@@ -39,7 +39,7 @@ if (events.ok) {
 
 const out = args.flags.get("checkpoints-out");
 if (out !== undefined) {
-  nodeFs.create(out);
+  nodeFs.create(outputFile(out));
   nodeFs.append(out, result.checkpoints.map((c) => JSON.stringify(c) + "\n").join(""));
   console.log(`wrote ${result.checkpoints.length} checkpoint(s) to ${out}`);
 }

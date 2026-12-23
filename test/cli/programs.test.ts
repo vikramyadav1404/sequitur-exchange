@@ -141,6 +141,17 @@ describe("a damaged market", () => {
     expect((await serve(dir)).printed).toContain("25 events recovered (snap-000000000010.json and 15 replayed)\n  recovery:    not used: snap-000000000020.json: hash does not match the state\n");
   });
 
+  it("no program empties the log of a market because it was told to write to that file", () => {
+    const dir = market(12);
+    const before = files(dir);
+    const refused = { code: 2, err: `error: ${log(dir)} is the log of a market, and this would empty it. Choose another name.\n` };
+    expect(run("simulate", "--out", log(dir))).toMatchObject(refused);
+    expect(run("simulate", "--out", join(root, "new.ndjson"), "--checkpoints-out", log(dir))).toMatchObject(refused);
+    expect(run("replay", log(dir), "--every", "5", "--checkpoints-out", log(dir))).toMatchObject(refused);
+    expect(files(dir)).toEqual(before);
+    for (let i = 0; i < 2; i++) expect(run("simulate", "--out", join(root, "new.ndjson"))).toMatchObject({ code: 0, err: "" }); // any other file is written anew
+  });
+
   it("where there is nothing, `recover` makes nothing", () => {
     const dir = join(root, "nothing");
     expect(run("recover", dir)).toMatchObject({ code: 0, err: "", out: expect.stringMatching(/^log: {7}0 valid record\(s\)\nstart: {5}empty state\n/) });

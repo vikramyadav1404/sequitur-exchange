@@ -328,6 +328,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N37 | `serve`, `recover` and `simulate --dir` keep each other out, as real processes (D64) | `test/cli/programs.test.ts` > "while a server runs, no other program gets its market, not even through a link; after a kill the next one does" |
 | N38 | They all refuse a damaged market with a message and exit code 2; `recover --accept-loss` goes on (D63) | `test/cli/programs.test.ts` > "is refused by every program, with a message and without a change; --accept-loss goes on and keeps what it cuts off" |
 | N39 | The server says what recovery has cut off or not used (D63) | `test/cli/programs.test.ts` > "a write that was cut short does not stop the server; it says what it has cut off" |
+| N40 | A program that writes a new file does not empty the log of a market with it (D64) | `test/cli/programs.test.ts` > "no program empties the log of a market because it was told to write to that file" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

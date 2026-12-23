@@ -791,7 +791,7 @@ could both take the old address over (B18).
   fcntl lock on Linux and macOS, and LockFileEx on Windows. `node:sqlite` is a part of Node, so this is no new dependency.
   (Node 24.0 prints a warning that it is experimental; a current 24 and 26 do not.)
 - **Every program that may change a market takes it first**: `serve`, `recover` and `simulate --dir`. So nothing can repair a
-  market while a server has it.
+  market while a server has it. The options that write a new file refuse the log of a market (B21).
 - **The old address is still taken as well**, but only by whoever has the lock. Versions from before this one look only there.
 - **The log has to have one name.** If `log.ndjson` is a link, or there is a second hard link to it, another directory could
   have a lock of its own for the same log. Such a market is not opened.
