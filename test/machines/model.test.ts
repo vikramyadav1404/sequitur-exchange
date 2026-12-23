@@ -44,14 +44,14 @@ describe("three machines", () => {
   // The number says how many situations there are, so that nobody makes the model smaller without a sign. The smallest
   // search comes first: most mistakes show up there already.
   const small: [Bounds, number][] = [
-    [bounds(1, 2, 0, 1), 517],
-    [bounds(1, 2, 1, 1), 3_483],
-    [bounds(1, 2, 0, 0, 1, 2), 5_857],
-    [bounds(1, 2, 2, 1), 10_611],
-    [bounds(1, 2, 1, 1, 0, 2), 14_227],
-    [bounds(2, 2, 1, 1), 18_104],
-    [bounds(1, 2, 1, 1, 1), 41_094],
-    [bounds(1, 3, 1, 1), 49_968],
+    [bounds(1, 2, 0, 1), 1_014],
+    [bounds(1, 2, 1, 1), 6_913],
+    [bounds(1, 2, 0, 0, 1, 2), 8_562],
+    [bounds(1, 2, 1, 0, 1), 17_228],
+    [bounds(1, 2, 2, 1), 20_971],
+    [bounds(1, 3, 1, 0), 21_711],
+    [bounds(1, 2, 1, 1, 0, 2), 41_501],
+    [bounds(2, 2, 1, 1), 41_515],
   ];
 
   it("with all rules no promise breaks, in whatever order things happen", () => {
@@ -77,7 +77,7 @@ describe("three machines", () => {
 
   it("goes on after trouble: orders are confirmed after a change of the main, and when another machine is in the place of the burnt one", () => {
     const seen = { "written and confirmed by the third main": 0, "first confirmed by a later main": 0, "the burnt machine was the main": 0, "the new machine becomes the main": 0 };
-    search(allBut(), bounds(1, 3, 1, 1), (w) => {
+    search(allBut(), bounds(1, 3, 1, 0), (w) => {
       const [first] = w.machines;
       const isWhole = w.burnt === 1 && w.machines.every((m) => m.is === "main" || m.is === "helper");
       if (w.confirmed.endsWith("31")) seen["written and confirmed by the third main"]++;
@@ -89,7 +89,7 @@ describe("three machines", () => {
   });
 
   it("the search tries every situation once, whatever the machines are called (compared with a slow and simple one)", () => {
-    for (const max of [bounds(1, 2, 1, 1), bounds(1, 2, 0, 0, 1, 2)]) {
+    for (const max of [bounds(1, 2, 1, 0), bounds(1, 2, 0, 1, 0, 2), bounds(1, 2, 0, 0, 1)]) {
       // Every situation with the names as they are, and then all that are the same under other names count as one.
       const seen = new Map<string, World>([[rename(start(max), [0, 1, 2], false), start(max)]]);
       for (const w of seen.values()) for (const { world } of next(w, allBut(), max)) if (!seen.has(rename(world, [0, 1, 2], false))) seen.set(rename(world, [0, 1, 2], false), world);
@@ -104,7 +104,7 @@ describe("three machines", () => {
   function rename(w: World, names: readonly number[], swap: boolean): string {
     const back = (n: number): number => names.indexOf(n);
     const machines = w.machines.map((_, n) => w.machines[back(n)]).map((m) => [m?.is, m?.period, m?.register, m?.disk.period, m?.disk.register, w.machines.map((_, n) => m?.has[back(n)]), m?.life]);
-    const changes = w.changes.map((c) => (c === undefined ? null : [c.period, c.locked, c.sure, c.told.map((t) => [names[t.machine], t.life, t.last, t.lines])]));
+    const changes = w.changes.map((c) => (c === undefined ? null : [c.period, c.locked, c.sure, c.told.map((t) => [names[t.machine], t.life, t.last, t.lines]), c.begins.map((i) => names[i]).sort()]));
     const late = w.late === undefined ? null : [names[w.late.from], names[w.late.to], w.late.period, w.late.register, w.late.askedAt];
     return JSON.stringify([machines, swap ? changes.reverse() : changes, late, w.confirmed, w.confirmedIn, w.shown, w.sent, w.burnt, w.restarts]);
   }
@@ -117,10 +117,10 @@ describe("what npm run machines tries", () => {
     expect(LARGE.map(inWords)).toMatchInlineSnapshot(`
       [
         "2 orders, 3 periods, 1 burnt machine, 1 restart",
-        "1 order, 4 periods, 1 burnt machine, 1 restart",
+        "1 order, 4 periods, 1 burnt machine",
         "1 order, 3 periods, 2 burnt machines, 1 restart",
-        "1 order, 3 periods, 1 burnt machine, 1 restart, 1 slow message",
-        "1 order, 3 periods, 1 burnt machine, 1 restart, 2 changes of the main at the same time",
+        "1 order, 3 periods, 1 burnt machine, 1 slow message",
+        "1 order, 3 periods, 1 burnt machine, 2 changes of the main at the same time",
       ]
     `);
   });

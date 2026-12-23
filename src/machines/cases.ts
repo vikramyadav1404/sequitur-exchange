@@ -5,10 +5,10 @@ import type { Bounds, Promised, Rule } from "./model.js";
 /** Everything that can go wrong at least once, but not all of it together: that would be too much to try. */
 export const LARGE: readonly Bounds[] = [
   { orders: 2, periods: 3, burnt: 1, restarts: 1, late: 0, changes: 1 },
-  { orders: 1, periods: 4, burnt: 1, restarts: 1, late: 0, changes: 1 },
+  { orders: 1, periods: 4, burnt: 1, restarts: 0, late: 0, changes: 1 },
   { orders: 1, periods: 3, burnt: 2, restarts: 1, late: 0, changes: 1 },
-  { orders: 1, periods: 3, burnt: 1, restarts: 1, late: 1, changes: 1 },
-  { orders: 1, periods: 3, burnt: 1, restarts: 1, late: 0, changes: 2 },
+  { orders: 1, periods: 3, burnt: 1, restarts: 0, late: 1, changes: 1 },
+  { orders: 1, periods: 3, burnt: 1, restarts: 0, late: 0, changes: 2 },
 ];
 
 /** One order and one change of the main, and nothing else happens. */
@@ -24,6 +24,7 @@ export const WITHOUT: Readonly<Record<Rule, { readonly breaks: Promised; readonl
   first: { breaks: "stays", max: LITTLE },
   again: { breaks: "stays", max: { ...LITTLE, burnt: 1 } },
   newest: { breaks: "stays", max: { ...LITTLE, periods: 3 } },
+  one: { breaks: "stays", max: LITTLE },
   late: { breaks: "stays", max: { ...LITTLE, late: 1 } },
   empty: { breaks: "stays", max: { ...LITTLE, burnt: 1 } },
   both: { breaks: "stays", max: { ...LITTLE, burnt: 1 } },

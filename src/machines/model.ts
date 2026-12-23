@@ -32,6 +32,7 @@ export const RULES = {
   first: "the operator locks two machines first, and compares their registers after that",
   again: "after the second lock the operator asks the first machine again; if it has been replaced, he starts over",
   newest: "the new main is the one of the two whose last line is from the newer period; more lines count only if that is equal",
+  one: "only one machine is ever told to begin a period; if it does not answer, it is told again, and never another one",
   // Copying, and a new machine
   late: "a late answer is used only if the helper's register still ends where it did when it asked",
   empty: "an empty new machine does not count before it has a whole register",
@@ -64,8 +65,14 @@ type Machine = Saved & {
 };
 /** What a machine has told the operator: who it is, the period of its last line, and how many lines it has. */
 type Told = { readonly machine: number; readonly life: number; readonly last: number; readonly lines: number };
-/** A change of the main that is under way: what the operator knows. */
-type Change = { readonly period: number; readonly told: readonly Told[]; readonly locked: number; readonly sure: boolean };
+/** A change of the main: what the operator knows. */
+type Change = {
+  readonly period: number;
+  readonly told: readonly Told[];
+  readonly locked: number;
+  readonly sure: boolean; // the first machine was still the same one after the second lock
+  readonly begins: readonly number[]; // after he has decided: the machine that he tells to begin
+};
 /** An answer of a main to a helper that is still on its way. */
 type Late = Saved & { readonly from: number; readonly to: number; readonly askedAt: string };
 
@@ -114,7 +121,7 @@ const NOTHING: Saved = { period: 0, register: "" };
 
 /** The market is open: machine 1 is the main of period 1, and its first line is everywhere. */
 export function start(max: Bounds): World {
-  if (max.orders + max.periods > 9) throw new Error("a register has one digit for every number");
+  if (max.orders + max.periods + max.restarts > 9) throw new Error("every number has to fit into one digit");
   const saved: Saved = { period: 1, register: "10" };
   const helper: Machine = { ...saved, is: "helper", disk: saved, has: NONE, life: 0 };
   return {
@@ -168,8 +175,8 @@ export function* next(w: World, kept: Kept, max: Bounds): Generator<Step> {
 /** An order comes to a main, for the first time or again. The main may be an old one that does not know it. */
 function* takeOrders({ w, kept, max }: Now, i: number, m: Machine): Generator<Step> {
   for (let order = 1; order <= Math.min(max.orders, w.sent + 1); order++) {
-    if (orders(kept.number ? m.register : w.confirmed).includes(String(order))) continue; // it is there: nothing changes
-    if (lines(m.register) === max.orders + max.periods) continue; // only without the rule `number` there could be more
+    const times = orders(m.register).filter((o) => o === String(order)).length;
+    if (kept.number ? times > 0 : times > 1 || orders(w.confirmed).includes(String(order))) continue; // it is there: nothing changes
     const register = `${m.register}${m.period}${order}`;
     const world = { ...set(w, kept, i, { register }), sent: Math.max(w.sent, order) };
     const text = `order ${order} comes${order <= w.sent ? " again" : ""} to ${name(i)}, the main of period ${m.period}, which writes it down as line ${lines(register)}`;
@@ -281,7 +288,8 @@ function* takePlace({ w, kept }: Now, i: number, m: Machine): Generator<Step> {
 
 /**
  * The operator changes the main: he locks one machine, locks a second one, asks the first one again, compares what they have
- * told him, and one of them begins. At any time he can give up and begin another change. `n`: which change, if there are two.
+ * told him, and tells one of them to begin. The answer to that can get lost, so he may tell it again, also after it has lost
+ * its power. At any time he can give up and begin another change. `n`: which change, if there are two.
  */
 function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   const change = w.changes[n];
@@ -294,16 +302,18 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
   const used = Math.max(...w.machines.map((m) => m.period), ...w.changes.map((c) => c?.period ?? 0));
   for (let period = max.changes === 1 ? used + 1 : 2; period <= max.periods; period++) {
     for (const i of PLACES.filter((p) => canLock(p, period))) {
-      const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false };
+      const to = { period, told: [ask(i)], locked: kept.first ? 1 : 0, sure: false, begins: [] };
       if (kept.first) yield step("operator", `the operator begins a change to period ${period} and locks ${name(i)}`, lock(i, period), to);
       else yield step("operator", `the operator begins a change to period ${period} and looks at the register of ${name(i)}`, w, to);
     }
   }
   if (change === undefined) return;
-  const { period, told, locked, sure } = change;
+  const { period, told, locked, sure, begins } = change;
   const [one, two] = told as [Told, Told | undefined];
 
-  if (two === undefined) {
+  if (begins.length > 0) {
+    for (const i of begins) yield* begin(i, change);
+  } else if (two === undefined) {
     for (const i of others(one.machine)) {
       if (kept.first && canLock(i, period)) yield step("operator", `the operator locks ${name(i)} for period ${period}, too`, lock(i, period), { ...change, told: [one, ask(i)], locked: 2 });
       if (!kept.first && counts(at(w, i), kept)) yield step("operator", `the operator looks at the register of ${name(i)}, too`, w, { ...change, told: [one, ask(i)] });
@@ -316,14 +326,17 @@ function* changeMain({ w, kept, max }: Now, n: number): Generator<Step> {
     if (counts(m, kept) && m.life === one.life) yield step("operator", `the operator asks ${name(one.machine)} again: it is still the same machine`, w, { ...change, sure: true });
   } else {
     const better = (kept.newest ? one.last - two.last : 0) || one.lines - two.lines;
-    for (const { machine } of better > 0 ? [one] : better < 0 ? [two] : [one, two]) {
-      const m = at(w, machine);
-      if (m.is !== "helper" || m.period !== period) continue; // it has moved on
-      const register = `${m.register}${period}0`;
-      const world = set(w, kept, machine, { is: "main", register, has: NONE });
-      const seen = kept.shown ? { world, broken: undefined } : show(world, register);
-      const text = `${name(machine)} becomes the main of period ${period}, and writes its first line as line ${lines(register)}`;
-      yield { ...step("main", text, seen.world, undefined), broken: missing(world) ?? seen.broken };
-    }
+    const best = (better > 0 ? [one] : better < 0 ? [two] : [one, two]).map((x) => x.machine);
+    for (const i of best) yield* begin(i, { period, told: [], locked: 0, sure: false, begins: kept.one ? [i] : best });
+  }
+
+  function* begin(i: number, to: Change): Generator<Step> {
+    const m = at(w, i);
+    if (m.is !== "helper" || m.period !== to.period) return; // it is the main already, or it has moved on
+    const register = `${m.register}${m.period}0`;
+    const world = set(w, kept, i, { is: "main", register, has: NONE });
+    const seen = kept.shown ? { world, broken: undefined } : show(world, register);
+    const text = `the operator tells ${name(i)} to begin: it is the main of period ${m.period} now, and writes its first line as line ${lines(register)}`;
+    yield { ...step("main", text, seen.world, to), broken: missing(world) ?? seen.broken };
   }
 }

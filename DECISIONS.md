@@ -704,9 +704,12 @@ have to do so that no confirmed order is lost. None of it is built.
 - **A model first**, because the mistakes here are not in one function but in the order of things: an old main that does not
   know that it is old, a message that comes late, a machine that comes back empty. A test with real machines sees a few
   orders of events. The model tries all of them within its bounds, and tells the shortest story of a mistake.
-- **Three promises and twelve rules** (SPEC.md, Q). Every rule can be left out by its name, and then a promise has to break;
+- **Three promises and thirteen rules** (SPEC.md, Q). Every rule can be left out by its name, and then a promise has to break;
   otherwise nobody would need the rule. `npm run machines` fails if none does. A rule is one single thing: `higher` and `lock`
   could be one sentence, and so could `empty` and `both`, but then a half that nobody needs would not show.
+- **What the code of a model assumes without a word is not checked by it.** The first version told one machine to begin, and
+  that was the end of the change. Nothing said what the operator does if no answer comes. To tell the other machine then is
+  what a person would do, and it loses orders. So the call can now be repeated, and `one` is a rule with a name.
 - **In TypeScript, not in TLA+ like recovery (D51).** It runs in `npm test`, without Java, and its stories are sentences. The
   price: many people have checked TLC, and nobody but these tests has checked this search. So one of them compares it with a
   slow and simple search that knows nothing about names.
