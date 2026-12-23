@@ -458,6 +458,8 @@ Remaining, **equivalent**:
 | `copyFrom` | "nothing new" without a look at the helper itself | with all rules a helper always has what it has said |
 | `missing` | a line that was confirmed in the main's own period, too | the main has confirmed it itself |
 | `changeMain` | the kind of a step without the rule `first` | the kinds are only looked at with all rules |
+| `begin` | also if the machine is locked for an older period | the one that is told to begin was locked for this period, and never goes back |
+| `begin` | keep what others have said | it was a helper before, and a helper knows nothing of others |
 | `key` | more namings are compared, or the last text in the alphabet counts | any fixed choice gives one text for one situation |
 | `key` | without `shown` | with all rules others have seen exactly what is confirmed |
 | `key` | other characters between the parts | the parts can still be told apart |
