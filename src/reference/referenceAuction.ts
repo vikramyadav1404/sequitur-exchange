@@ -20,7 +20,7 @@ export function referenceUncross(buys: readonly AuctionOrder[], sells: readonly 
   if (best === 0) return { price: null, volume: 0, surplus: 0, fills: [] };
   const price = pick(results.filter((r) => r.volume === best), referencePrice) as Price;
   const surplus = (results.find((r) => r.price === price) as { surplus: number }).surplus;
-  return { price, volume: best, surplus, fills: allocate(buys, sells, price, best) };
+  return { price, volume: best, surplus, fills: allocate(buys, sells, price) };
 }
 
 /**

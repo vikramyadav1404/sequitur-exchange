@@ -53,11 +53,11 @@ const ALLOWED: Record<PhaseName, readonly PhaseName[]> = {
 };
 export const transitionAllowed = (from: PhaseName, to: PhaseName): boolean => ALLOWED[from].includes(to);
 
-/** Stage-1 band: reference +/- pct %, rounded inwards to whole ticks, never below 1. */
+/** Stage-1 band: reference +/- pct %, rounded inwards to whole ticks, never below 1 or above the largest price. */
 export function bandFor(referencePrice: number, pct: number): readonly [Price, Price] {
-  const lo = Math.max(1, Math.ceil((referencePrice * (100 - pct)) / 100));
-  const hi = Math.floor((referencePrice * (100 + pct)) / 100);
-  return [lo as Price, hi as Price];
+  // pct % of the reference, rounded down. In two parts, because referencePrice * pct can be above 2^53 - 1 (BUG_DIARY B9).
+  const distance = Math.floor(referencePrice / 100) * pct + Math.floor(((referencePrice % 100) * pct) / 100);
+  return [Math.max(1, referencePrice - distance) as Price, Math.min(Number.MAX_SAFE_INTEGER, referencePrice + distance) as Price];
 }
 
 /** mulberry32's first output for `seed`, as an unsigned 32-bit integer. Seeded, so replay gives the same value. */

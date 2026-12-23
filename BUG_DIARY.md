@@ -109,6 +109,33 @@ hand on that code, without the simulator.
 - **Covered by**: > "a snapshot with a changed owner or filled quantity is rejected; an unknown field is
   rejected".
 
+## B8 and B9: found by writing the engine again in OCaml
+
+Both engines gave the same results on random logs with small numbers. These two showed up when the prices and
+quantities were near 2^53 - 1, the largest value the log reader accepts. In OCaml whole numbers are exact up to
+2^62 - 1; in JavaScript every number is a double, and above 2^53 - 1 not every whole number exists.
+
+### B8 - REAL: an auction with very large orders crashed the engine
+- **Counterexample**: at-auction phase, sell 9007199254740989 and 9007199254740990 lots, buy the same two
+  quantities, all at one price, then close. Every order is valid.
+- **Effect**: `TypeError: Cannot read properties of undefined (reading 'left')`. With other quantities there was no
+  crash, but a few lots that should trade stayed in the book, which was then crossed after the uncross.
+- **Root cause**: `allocate` was given the total volume and counted it down to 0. The total was a sum above
+  2^53 - 1 and had been rounded: up in the first case, so the loop ran past the last order, and down in the other.
+- **Fix**: `allocate` pairs orders until one side has nothing left. It needs no total.
+- **Covered by**: `test/auction/uncross.test.ts` > "U10. lots are paired exactly also when their total is above
+  2^53 - 1, where numbers are rounded".
+
+### B9 - REAL: the auction's price band was off by one for very large reference prices
+- **Counterexample** (shrunk by fast-check): reference price 2999046611748019, band 3 %.
+- **Effect**: one end of the band is one tick too low or too high, so a limit order there is wrongly accepted or
+  refused.
+- **Root cause**: `bandFor` multiplied first and divided then, and the product was above 2^53 - 1. For reference
+  prices below about 4.5 * 10^13 the product is exact; old logs with such prices replay as before.
+- **Fix**: the percentage is taken in two exact parts, and the upper end is never above the largest price.
+- **Covered by**: `test/auction/rules.test.ts` > "the band is exact for every reference price and ends at the largest
+  price that exists".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

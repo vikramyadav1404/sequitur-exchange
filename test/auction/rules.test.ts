@@ -1,6 +1,7 @@
 // The smaller auction rules, one test each (transition table, seeded random close, bands,
 // risk inside the auction, at-auction cancels, canonical form).
 
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { bandFor, canonicalPhase, closeAtFor, firstRandom, phaseFromCanonical, transitionAllowed, type TradingPhase } from "../../src/auction/phase.js";
 import { PHASE_NAMES, type EngineCommand, type OrderId, type ParticipantId, type PhaseChange, type Price } from "../../src/domain/types.js";
@@ -40,6 +41,19 @@ describe("phase rules", () => {
 
   it("stage-1 band rounds inwards and never goes below 1", () => {
     expect([bandFor(100, 5), bandFor(99, 10), bandFor(3, 100), bandFor(1, 50)]).toEqual([[95, 105], [90, 108], [1, 6], [1, 1]]);
+  });
+
+  it("the band is exact for every reference price and ends at the largest price that exists", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: 1, max }), fc.integer({ min: 1, max: 1000 })), fc.integer({ min: 1, max: 100 }), (ref, pct) => {
+        const [r, x] = [BigInt(ref), BigInt(pct)];
+        const lo = (r * (100n - x) + 99n) / 100n; // rounded up
+        const hi = (r * (100n + x)) / 100n; // rounded down
+        expect(bandFor(ref, pct).map(BigInt)).toEqual([lo < 1n ? 1n : lo, hi > BigInt(max) ? BigInt(max) : hi]);
+      }),
+      { numRuns: 1000 },
+    );
   });
 
   it("canonical form of each phase, and back", () => {
@@ -162,6 +176,26 @@ describe("auction rule stories", () => {
          Accepted #3
       e6. market buy #4 4 [carol]
          Rejected #4 (risk: order qty above limit)
+      positions [] last trade -"
+    `);
+  });
+
+  it("B8. an at-auction order with an id that was used before is refused, also if that order is gone", () => {
+    expect(outcomes([buy(1, 99, 1), auction(100, 10), marketBuy(1, 1), marketBuy(2, 1), marketBuy(2, 3), cancel(2), marketBuy(2, 1)]).join("\n")).toMatchInlineSnapshot(`
+      "e1. buy #1 1@99
+         Accepted #1
+      e2. phase AuctionInput ref=100 band=10%
+         Phase -> AuctionInput
+      e3. market buy #1 1
+         Rejected #1 (duplicate orderId)
+      e4. market buy #2 1
+         Accepted #2
+      e5. market buy #2 3
+         Rejected #2 (duplicate orderId)
+      e6. cancel #2
+         Cancelled #2 (1 left)
+      e7. market buy #2 1
+         Rejected #2 (duplicate orderId)
       positions [] last trade -"
     `);
   });

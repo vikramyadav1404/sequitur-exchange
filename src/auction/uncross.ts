@@ -75,32 +75,28 @@ export function uncross(buys: readonly AuctionOrder[], sells: readonly AuctionOr
   if (maxVol === 0) return { price: null, volume: 0, surplus: 0, fills: [] };
   const price = tieBreak(scored.filter((c) => c.volume === maxVol), referencePrice) as Price;
   const surplus = (scored.find((c) => c.price === price) as { surplus: number }).surplus;
-  return { price, volume: maxVol, surplus, fills: allocate(buys, sells, price, maxVol) };
+  return { price, volume: maxVol, surplus, fills: allocate(buys, sells, price) };
 }
 
-/** Pair eligible buys and sells in priority order until `volume` lots are matched. */
-export function allocate(
-  buys: readonly AuctionOrder[],
-  sells: readonly AuctionOrder[],
-  price: Price,
-  volume: number,
-): { sellId: OrderId; buyId: OrderId; qty: Qty }[] {
+/**
+ * Pair eligible buys and sells in priority order until one side has nothing left. That is exactly the volume at
+ * `price`, without counting it: a total can be above 2^53 - 1, where numbers are rounded (BUG_DIARY B8).
+ */
+export function allocate(buys: readonly AuctionOrder[], sells: readonly AuctionOrder[], price: Price): { sellId: OrderId; buyId: OrderId; qty: Qty }[] {
   const eligible = (os: readonly AuctionOrder[], side: Side) =>
     os.filter((o) => o.price === undefined || (side === "Buy" ? o.price >= price : o.price <= price)).map((o) => ({ ...o, left: o.qty }));
   const b = eligible(buys, "Buy");
   const s = eligible(sells, "Sell");
   const fills: { sellId: OrderId; buyId: OrderId; qty: Qty }[] = [];
-  let left = volume;
   let x = 0;
   let y = 0;
-  while (left > 0) {
+  while (x < b.length && y < s.length) {
     const bo = b[x] as { orderId: OrderId; left: number };
     const so = s[y] as { orderId: OrderId; left: number };
-    const q = Math.min(left, bo.left, so.left);
+    const q = Math.min(bo.left, so.left);
     fills.push({ sellId: so.orderId, buyId: bo.orderId, qty: q as Qty });
     bo.left -= q;
     so.left -= q;
-    left -= q;
     if (bo.left === 0) x++;
     if (so.left === 0) y++;
   }

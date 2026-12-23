@@ -67,6 +67,27 @@ describe("uncross: each rule as a story", () => {
     expect(run([o(99, 3)], [o(101, 3)], 100)).toMatchInlineSnapshot(`"price - volume 0 surplus 0 fills "`);
     expect(run([o(undefined, 3)], [], 100)).toMatchInlineSnapshot(`"price - volume 0 surplus 0 fills "`);
   });
+
+  it("U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference", () => {
+    // at 100: demand 5, supply 3; at 101: demand 3, supply 5
+    for (const [ref, expected] of [[100, 100], [101, 101], [90, 100], [110, 101]] as const) {
+      nextId = 1;
+      expect(run([o(100, 2), o(101, 3)], [o(100, 3), o(101, 2)], ref)).toContain(`price ${expected} volume 3 surplus ${expected === 100 ? 2 : -2} `);
+    }
+  });
+
+  it("U10. lots are paired exactly also when their total is above 2^53 - 1, where numbers are rounded", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    for (const lots of [[max - 2, max - 1], [max, max, max]]) {
+      nextId = 1;
+      const sells = lots.map((qty) => o(100, qty));
+      const buys = lots.map((qty) => o(100, qty));
+      for (const f of [uncross, referenceUncross]) {
+        const fills = f(buys, sells, 100 as Price).fills;
+        expect(fills).toEqual(lots.map((qty, i) => ({ sellId: i + 1, buyId: i + 1 + lots.length, qty })));
+      }
+    }
+  });
 });
 
 /** Random auction orders on both sides (some at-auction), already in priority order. */
