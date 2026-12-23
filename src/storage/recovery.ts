@@ -10,6 +10,7 @@
 // 4. After an accepted loss, set aside every snapshot beyond the prefix. The log will now grow along another history, and
 //    once it is long enough such a snapshot would look usable again.
 // 5. Try the other snapshots newest first. Use the first one that decodes, whose hashes match and that belongs to this log.
+//    One from an older version does not say to which log it belongs. Then the log has to give the same state.
 // 6. Replay the log events after the snapshot's lastSeq.
 // So recovery never invents events and never destroys what it read: the result is always the state after some prefix of the
 // records in the log, all of it is durable, and nothing is left out without a word. A failed fsync is thrown (D39).
@@ -22,7 +23,7 @@ import { afterRecord, EMPTY_LOG, scanLog, type LogEnd } from "../log/eventLog.js
 import type { SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem } from "./fs.js";
 import { goodRecords, isUnfinishedWrite } from "./logEnd.js";
-import { decodeSnapshot, listSnapshots, snapshotSeq } from "./snapshot.js";
+import { decodeSnapshot, encodeSnapshot, listSnapshots, namesItsLog, snapshotSeq } from "./snapshot.js";
 
 export const LOG_NAME = "log.ndjson";
 /** The name of a file with what was cut off the log begins with this; then comes the number of the first record in it. */
@@ -98,8 +99,8 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false }: Rec
   let from = "empty";
   for (const name of snapshots.slice(ahead.length)) {
     const seq = snapshotSeq(name);
-    const t = fs.read(joinPath(dir, name));
-    const r = t === undefined ? { ok: false as const, error: "missing" } : decodeSnapshot(t, (n) => sums.get(n));
+    const t = fs.read(joinPath(dir, name)) ?? "";
+    const r = decodeSnapshot(t, (n) => sums.get(n));
     if (!r.ok) {
       skipped.push(`${name}: ${r.error}`);
       continue;
@@ -108,13 +109,22 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false }: Rec
       skipped.push(`${name}: holds lastSeq ${r.value.lastSeq}`);
       continue;
     }
+    if (!namesItsLog(t) && encodeSnapshot(play(initialState(), scan.events.slice(0, seq))) !== encodeSnapshot(r.value)) {
+      skipped.push(`${name}: the log next to it gives another state`);
+      break; // all of the log is read now anyway, so another snapshot would save nothing
+    }
     state = r.value;
     from = name;
     break;
   }
   const suffix = scan.events.slice(state.lastSeq);
-  for (const e of suffix) state = stepInPlace(state, e).state;
+  state = play(state, suffix);
   return { state, events: scan.events, logEnd, from, replayed: suffix.length, truncatedChars: rest.length, keptIn, logProblem: scan.stop, skippedSnapshots: skipped };
+}
+
+function play(state: EngineState, events: readonly SequencedEvent[]): EngineState {
+  for (const e of events) state = stepInPlace(state, e).state;
+  return state;
 }
 
 /** Copy the end of the log to a file of its own, durably, before it is cut off. Returns the name of that file. */

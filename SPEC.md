@@ -152,6 +152,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D35 | The names of new directories are durable, too (D49) | `test/storage/nodeFsCalls.test.ts` > "mkdir makes the name of every new directory durable, from the top one down, and does nothing for one that is there" |
 | D36 | The lock file keeps every other process out, under whatever name, and is free when its holder is killed (D64) | `test/storage/lockFile.test.ts` > "the lock of another process counts, under whatever name the file is reached, and ends when that process is killed" |
 | D37 | The lock stays for as long as the process runs, and a lock that can't be taken is an error (D64) | `test/storage/lockFile.test.ts` > "anything but a busy lock is an error: another content, a folder, a missing folder" |
+| D38 | A snapshot of an older version is only used if the log gives the same state (D63) | `test/storage/damage.test.ts` > "one of an older version does not name its log: it is used only if the log gives the same state, also in what the state hash does not cover" |
 
 ## Simulation rules (D48)
 

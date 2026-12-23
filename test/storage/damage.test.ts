@@ -374,6 +374,26 @@ describe("a snapshot belongs to one log (D63)", () => {
     expect(recover(fs, DIR)).toMatchObject({ from: snapshotName(6), skippedSnapshots: [] });
   });
 
+  it("one of an older version does not name its log: it is used only if the log gives the same state, also in what the state hash does not cover", () => {
+    const run = (n: number, ...commands: EngineCommand[]) => {
+      const fs = new MemoryFileSystem();
+      const ex = open(fs);
+      for (const c of commands) ex.submit(c);
+      writeSnapshot(fs, DIR, ex.current());
+      ex.submit(buy(n, 90, 1));
+      return fs;
+    };
+    const mine = run(9, buy(1, 100, 1, "P1"), cancel(1));
+    expect(recover(mine, DIR)).toMatchObject({ from: snapshotName(2), replayed: 1, skippedSnapshots: [] });
+    for (const other of [run(9, buy(1, 100, 1, "P1"), buy(2, 99, 1)), run(9, buy(1, 100, 1, "P2"), cancel(1))]) {
+      const fs = mine.copy();
+      put(fs, read(other)); // a log from another history, for example from a backup
+      const r = recover(fs, DIR);
+      expect([r.from, r.replayed, r.skippedSnapshots]).toEqual(["empty", 3, [`${snapshotName(2)}: the log next to it gives another state`]]);
+      expect(encodeSnapshot(r.state)).toBe(encodeSnapshot(replayEvents(scanLog(read(other)).events).state));
+    }
+  });
+
   it("records without a checksum of their own count as well", () => {
     const v2 = (seq: number, qty: number) => `${encodeEventV2({ seq: seq as SeqNo, ts: 0, command: buy(seq, 100, qty) })}\n`;
     const fs = new MemoryFileSystem();

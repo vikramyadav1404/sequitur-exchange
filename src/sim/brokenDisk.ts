@@ -2,7 +2,10 @@
 // there (BUG_DIARY B4 to B6). Recovery itself is not changed. It shows what the step is for: run `simulate` with
 // such a disk and it finds the bug again.
 
+import { afterRecord, EMPTY_LOG, scanLog } from "../log/eventLog.js";
+import { dirOf, joinPath } from "../storage/fs.js";
 import { CUT_PREFIX, LOG_NAME, STALE_SUFFIX } from "../storage/recovery.js";
+import { snapshotSeq } from "../storage/snapshot.js";
 import { SimFileSystem } from "./simFs.js";
 
 /** The bugs that can be brought back: the step of recovery that then has no effect, and a seed that shows it within 60 steps. */
@@ -29,8 +32,19 @@ export class BrokenDisk extends SimFileSystem {
   }
   override append(path: string, data: string, at?: number): void {
     this.recovering = false;
-    // B4 needs snapshots as they were then. Since D63 they say to which log they belong, and that would stop it, too.
-    super.append(path, this.undo === "B4" ? data.replace(/,"log":"[0-9a-f]{8}"/, "") : data, at);
+    super.append(path, data, at);
+  }
+  /** Since D63 a snapshot says to which log it belongs, and that would stop B4, too. So here it always names the one next to it. */
+  override read(path: string): string | undefined {
+    const text = super.read(path);
+    if (this.undo !== "B4" || !path.endsWith(".json")) return text;
+    const dir = dirOf(path);
+    const lastSeq = snapshotSeq(path.slice(dir.length + 1));
+    let end = EMPTY_LOG;
+    scanLog(super.read(joinPath(dir, LOG_NAME)) ?? "", (line, seq) => {
+      if (seq <= lastSeq) end = afterRecord(end, line);
+    });
+    return text?.replace(/"log":"[0-9a-f]{8}"/, `"log":"${end.sum}"`);
   }
 
   override rename(from: string, to: string): void {

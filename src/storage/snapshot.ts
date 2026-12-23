@@ -8,7 +8,8 @@
 // hash does not match its state is detected and ignored. `owners` and `filled` are not in the state
 // hash, but they matter: the risk gate books a maker's fill on the owner of its id. So they have a hash
 // of their own (D50). `log` says which log the snapshot belongs to: if somebody puts another log next to it, for
-// example one from a backup, it must not be used (D63). Older snapshots do not have these two fields; they are still read.
+// example one from a backup, it must not be used (D63). Older snapshots do not have these two fields. They are still read, but
+// without `log` recovery first makes sure that the log gives the same state.
 // Written as: temp file -> fsync -> rename -> fsync the directory, so a crash leaves either the old
 // set of snapshots or the new complete one, never a half-written snapshot under the real name.
 
@@ -55,6 +56,9 @@ export function encodeSnapshot(state: EngineState, logSum?: string): string {
     ...(logSum === undefined ? {} : { log: logSum }),
   });
 }
+
+/** Does this snapshot say to which log it belongs? */
+export const namesItsLog = (text: string): boolean => /,"log":"[0-9a-f]{8}"\}$/.test(text);
 
 /** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
 export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string): string {

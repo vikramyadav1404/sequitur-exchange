@@ -42,7 +42,8 @@ Nothing has been changed, so there is no hurry.
 2. Read the message. It says where the damage is, how many good records are behind it and which snapshot is still good.
 3. **Is there a good copy of the log**, for example a backup? Put it in the place of `log.ndjson`. It may be older than the
    damaged one. Then the later events are missing, and the market is refused again as long as there is a snapshot of them; go on
-   with step 4. A snapshot from another history does no harm: it names the log that it belongs to, and is not used.
+   with step 4. A snapshot from another history does no harm: it names the log that it belongs to, and is not used. One that an
+   older version has written does not, so the start first makes sure that the log gives the same state.
 4. **If there is none**, `npm run recover -- <dir> --accept-loss` goes on after the last good record before the damage. All
    later events do not count any more, also the undamaged ones, and the next event gets the number of the first one that was
    lost. So this is a decision about confirmed orders, and not a repair.
@@ -95,6 +96,9 @@ as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.
   normal stop and after every thousandth event. Until the first one a log without its end looks like a shorter market.
 - **A sector at the very end of the log that is wiped**, if what is missing would fit into one record: it looks like an unfinished
   write, and is cut off with a note.
+- **An older version of this program.** It does not know `market.lock`. This version takes the old lock as well, so an older
+  server is kept out if it uses the same path and the same folder for temporary files. The older `recover` asks for no lock at
+  all, and it still cuts a damaged log without a copy.
 - **Somebody who changes the files on purpose.** The checksums have no key.
 - **A full disk.** Nothing is lost, but the market does not open again until there is some space: an unfinished write has to be copied
   before it is cut off.

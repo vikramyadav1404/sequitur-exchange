@@ -762,8 +762,9 @@ file, although they were undamaged and confirmed, and the server only said how m
   aside in an earlier accident is never replaced; the new one gets another name (B15).
 - **A snapshot names its log.** The field `log` is a checksum over all records up to its event. If somebody puts another log
   next to it, for example a good copy from a backup after a loss was accepted, the snapshot is not used. Before, recovery
-  mixed the state of one history with the later events of the other, without a word (B16). Snapshots without the field are
-  still read. Older versions do not know it, so they skip such a snapshot and replay the whole log.
+  mixed the state of one history with the later events of the other, without a word (B16). A snapshot without the field is
+  still read, but it counts only if a replay of the log gives the same state; so the first start after an update takes a
+  little longer. Older versions do not know the field: they skip such a snapshot and replay the whole log.
 - **If in doubt, refuse.** With `batch:N` or `none` several records can be on their way to the disk at once. A file system
   that writes the later ones first would leave something that looks like damage, and the market asks although nothing was
   lost that was promised. A wrong alarm costs a question, a wrong cut costs events.
