@@ -15,6 +15,8 @@ export type DurableOptions = {
 };
 
 export class DurableExchange {
+  private stopped = false;
+
   private constructor(
     private state: EngineState,
     private readonly fs: FileSystem,
@@ -39,28 +41,46 @@ export class DurableExchange {
     return new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
   }
 
-  /** Log first (durable per the policy), then apply. An fsync error is thrown: the caller must stop. */
+  /** Log first (durable per the policy), then apply. Any error is thrown and stops the exchange. */
   submit(command: EngineCommand): { event: SequencedEvent; outputs: Output[] } {
-    const event = this.sequencer.sequence(command);
-    const r = stepInPlace(this.state, event);
-    this.state = r.state;
-    const every = this.opts.snapshotEvery;
-    if (every !== undefined && event.seq % every === 0) this.snapshot();
-    return { event, outputs: r.outputs };
+    return this.unlessStopped(() => {
+      const event = this.sequencer.sequence(command);
+      const r = stepInPlace(this.state, event);
+      this.state = r.state;
+      const every = this.opts.snapshotEvery;
+      if (every !== undefined && event.seq % every === 0) this.snapshot();
+      return { event, outputs: r.outputs };
+    });
   }
 
   /** Write a snapshot of the current state now. Returns its file name. */
   snapshot(): string {
-    this.writer.flush(); // a snapshot must never be ahead of the durable log
-    return writeSnapshot(this.fs, this.dir, this.state);
+    return this.unlessStopped(() => {
+      this.writer.flush(); // a snapshot must never be ahead of the durable log
+      return writeSnapshot(this.fs, this.dir, this.state);
+    });
   }
 
   /** fsync whatever the batch policy has not synced yet. */
   flush(): void {
-    this.writer.flush();
+    this.unlessStopped(() => this.writer.flush());
   }
 
   current(): EngineState {
     return this.state;
+  }
+
+  /**
+   * After an error (a failed fsync, D39) the log may hold a record this object never applied, so its
+   * state and its next seq can no longer be trusted: refuse everything until `open()` has recovered.
+   */
+  private unlessStopped<T>(work: () => T): T {
+    if (this.stopped) throw new Error("the exchange stopped after an error; open it again to recover");
+    try {
+      return work();
+    } catch (e) {
+      this.stopped = true;
+      throw e;
+    }
   }
 }

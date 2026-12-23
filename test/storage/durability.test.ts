@@ -290,6 +290,43 @@ describe("recovery (D41)", () => {
   });
 });
 
+// Found by the simulator (BUG_DIARY B3 to B7), each written as its smallest sequence.
+describe("promises that broke around a restart (D49, D50)", () => {
+  const perEvent = { durability: { kind: "per-event" } } as const;
+  const batch3 = { durability: { kind: "batch", every: 3 } } as const;
+  const open = (fs: MemoryFileSystem, opts: Parameters<typeof DurableExchange.open>[3] = perEvent) => DurableExchange.open(fs, DIR, new FakeClock(), opts);
+  const survivors = (fs: MemoryFileSystem): number => {
+    const c = fs.copy();
+    c.crash();
+    return recover(c, DIR).state.lastSeq;
+  };
+
+  it("after a failed fsync the exchange refuses everything until it is reopened", () => {
+    const fs = new MemoryFileSystem();
+    const ex = open(fs);
+    ex.submit(buy(1, 100, 1));
+    fs.failNextFsync = true;
+    expect(() => ex.submit(buy(2, 100, 1))).toThrow("injected fsync failure");
+    const log = fs.read(LOG);
+    for (const work of [() => ex.submit(buy(3, 100, 1)), () => ex.snapshot(), () => ex.flush()]) {
+      expect(work).toThrow("the exchange stopped after an error; open it again to recover");
+    }
+    expect(fs.read(LOG)).toBe(log);
+    const again = open(fs); // the record of order 2 was written, so recovery applies it
+    expect(again.current().lastSeq).toBe(2);
+    expect(again.submit(buy(3, 100, 1)).event.seq).toBe(3);
+  });
+
+  it("a failed snapshot stops the exchange too", () => {
+    const fs = new MemoryFileSystem();
+    const ex = open(fs);
+    ex.submit(buy(1, 100, 1));
+    fs.failNextFsync = true;
+    expect(() => ex.snapshot()).toThrow("injected fsync failure");
+    expect(() => ex.submit(buy(2, 100, 1))).toThrow("the exchange stopped after an error");
+  });
+});
+
 describe("fault injection (properties, D41)", { timeout: 600_000 }, () => {
   it("truncating the log at every offset recovers exactly the state of a prefix", () => {
     checkCommands(
