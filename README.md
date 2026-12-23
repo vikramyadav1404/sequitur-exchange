@@ -5,7 +5,8 @@ A deterministic, replayable limit order book and matching engine in TypeScript.
 [![CI](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/vikramyadav1404/sequitur-exchange/actions/workflows/ci.yml)
 
 **Live:** [vikramyadav1404.github.io/sequitur-exchange](https://vikramyadav1404.github.io/sequitur-exchange/).
-Runs entirely in the browser: there is no server, so each tab has its own exchange. Sign-in takes a name only.
+That site is static, so each browser tab has its own exchange there. With [the server](#live-server) (`npm run serve`)
+everybody who opens the page trades in one market.
 
 ![Web app: sign in, place a buy limit order that fills against two resting asks, then replay the sample log and see verify fail after one event is changed](docs/media/demo.gif)
 
@@ -55,6 +56,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
 | Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
+| Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes | `npm run serve`, then open `http://localhost:8080` in two windows | D58 |
 | Web app | trade, amend, cancel, change the market phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
 
 ## Design
@@ -147,6 +149,7 @@ flowchart LR
     REC["cli/recover.ts"]
     BEN["cli/bench.ts"]
     SMR["cli/sim.ts"]
+    SRV["cli/serve.ts"]
     WEB["web/src/exchange/session.ts"]
   end
   subgraph core["src/ (shared core)"]
@@ -166,6 +169,7 @@ flowchart LR
   REC --> DX
   SMR -->|"seeded plan on a simulated disk"| DX
   SMR -->|"oracle"| ST
+  SRV -->|"Market: names, owners, ids"| DX
   BEN -->|"apply() per command"| OB
   RPL -->|"replay()"| RE
   RPL --> SH
@@ -173,6 +177,7 @@ flowchart LR
   FEED --> ST
   FEED --> FP
   WEB -->|"systemClock + FileLogWriter<br/>on MemoryFileSystem"| LX
+  WEB -->|"Replica of a server's log"| ST
   WEB --> FP
   WEB --> MDC2
   WEB --> RE
@@ -192,7 +197,7 @@ flowchart LR
   class FP,MDC2 feed
   class RE,SH,FM2 replay
   class WEB,SHIM web
-  class SIM,RPL,FEED,REC,BEN,SMR,NC cli
+  class SIM,RPL,FEED,REC,BEN,SMR,SRV,NC cli
   style entry fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   style core fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
   linkStyle default stroke:#64748B,stroke-width:1.5px
@@ -330,6 +335,45 @@ The repository contains only a small hand-written example. Free samples of real 
 [LOBSTER website](https://php.lobsterdata.com/info/DataSamples.php); keep them outside the repository, because no
 licence there allows passing them on.
 
+## Live server
+
+```bash
+npm ci && npm ci --prefix web     # once
+npm run serve                     # then open http://localhost:8080 in two browser windows
+```
+
+One market for everybody who opens the page. The server is the durable exchange with a few HTTP calls in front of it
+(`src/server`). It uses only Node's own modules.
+
+1. **Orders** go to `POST /api/orders`. The server checks who sends them and whose order is cancelled or amended, numbers
+   new orders, and hands the command to the exchange: log it, fsync, then apply. Everything else is the engine's answer.
+2. **Every browser is a replica.** It gets the log, line by line as it is in the file, and replays it through the same
+   engine (`src/server/replica.ts`). So the book, the queue, the positions and the chart come from the code that also runs
+   without a server. The server adds its state hash now and then, and the page shows after which event both were equal.
+3. **New events come by long poll.** `GET /api/log?after=<seq>&crc=<its checksum>` answers at once if there are newer
+   events and otherwise waits for the next one. Every request says where the client is, so after a lost connection it goes
+   on from there, and no event is missed or applied twice.
+4. **Names**: whoever takes a name first has it. The answer is a token (an HMAC of the name) that later requests carry.
+   There are no passwords.
+5. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
+   Try it: kill it while you trade, and start it again.
+6. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
+   alone finds a market. They are seeded, and their orders are in the log like all others. `npm run serve -- --no-house`
+   leaves them out, so that they do not take an order that was meant for somebody else.
+
+At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
+closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/live`.
+
+**On the internet.** GitHub Pages only serves files, so it can't run this. Two ways that can:
+
+- From your own computer, for as long as it is on: `cloudflared tunnel --url http://localhost:8080` prints a public address
+  ([cloudflared](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/), no account needed).
+- On any host for Node programs: build with `npm ci --include=dev && npm ci --include=dev --prefix web && npm run serve:build`,
+  start with `node dist/cli/serve.js --host 0.0.0.0 --dir <directory>`. The port comes from the variable `PORT`. If the host
+  does not keep the directory, the market begins again whenever the program is started again.
+
+(D58)
+
 ## What is tested and how
 
 [SPEC.md](SPEC.md) lists every rule and invariant with the test that checks it (`file` > "test
@@ -350,6 +394,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
 | The whole engine, against another language | the sample log and seeded random logs (all log versions, very large numbers, damaged records) replayed by this engine and by the OCaml one with both of its books: every output, every state hash and the final state must be the same bytes | O | `npm run ocaml:diff` |
+| Live server | real HTTP requests; generated commands of several traders with clients that ask at any time, get events twice, and see the server lose its power: every client must end with the server's state | N | `npx vitest run test/server` |
 | Price-level structures | sorted array and tick ladder give identical outputs, snapshots and hashes | L | `npx vitest run test/book/ladder.prop.test.ts` |
 | Types | type-level tests: misuse (a raw number as a `Price`, a transition out of a finished order) does not compile | - | `npm run typecheck` |
 | The tests themselves | mutation testing (Stryker); every surviving mutant is explained in [docs/mutation-notes.md](docs/mutation-notes.md) as a fixed gap or an equivalent mutant; planted bugs are in [BUG_DIARY.md](BUG_DIARY.md) | - | `npm run test:mutation` |
@@ -423,7 +468,10 @@ every sample, and the max is usually a garbage-collection pause.
 directly. The live site is built and deployed by `.github/workflows/pages.yml` on every push to
 `master`.
 
-- **Sign in**: you type a trader name; there is no password and no server. The name is
+- **Which market**: the page looks for a server behind it. With one, the Trade page is the server's market
+  ([live server](#live-server)). Without one, as on the live site, the tab has an exchange of its own, and what follows
+  describes that.
+- **Sign in**: you type a trader name; there is no password. The name is
   kept in `sessionStorage` and only tags the orders you place, so the UI can show which are yours.
 - **Trade**: the exchange starts from `examples/sample.ndjson`; every order, amend, cancel and phase
   change you make becomes a new event. The ticket offers limit (optionally post-only), market, IOC
@@ -511,7 +559,13 @@ incoming order, U = order ids accepted so far.
 
 ## Known limitations
 
-- Single process, single symbol. No networking and no authentication (the web app asks for a name only).
+- Single process, single symbol.
+- The server has names with tokens, not accounts: nobody proves who they are, and a lost token can't be replaced. It speaks
+  plain HTTP, so TLS is the task of the host or tunnel in front of it.
+- A browser that joins a server replays its whole log, so joining takes longer as the log grows. And everybody sees the
+  whole log with all names; a real exchange publishes neither. (D58)
+- Every page that is open on the server keeps one connection. Over HTTP/1.1 a browser opens only six to one address, so at
+  most six windows of the same browser can be in the market. (D58)
 - The risk gate has static limits per participant (max order qty, max position, price collar); no
   margin, credit or kill switch.
 - Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
@@ -532,7 +586,7 @@ incoming order, U = order ids accepted so far.
   below the published levels (D53).
 - The simulated disk models power cuts, torn writes, failed fsyncs and flipped bits, but not a disk that
   reports success for data it did not write.
-- The web app keeps its log in memory, so a page reload starts again from the sample log.
+- Without a server the web app keeps its log in memory, so a page reload starts again from the sample log.
 - With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
   (array insert/remove shifts entries). The tick ladder avoids that inside its band but needs memory
   for the whole band.
@@ -562,7 +616,8 @@ src/projection/   positions and PnL
 src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
 src/bench/        seeded benchmark workload
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
-src/cli/          replay, feed, simulate, recover, bench, sim, lobster
+src/server/       the live server: shared market, names, HTTP, the replica in the browser, the house
+src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests

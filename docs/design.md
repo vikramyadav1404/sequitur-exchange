@@ -203,3 +203,27 @@ Why the oracle can be trusted: it never asks recovery what should have survived.
 with the records it caused, character by character, and it replays them from the start, without snapshots.
 The same engine code runs on both sides, so an engine bug would not show here; that is what the reference
 book and the other properties are for.
+
+## 10. Live server
+
+`src/server` (D58) puts one `DurableExchange` behind HTTP.
+- `market.ts`: names, ownership, order ids, limits per trader, and the log as a list of lines in memory. It knows no HTTP.
+- `http.ts`: the calls. `GET /api/log` answers at once or waits until `market.news()` resolves: at the next event, or when
+  another trader comes, so that everybody sees how many there are.
+- `replica.ts`: the client's side. Applies lines in order, skips the ones it has, and stops at a gap, a bad checksum or a
+  state hash that differs. The web app and the tests use the same class.
+- `names.ts`: tokens. `lock.ts`: only one server per directory. `house.ts`: the two traders of the server.
+
+One order, from click to the other screens: `POST /api/orders` -> checks -> append to the log -> fsync -> engine -> the
+answer, with every event that the sender did not have yet. The same event wakes all waiting `GET /api/log` requests; each
+browser applies it to its own copy and asks again.
+
+| Step | Cost | Why |
+|---|---|---|
+| An order | the engine's cost, plus one fsync | ids and owners are map lookups |
+| Waking the clients | O(waiting clients) | one answer for each |
+| A client that joins | O(events so far) | it replays the log |
+| State hash for the clients | O(R + U log U) | after every `CHECK_EVERY`-th event, and for a client that joins |
+
+The server runs on one thread, and every command is handled from the check to the answer before the next one starts, so
+there is one order of events without any locks.

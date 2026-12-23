@@ -3,6 +3,9 @@ dist/
 coverage/
 *.log
 
+# markets of `npm run serve`: logs, snapshots and the key for the names
+data/
+
 # OS junk
 .DS_Store
 ._*

@@ -610,7 +610,8 @@ Two more pages, on the same code as the commands:
   tell another story than the one on the page.
 
 ## D58 - A server: one market for everybody, and every browser is a replica
-`src/server` runs one `DurableExchange` for several traders.
+`npm run serve` runs one `DurableExchange` behind HTTP (`src/server`). The web app looks for a server and otherwise works as
+before, with one exchange per tab.
 - **Clients get the log and replay it.** The engine is deterministic and already runs in the browser, so the same events
   give the same state there, and all views of the Trade page stay as they are. The wire format is the log format (D38), with
   its checksums. The server's state hashes show that a replica is right. A real exchange sends feeds instead (D16, D36) and
@@ -636,5 +637,6 @@ Two more pages, on the same code as the commands:
   after the first double seq. A server therefore holds a local address (a named pipe or a socket file) that is made from
   the path of its directory. The operating system frees it when the process ends, also after a crash, which a file with a
   process id does not do.
+- **After a disk error the process ends**, because the exchange must not go on (D49). The next start recovers.
 - **The house** (`src/server/house.ts`) sends ordinary commands from a seeded generator, and only while somebody is
   connected, so that the log does not grow for nobody. It is quiet in an auction.

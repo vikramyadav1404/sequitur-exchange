@@ -1,0 +1,95 @@
+// Usage: npm run serve [-- --port <n>] [--lan] [--dir <dir>] [--no-house] [--seed <n>] [--durability per-event|batch:N|none]
+// Runs one market for everybody who opens the page (D58): the web app and its API on http://localhost:8080. The market is
+// kept in --dir (default data/live, a durable exchange directory, D39-D41), so it goes on where it was after a restart.
+//   --lan        also for other devices in this network; without it only this computer can connect
+//   --host <a>   listen on this address; a host in the internet usually wants 0.0.0.0
+//   --no-house   without the two traders of the house (src/server/house.ts)
+// The port can also come from the variable PORT, as hosting services set it.
+
+import { randomBytes } from "node:crypto";
+import { networkInterfaces } from "node:os";
+import { fileURLToPath } from "node:url";
+import { systemClock } from "../sequencer/sequencer.js";
+import { House } from "../server/house.js";
+import { createMarketServer } from "../server/http.js";
+import { lock } from "../server/lock.js";
+import { Market } from "../server/market.js";
+import { nodeFs } from "../storage/nodeFs.js";
+import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
+
+const args = parseArgs(process.argv.slice(2), ["port", "host", "dir", "seed", "durability"], ["lan", "no-house"]);
+if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
+const port = intFlag(args, "port") ?? Number(process.env["PORT"] ?? 8080);
+const host = args.flags.get("host") ?? (args.switches.has("lan") ? "0.0.0.0" : "127.0.0.1");
+const dir = args.flags.get("dir") ?? "data/live";
+const durability = durabilityFlag(args);
+
+const page = nodeFs.read(fileURLToPath(new URL("../../web/dist/single/index.html", import.meta.url)));
+if (page === undefined) fail("the web app is not built: run `npm run serve`, or `npm run serve:build` once");
+
+const locked = await lock(nodeFs, dir);
+if (!locked.ok) fail(`${locked.error}. Is the server already running?`);
+
+const market = Market.open({
+  fs: nodeFs,
+  dir,
+  clock: systemClock,
+  makeKey: () => randomBytes(32).toString("hex"),
+  ...(durability === undefined ? {} : { durability }),
+});
+
+let timer: NodeJS.Timeout | undefined;
+if (!args.switches.has("no-house")) {
+  const house = new House(market, intFlag(args, "seed") ?? 1);
+  house.step(); // fills the book
+  // Only while somebody is there, so that the log does not grow for nobody.
+  timer = setInterval(() => guard(() => (market.online() > 0 ? house.step() : undefined)), 1_000);
+}
+
+const operatorKey = randomBytes(9).toString("base64url");
+const server = createMarketServer({ market, page, operatorKey, onError: broken });
+server.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code === "EADDRINUSE") fail(`port ${port} is in use. Is the server already running? Otherwise choose another one: npm run serve -- --port ${port + 1}`);
+  broken(e);
+});
+server.listen(port, host, () => {
+  const { events, from, replayed } = market.recovered();
+  console.log("Sequitur is live.\n");
+  console.log(`  open:        http://localhost:${port}`);
+  if (args.switches.has("lan")) for (const a of lanAddresses()) console.log(`  same Wi-Fi:  http://${a}:${port}`);
+  console.log(`  operator:    http://localhost:${port}/#operator=${operatorKey}   (may change the market phase; keep it to yourself)`);
+  console.log(`  market:      ${dir}, ${events.length === 0 ? "new" : `${events.length} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
+  console.log("\nCtrl+C stops it. The market is kept.");
+});
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    clearInterval(timer);
+    guard(() => market.close());
+    server.close();
+    server.closeAllConnections();
+    console.log(`\nStopped after event ${market.last()}. The next start goes on from there.`);
+    process.exit(0);
+  });
+}
+
+/** After an error the exchange must not go on (D49). The process ends, and the next start recovers from the disk. */
+function broken(e: unknown): never {
+  console.error("the server stops because of an error:", e);
+  process.exit(1);
+}
+
+function guard(work: () => void): void {
+  try {
+    work();
+  } catch (e) {
+    broken(e);
+  }
+}
+
+function lanAddresses(): string[] {
+  return Object.values(networkInterfaces())
+    .flatMap((list) => list ?? [])
+    .filter((a) => a.family === "IPv4" && !a.internal)
+    .map((a) => a.address);
+}
