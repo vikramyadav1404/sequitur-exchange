@@ -24,10 +24,11 @@ type Props = {
   readonly suggestedReference: number | undefined;
   readonly lastSeq: number;
   readonly mayChange: boolean;
+  readonly busy: boolean; // a command is on its way
   readonly onChange: (to: PhaseName, form: PhaseForm) => Promise<string | undefined>; // an error message, if it was refused
 };
 
-export function MarketPhase({ phase, current, indicative, trader, suggestedReference, lastSeq, mayChange, onChange }: Props) {
+export function MarketPhase({ phase, current, indicative, trader, suggestedReference, lastSeq, mayChange, busy, onChange }: Props) {
   const [edited, setEdited] = useState<PhaseForm>({ referencePrice: "", bandPercent: "10", seed: "7", window: "5" });
   const [refTouched, setRefTouched] = useState(false);
   // Until the user types a reference price, follow the last trade.
@@ -116,7 +117,7 @@ export function MarketPhase({ phase, current, indicative, trader, suggestedRefer
                 </label>
               </div>
             )}
-            <button type="submit" className="btn block ghost">
+            <button type="submit" className="btn block ghost" disabled={busy}>
               {to === "Closed" && current.startsWith("Auction") ? "Close now (uncross)" : `Go to: ${PHASE_LABELS[to]}`}
             </button>
           </form>

@@ -89,6 +89,15 @@ export function loadSampleCheckpoints(): Checkpoint[] {
 
 // ---------- live trading ----------
 
+/** A command that was sent to a server and has no definite answer yet (D60). */
+export type OnItsWay = {
+  readonly command: EngineCommand;
+  /** "not confirmed": it is too late to send it once more without being asked. */
+  readonly state: "sending" | "asking again" | "not confirmed";
+  readonly askAgain: () => void; // send the same command again, which can't make two of it
+  readonly leaveIt: () => void; // stop asking; it may still turn up in the log
+};
+
 /** What the Trade page shows of a market, kept up to date event by event. */
 export abstract class MarketView {
   /** True if this is one market for everybody on a server, false if it is only in this tab. */
@@ -96,6 +105,8 @@ export abstract class MarketView {
   /** May this trader move the market to another phase? */
   abstract readonly canChangePhase: boolean;
   readonly history: HistoryEntry[] = [];
+  /** At most one command is on its way at a time. Without a server there never is one. */
+  onItsWay: OnItsWay | undefined;
 
   private readonly publisher = new FeedPublisher();
   private readonly client = new MarketDataClient();
@@ -106,7 +117,7 @@ export abstract class MarketView {
 
   abstract current(): EngineState;
 
-  /** Send a command. The value is what the engine did; an error means that the command did not get to it. */
+  /** Send a command. The value is what the engine did. An error says why there is nothing to show. */
   abstract send(command: EngineCommand, trader: string): Promise<Result<HistoryEntry>>;
 
   // For useSyncExternalStore: the views below are new whenever version() is.
@@ -357,6 +368,9 @@ export function tamper(events: readonly SequencedEvent[], seq: number): Sequence
 }
 
 // ---------- text for the UI ----------
+
+/** The same without the order id: the server gives a new order its id, so before the answer it is not known. */
+export const describeUnsent = (c: EngineCommand): string => ("participant" in c ? describeCommand(c).replace(` · #${c.orderId}`, "") : describeCommand(c));
 
 export function describeCommand(c: EngineCommand): string {
   switch (c.type) {

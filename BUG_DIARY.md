@@ -163,6 +163,15 @@ quantities were near 2^53 - 1, the largest value the log reader accepts. In OCam
 - **Covered by**: `test/storage/durability.test.ts` > "recovery refuses it and changes no file, whatever is new about
   the record" and > "recovery refuses only a whole record that it does not know, and then it changes nothing (D59)".
 
+## B12 - REAL: a double click on Buy gave two orders
+- **Found by**: clicking twice, as fast as a normal double click, in a browser that was connected to the live server.
+- **Effect**: two orders in the market. Every click is a command of its own, so the ref of D59 does not help.
+- **Root cause**: the button was only closed while a request was on its way. On the same computer the answer comes back
+  before the second half of the double click.
+- **Fix**: after a click the page sends no other command for half a second, with or without a server (D60).
+- **Covered by**: tried in a browser: a double click, and Enter twice, are one order; two clicks with a pause are two. There
+  is no test in this repository, because browser tests would need another development dependency.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

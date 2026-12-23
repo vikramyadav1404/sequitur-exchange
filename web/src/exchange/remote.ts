@@ -6,7 +6,8 @@ import type { EngineState } from "../../../src/engine/engine.js";
 import { err, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
 import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
-import { MarketView, type HistoryEntry } from "./session.js";
+import { deliver, newRef, type Answer } from "../../../src/server/sender.js";
+import { MarketView, type HistoryEntry, type OnItsWay } from "./session.js";
 
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
 export async function findServer(): Promise<boolean> {
@@ -64,7 +65,9 @@ export function operatorKey(): string | undefined {
   return fromLink;
 }
 
-export type Connection = "connecting" | "live" | "lost";
+export type Connection = "connecting" | "live" | "lost" | "stopped";
+
+const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
 
 export class RemoteSession extends MarketView {
   readonly shared = true;
@@ -75,12 +78,21 @@ export class RemoteSession extends MarketView {
   /** Events that this copy does not have yet. */
   behind = 0;
   private readonly copy = new Replica();
+  /** The ref of the command that is on its way, and whom to tell when the log has it. */
+  private waitsFor: { readonly ref: string; readonly found: (seq: number) => void } | undefined;
+  private stopped = false;
+  private end: () => void = () => {};
+  /** Resolves when this copy can't go on. */
+  private readonly ended = new Promise<"ended">((resolve) => (this.end = () => resolve("ended")));
 
-  /** `onBroken` is called when this copy can't go on; a new session has to start from the beginning of the log. */
+  /**
+   * `onBroken` is called when this copy can't go on; a new session has to start from the beginning of the log. `event` is
+   * the one that can't be taken. It is missing if the server has another log now.
+   */
   constructor(
     private readonly token: string,
     private readonly operator: string | undefined,
-    private readonly onBroken: (why: string) => void,
+    private readonly onBroken: (why: string, event?: number) => void,
   ) {
     super();
     this.canChangePhase = operator !== undefined;
@@ -98,7 +110,7 @@ export class RemoteSession extends MarketView {
   /** Follow the server's log until `signal` is aborted. If the connection is lost, try again and go on from the same event. */
   async follow(signal: AbortSignal): Promise<void> {
     let pause = 0;
-    while (!signal.aborted) {
+    while (!signal.aborted && !this.stopped) {
       try {
         // 0 is never right, because we are there: the first answer after a lost connection comes at once.
         const known = this.connection === "live" ? this.online : 0;
@@ -106,11 +118,11 @@ export class RemoteSession extends MarketView {
         // its answer.
         const res = await fetch(`api/log?${this.where()}&online=${known}`, { headers: this.headers(), signal, cache: "no-store" });
         const r = (await res.json()) as LogReply | Problem;
-        if ("why" in r && r.why === "other log") return this.onBroken(r.error);
+        if ("why" in r && r.why === "other log") return this.stop(r.error);
         if ("error" in r) throw new Error(r.error);
         pause = 0;
-        this.connection = "live";
-        if (!this.take(r)) return;
+        if (!this.stopped) this.connection = "live";
+        this.take(r);
       } catch {
         if (signal.aborted) return;
         this.connection = "lost";
@@ -121,20 +133,51 @@ export class RemoteSession extends MarketView {
     }
   }
 
+  /** One ref for the command, however often it is sent (D59). What is sent when, and what an answer means: sender.ts (D60). */
   async send(command: EngineCommand): Promise<Result<HistoryEntry>> {
+    if (this.onItsWay !== undefined) return err("Another command is still on its way.");
     const { orderId, participant, ...rest } = { orderId: undefined, participant: undefined, ...command };
     const body = participant === undefined && orderId !== undefined ? { ...rest, orderId } : rest; // the server numbers new orders
-    let r: OrderReply | Problem;
+    const ref = newRef();
+    const message = JSON.stringify({ ...body, ref });
+    const inLog = new Promise<number>((found) => (this.waitsFor = { ref, found }));
     try {
-      const res = await fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(), body: JSON.stringify(body) });
-      r = (await res.json()) as OrderReply | Problem;
-    } catch {
-      return err("No answer from the server. If the order got there, it shows up in the event log.");
+      for (;;) {
+        this.show(command, "sending");
+        const post = (signal: AbortSignal) => this.post(message, signal);
+        const outcome = await Promise.race([deliver({ post, inLog, onSilence: () => this.show(command, "asking again"), clock }), this.ended]);
+        if (outcome === "ended") return err("The page had to load the market again. The event log shows if this got there.");
+        if (outcome.kind === "logged") return this.entry(outcome.seq);
+        if (outcome.kind === "refused") return err(outcome.error);
+        const choice = new Promise<"again" | "leave">((choose) => this.show(command, "not confirmed", choose));
+        const next = await Promise.race([inLog, choice, this.ended]); // the log can still bring it
+        if (typeof next === "number") return this.entry(next);
+        if (next !== "again") return err("Not confirmed. If it got there, or still gets there, the event log shows it.");
+      }
+    } finally {
+      this.waitsFor = undefined;
+      this.onItsWay = undefined;
+      this.changed();
     }
-    if ("error" in r) return err(r.error);
-    this.take(r);
-    const entry = this.history[r.seq - 1];
-    return entry === undefined ? err(`This is event ${r.seq}. The page is still catching up.`) : ok(entry);
+  }
+
+  private show(command: EngineCommand, state: OnItsWay["state"], choose: (what: "again" | "leave") => void = () => {}): void {
+    this.onItsWay = { command, state, askAgain: () => choose("again"), leaveIt: () => choose("leave") };
+    this.changed();
+  }
+
+  /** What the engine did with event `seq`. */
+  private entry(seq: number): Result<HistoryEntry> {
+    const entry = this.history[seq - 1];
+    return entry === undefined ? err(`This is event ${seq}. The page is still catching up.`) : ok(entry);
+  }
+
+  /** Send the command once. Throws if there is no answer, or one that is not from the server, like the error page of a tunnel. */
+  private async post(message: string, signal: AbortSignal): Promise<Answer> {
+    const res = await fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(), body: message, signal });
+    const body = (await res.json()) as OrderReply | Problem;
+    if ("lines" in body) this.take(body);
+    return { status: res.status, body };
   }
 
   private where(): string {
@@ -150,14 +193,25 @@ export class RemoteSession extends MarketView {
     };
   }
 
-  /** Apply what the server sent. False if this copy is broken. */
-  private take(r: LogReply): boolean {
-    const done = this.copy.absorb(r, (event, outputs) => this.record(event, outputs, this.sender(event)));
+  /** Apply what the server sent. */
+  private take(r: LogReply): void {
+    if (this.stopped) return;
+    const done = this.copy.absorb(r, (event, outputs) => {
+      this.record(event, outputs, this.sender(event));
+      // Nobody else can have this ref before our command is in the log, so the first event with it is ours.
+      if (event.ref !== undefined && event.ref === this.waitsFor?.ref) this.waitsFor.found(event.seq);
+    });
     this.online = r.online;
     this.behind = Math.max(0, r.last - this.copy.position().after);
+    if (!done.ok) this.stop(done.error, this.copy.position().after + 1);
     this.changed();
-    if (!done.ok) this.onBroken(done.error);
-    return done.ok;
+  }
+
+  private stop(why: string, event?: number): void {
+    this.stopped = true;
+    this.connection = "stopped";
+    this.end();
+    this.onBroken(why, event);
   }
 
   /** Who sent a command. Cancels and amends do not say it, but only the owner of an order can send them. */

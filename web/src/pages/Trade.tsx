@@ -1,10 +1,11 @@
-import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Checkpoint } from "../../../src/replay/replay.js";
 import { STP_MODES, type EngineCommand, type OrderId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
 import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
 import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
 import { MarketPhase } from "../components/MarketPhase.js";
+import { OnItsWay } from "../components/OnItsWay.js";
 import { Positions } from "../components/Positions.js";
 import { Queue } from "../components/Queue.js";
 import {
@@ -23,6 +24,9 @@ import {
   type PhaseForm,
 } from "../exchange/session.js";
 import { RemoteSession } from "../exchange/remote.js";
+
+/** After a click no other command can be sent for so long, so a double click is one order. Windows waits half a second for one. */
+const CLICK_MS = 500;
 
 type Props = {
   readonly session: MarketView;
@@ -43,6 +47,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const [error, setError] = useState<string | undefined>();
   const [last, setLast] = useState<HistoryEntry | undefined>();
   const [sending, setSending] = useState(false);
+  const busy = useRef(false); // the same, but known at once, also before the page is drawn again
   const [level, setLevel] = useState<LevelKey | undefined>({ side: "Sell", price: 104 });
 
   const view = useMemo(() => {
@@ -68,11 +73,17 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
   const lastTrade = view.trades[view.trades.length - 1];
   const expected = new Map(sampleCheckpoints.map((c) => [c.seq as number, c.stateHash]));
 
-  /** Send a command and show the engine's answer. Returns an error text if the command did not get to the engine. */
+  /** Send a command and show the engine's answer. Returns a text if there is no answer to show. */
   const submit = async (command: EngineCommand): Promise<string | undefined> => {
-    setSending(true);
+    if (busy.current) return undefined; // the second half of a double click
+    const free = (is: boolean) => {
+      busy.current = !is;
+      setSending(!is);
+    };
+    free(false);
+    const clicked = Date.now();
     const r = await session.send(command, trader);
-    setSending(false);
+    setTimeout(() => free(true), Math.max(0, CLICK_MS - (Date.now() - clicked)));
     if (!r.ok) return r.error;
     setLast(r.value);
     return undefined;
@@ -118,6 +129,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
 
   return (
     <div className="page">
+      {session.onItsWay && <OnItsWay sent={session.onItsWay} />}
       <div className="stats">
         <Stat label="Last trade" value={lastTrade ? lastTrade.price : "–"} />
         <Stat label="Best bid" value={view.bestBid ?? "–"} tone="bid" />
@@ -239,6 +251,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
               suggestedReference={lastTrade?.price}
               lastSeq={view.lastSeq}
               mayChange={session.canChangePhase}
+              busy={sending}
               onChange={changePhase}
             />
           </Panel>
@@ -259,7 +272,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                       <button type="button" className="btn small ghost" onClick={() => (amending?.id === o.orderId ? setAmending(undefined) : startAmend(o))}>
                         Amend
                       </button>
-                      <button type="button" className="btn small ghost" onClick={() => cancel(o.orderId)}>
+                      <button type="button" className="btn small ghost" disabled={sending} onClick={() => cancel(o.orderId)}>
                         Cancel
                       </button>
                     </span>
@@ -273,7 +286,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
                           <span>New quantity left</span>
                           <input inputMode="numeric" value={amending.qty} onChange={(e) => setAmending({ ...amending, qty: e.target.value, error: undefined })} />
                         </label>
-                        <button type="submit" className="btn small">
+                        <button type="submit" className="btn small" disabled={sending}>
                           Send amend
                         </button>
                         <p className="hint">Same price and less quantity keeps your place; a new price or more quantity goes to the back.</p>

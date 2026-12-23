@@ -351,7 +351,9 @@ One market for everybody who opens the page. The server is the durable exchange 
    new orders, and hands the command to the exchange: log it, fsync, then apply. Everything else is the engine's answer.
 2. **An order that is sent twice is still one order**, if it has a `ref`: a number that its sender chose. The log keeps it.
    When the same command comes again with it, nothing happens, and the answer names the place of the first one, also after a
-   restart. So after a lost answer a client can simply ask again. (D59)
+   restart. So if an answer gets lost, the page sends the same command again (`src/server/sender.ts`). After ten seconds it
+   stops and says that the order is not confirmed, because a later order may not be what the trader wants any more. Try it:
+   stop the server, place an order, and start the server again. (D59, D60)
 3. **Every browser is a replica.** It gets the log, line by line as it is in the file, and replays it through the same
    engine (`src/server/replica.ts`). So the book, the queue, the positions and the chart come from the code that also runs
    without a server. The server adds its state hash now and then, and the page shows after which event both were equal.
