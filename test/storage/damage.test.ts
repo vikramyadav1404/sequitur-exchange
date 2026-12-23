@@ -88,6 +88,15 @@ describe("a damaged market is refused", () => {
           What is cut off the log is then kept in a file next to it, and later snapshots are kept, too."
     `);
     expect(refusal(fs, () => open(fs))).toBe(refusal(fs)); // the server says the same
+    const last = market(2);
+    last.corrupt(LOG, read(last).length - 30, "#"); // nothing good behind it, and no snapshot
+    expect(refusal(last)).toMatchInlineSnapshot(`
+      "data/log.ndjson is damaged: record 2: checksum mismatch. No file was changed.
+        A crash does not leave this behind. Events that were confirmed may be lost, so this is not for recovery to decide.
+        - If you have a good copy of the log, put it back.
+        - To go on after event 1 without the rest:  npm run recover -- data --accept-loss
+          What is cut off the log is then kept in a file next to it, and later snapshots are kept, too."
+    `);
   });
 
   it("a log that has lost its end, exactly between two records", () => {
@@ -200,14 +209,25 @@ describe("what is cut off or set aside is kept", () => {
     const fs = market(2);
     const text = read(fs);
     const names = () => fs.list(DIR).filter((n) => n.startsWith(CUT_PREFIX));
-    for (const end of [text.slice(0, -30), text.slice(0, -30)]) (put(fs, end), recover(fs, DIR));
-    expect(names()).toEqual(["log.cut-000000000002"]);
-    put(fs, text.slice(0, -31));
-    recover(fs, DIR);
+    const again = (end: string): string | undefined => (put(fs, end), recover(fs, DIR).keptIn);
+    for (let i = 0; i < 2; i++) expect(again(text.slice(0, -30))).toBe("log.cut-000000000002");
+    for (let i = 0; i < 2; i++) expect(again(text.slice(0, -31))).toBe("log.cut-000000000002.2");
+    expect(names()).toEqual(["log.cut-000000000002", "log.cut-000000000002.2"]);
     // A byte that is no text looks the same as every other one of these, so here equal is not sure to be equal.
     const odd = `${text.slice(0, -30)}\ufffd`;
-    for (const end of [odd, odd]) (put(fs, end), recover(fs, DIR));
+    for (const n of [3, 4]) expect(again(odd)).toBe(`log.cut-000000000002.${n}`);
     expect(names()).toEqual(["log.cut-000000000002", "log.cut-000000000002.2", "log.cut-000000000002.3", "log.cut-000000000002.4"]);
+  });
+
+  it("a file that is there already counts only when all of it is on the disk", () => {
+    const fs = market(2);
+    const end = read(fs).split("\n")[1]?.slice(0, -5) as string;
+    put(fs, `${read(fs).split("\n")[0]}\n${end}`);
+    fs.create(`${DIR}/log.cut-000000000002`); // somebody has made this copy by hand, and the system has not written it yet
+    fs.append(`${DIR}/log.cut-000000000002`, end);
+    expect(recover(fs, DIR).keptIn).toBe("log.cut-000000000002");
+    fs.crash();
+    expect(read(fs, "log.cut-000000000002")).toBe(end);
   });
 
   it("a log that changes while recovery reads it is not cut", () => {

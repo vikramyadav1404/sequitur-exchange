@@ -50,6 +50,17 @@ describe("a write that a crash has cut short", () => {
     expect(isUnfinishedWrite(zeros(41) + r.slice(41), 512 - 40)).toBe(false); // one sector, and one character of the next one
     expect(isUnfinishedWrite(r.slice(0, 41) + zeros(r.length - 41), 512 - 40)).toBe(false);
   });
+
+  it("has them exactly from one sector to the next, wherever the record begins", () => {
+    const r = `${longest}\n`;
+    for (const at of [0, 1, 190, 255, 256, 257, 300, 452, 511, 512, 5_000]) {
+      for (let n = 1; n < r.length; n++) {
+        const edge = (at + n) % 512 === 0;
+        expect(isUnfinishedWrite(r.slice(0, n) + zeros(r.length - n), at), `the end after ${n}, from ${at}`).toBe(edge);
+        expect(isUnfinishedWrite(zeros(n) + r.slice(n), at), `the first ${n}, from ${at}`).toBe(edge);
+      }
+    }
+  });
 });
 
 describe("what no crash leaves behind", () => {
@@ -70,6 +81,13 @@ describe("what no crash leaves behind", () => {
     expect(isUnfinishedWrite(`${whole}\v${record(8).slice(0, 30)}`, 0)).toBe(false);
     expect(isUnfinishedWrite(`${whole}\v${zeros(40)}`, at - 1)).toBe(false); // and then a write that did not get to the disk
     expect(isUnfinishedWrite(`${whole.replace('"qty":1', '"qty":2')}\v`, 0)).toBe(true); // two damaged places look like a part of a write
+  });
+
+  it("a damaged record and then a write of which nothing got to the disk: the record was complete before that write began", () => {
+    const damaged = flip(record(7), 60, 0);
+    const at = 512 - damaged.length; // so the zeros are in a sector of their own
+    for (const n of [1, 40, LONGEST_RECORD - damaged.length]) expect(isUnfinishedWrite(damaged + zeros(n), at), `${n} zeros`).toBe(false);
+    expect(isUnfinishedWrite(zeros(40), 512)).toBe(true); // that write alone
   });
 
   it("more than one line, more than one record can have, or zeros over many records", () => {

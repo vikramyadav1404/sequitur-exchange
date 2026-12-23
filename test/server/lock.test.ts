@@ -24,6 +24,11 @@ describe("the lock of a market", () => {
     rmSync(b, { recursive: true });
   });
 
+  it("the address is the one that older versions use; with another one they would not see that the market is open", () => {
+    if (process.platform === "win32") expect(lockAddress("C:\\srv\\Market\\")).toBe("\\\\.\\pipe\\sequitur-8de35f85b5fe6004");
+    else expect(lockAddress("/srv/other/../market/")).toBe(join(tmpdir(), "sequitur-6eba698d63b6c1fa.sock"));
+  });
+
   it("the lock of a server that was killed does not count", async () => {
     const dir = mkdtempSync(join(tmpdir(), "seq-"));
     const address = lockAddress(dir);

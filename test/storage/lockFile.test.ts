@@ -95,7 +95,10 @@ describe("lockFile", () => {
     const dir = folder();
     writeFileSync(join(dir, "text"), "this is not a lock file of ours, but some other text".repeat(20));
     mkdirSync(join(dir, "folder"));
-    for (const name of ["text", "folder", "no/such/folder"]) expect(() => lockFile(join(dir, name)), name).toThrow(`${join(dir, name)} can't be locked: `);
+    for (const name of ["text", "folder", "no/such/folder"]) {
+      const path = join(dir, name);
+      expect(() => lockFile(path), name).toThrow(expect.objectContaining({ message: expect.stringContaining(`${path} can't be locked: `), cause: expect.any(Error) }));
+    }
   });
 
   // The administrator may write to every file, and Windows has other rights.
