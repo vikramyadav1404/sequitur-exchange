@@ -426,3 +426,11 @@ Remaining, **equivalent** or unreachable:
 | `logText.ts` `writeLog` | a ref for v1 and v2 as well | these records are written without it |
 
 In `event_log.ml` nobody notices the same three changes as before; none of them is about the ref.
+
+### Sending a command again (D60): `sender.ts`
+
+`npx stryker run --mutate "src/server/sender.ts" --timeoutMS 8000`. No gaps. Some mutants make a sender that never stops; they
+time out.
+
+The rest of D60 is in `web/`, which Stryker does not change. It was tried in a browser: answers that get lost, a server that
+is killed between the order and its answer, a request that hangs, double clicks, and a page that is older than the server.

@@ -87,6 +87,7 @@ After commands got refs (D59), only the changed files and lines, with `--ignoreS
 | `src/storage/recovery.ts` 36-52 | 16 | 0 | 0 | 0 |
 | `src/log/eventLog.ts` 186-275 | 211 | 6 | 1 | 0 |
 | `src/sim/logText.ts` 80-125 | 86 | 0 | 1 | 0 |
+| `src/server/sender.ts` (D60) | 64 | 7 | 0 | 0 |
 
 ## The OCaml engine
 
