@@ -5,7 +5,7 @@
 // of sender and ref, and then the record says if it is really the same (src/server/market.ts). So two refs with the same hash cost a
 // look into the log, and never a wrong answer.
 //
-// The numbers are in arrays outside the heap, about 20 bytes for a ref, in PARTS hash tables. Each of them grows on its own, so no
+// The numbers are in arrays outside the heap, 20 to 30 bytes for a ref, in PARTS hash tables. Each of them grows on its own, so no
 // command has to wait until all of it is copied.
 
 export const PARTS = 256;

@@ -173,6 +173,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D50 | A snapshot of a market whose position limit came late says by which rules it was made; every other one is written as before (D73) | `test/storage/otherRules.test.ts` > "says by which rules it was made; every other one is written as before (D73)" |
 | D51 | Such a market is compared with its log only once after an update, and again if an older version has run it in between (D73) | `test/storage/otherRules.test.ts` > "is compared with the log only once if an older version has written it" |
 | D52 | A market in which an older version has rounded a position is refused if a snapshot has the old state, and named without one (D74) | `test/storage/otherRules.test.ts` > "without the snapshot it opens with exact positions, and says which orders are refused now" |
+| D53 | Records that a snapshot stands for are not parsed again, and recovery still ends exactly as if they were, whatever is wrong with the log (D78) | `test/storage/shortWay.test.ts` > "ends like the long way for a log with a flipped bit, a missing or doubled record, or a changed one with a right checksum (fixed seeds)" |
+| D54 | What is read from bytes is what `parseEventLine` reads, or it is left to it (D78) | `test/log/quickRecord.test.ts` > "reads a record as `parseEventLine` does, or leaves it: every flipped bit, and random changes with a new checksum (fixed seeds)" |
 
 ## Simulation rules (D48)
 
@@ -341,6 +343,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | R22 | The last event number is 2^53 - 1, and after it the engine takes nothing more and keeps its state | `test/engine/borders.test.ts` > "the last event number is 2^53 - 1: that event is taken, and then there is no other" |
 | R23 | A long history of amends and cancels leaves nothing behind but the used ids | `test/engine/borders.test.ts` > "an order that is amended thousands of times is still one order, with its last price and quantity" |
 | R24 | A market that is closed and opened again at any time gives the same answers and states, with and without its newest snapshot (D41) | `test/storage/restarts.test.ts` > "change no answer and no state, whenever they come and whatever the newest snapshot is" |
+| R25 | `step` changes nothing of the old state, `stepInPlace` changes book and positions in place, and both give the same (D79) | `test/engine/inPlace.test.ts` > "`step` leaves the old state as it was, also its positions, and gives the same new one (random commands)" |
 
 ## Feed rules
 
@@ -416,6 +419,12 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | N68 | No secret is printed or can be read by others (B36) | `test/cli/serveSafely.test.ts` > "is in none of the lines that the server prints, and in no file that others can read" |
 | N69 | Nothing is written through a link that somebody else has made (D77) | `test/cli/serveSafely.test.ts` > "nothing is written through a link that somebody has put there" |
 | N70 | Too many connections do not take the files of the market (B33) | `test/cli/serveSafely.test.ts` > "too many connections are closed, and the market goes on: orders, snapshots and a restart (B33)" |
+| N71 | Every ref is known for ever, also after a restart, whoever sent it and with what command (D80) | `test/server/refTable.test.ts` > "knows every ref of every kind of command, whoever sent it and whether a snapshot has it or not" |
+| N72 | Refs with the same hash are told apart by the log (D80) | `test/server/refTable.test.ts` > "asks for every command with the same hash, and the newest one that is right counts" |
+| N73 | A page that begins with a state stays the same as one that has every event (D81) | `test/server/startState.test.ts` > "is the state after some event, and a copy that begins with it stays the same as one that has every event (random markets, all kinds of commands)" |
+| N74 | A state with anything changed is refused, and a wrong one is found by replaying everything (D81) | `test/server/startState.test.ts` > "a wrong state is found by a copy that replays everything" |
+| N75 | The state is for traders only, like the log (D81) | `test/server/stateOverHttp.test.ts` > "is for traders only, like the log, and has no fields" |
+| N76 | Many newcomers do not hold up orders (D82, B37) | `test/server/newcomers.test.ts` > "are told of at once if they are few, and together if they are many" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

@@ -146,7 +146,8 @@ async function orders(root: string): Promise<void> {
         const rests = request !== "trade";
         const own = `b${ref++}`;
         reply = await ask(port, "POST", `/api/orders?after=${at.after}&crc=${at.crc}`, token, { type: "NewLimit", side: rests || i % 2 ? "Buy" : "Sell", price: rests ? 90 : 100, qty: 2, ref: own });
-        const line = rests && reply.status === 200 ? learn(reply.body).lines.find((l) => l.includes(`"ref":"${own}"`)) : undefined;
+        const lines = reply.status === 200 ? learn(reply.body).lines : [];
+        const line = rests ? lines.find((l) => l.includes(`"ref":"${own}"`)) : undefined;
         if (line !== undefined) mine.push({ token, id: Number(/"orderId":(\d+)/.exec(line)?.[1]) });
       }
       if (kind === "change" && old !== undefined) mine.push(old); // and later somebody cancels it

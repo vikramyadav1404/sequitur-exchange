@@ -398,6 +398,13 @@ A bug in the first version of the fix for B14. It was found before that was comm
   nothing (D75).
 - **Covered by**: `test/cli/serveSafely.test.ts` ("what is secret"), `test/server/names.test.ts` > "is never good for the traders of the house or of old logs, even with the right key".
 
+## B37 - REAL: an order waited for seconds when many traders came at the same moment
+- **Found by**: a benchmark. One of 120 events needed five seconds to reach everybody. It was always the first one.
+- **Counterexample**: 500 pages connect, as after a restart of the server. An order that is sent right then is answered after more than eight seconds.
+- **Root cause**: a new trader wakes everybody who waits, so that they see how many there are. With n newcomers that is n times n answers.
+- **Fix**: the first ten are told of at once, all others together (D82).
+- **Covered by**: `test/server/newcomers.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

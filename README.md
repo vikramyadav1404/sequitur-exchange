@@ -368,7 +368,7 @@ One market for everybody who opens the page. The server is the durable exchange 
    restart. So if an answer gets lost, the page sends the same command again (`src/server/sender.ts`). After ten seconds it
    stops and says that the order is not confirmed, because a later order may not be what the trader wants any more. Try it:
    stop the server, place an order, and start the server again. (D59, D60)
-3. **Every browser is a replica.** It gets the log, line by line as it is in the file, and replays it through the same
+3. **Every browser is a replica.** (In a market with a long history it begins with the server's state, see D81.) It gets the log, line by line as it is in the file, and replays it through the same
    engine (`src/server/replica.ts`). So the book, the queue, the positions and the chart come from the code that also runs
    without a server. The server adds its state hash now and then, and the page shows after which event both were equal.
 4. **New events come by long poll.** `GET /api/log?after=<seq>&crc=<its checksum>` answers at once if there are newer
@@ -478,8 +478,20 @@ Cause: invariant broken at step 3: cancel(#1)
 npm run bench                                   # defaults: 200000 commands, depth 50, 5 runs, sorted array
 npm run bench -- --levels both                  # sorted array and tick ladder, same workload
 npm run bench -- --n 500000 --depth 200 --cancel-ratio 0.5 --cross-ratio 0.2 --seed 3 --runs 10 --warmup 3
+npm run bench:engine                            # every kind of command, records, hashes; see src/cli/benchEngine.ts
 npm run bench:large                             # storage: a long log, large events, snapshots, memory; see src/cli/benchLarge.ts
+npm run bench:server                            # orders and waiting clients over HTTP; see src/cli/benchServer.ts
 ```
+
+To see if a change made something slower, on the same computer with nothing else to do:
+
+```bash
+npm run bench:engine -- --save before.json      # before the change
+npm run bench:engine -- --compare before.json   # after it: ends with code 1 if something is more than twice as slow
+```
+
+No test looks at a clock, because the numbers of a busy machine differ by more than most changes. What was once too slow is covered by tests that count
+the work: that records of a snapshot are not parsed, that a trade does not copy all positions, how large a state is, how many bytes a ref needs.
 
 How it works (`src/bench/workload.ts`, `src/cli/bench.ts`):
 
@@ -606,8 +618,8 @@ incoming order, U = order ids accepted so far.
 - The server has names with tokens, not accounts: nobody proves who they are, and only the operator can replace a lost token. It speaks
   plain HTTP, so TLS is the task of the host or tunnel in front of it. Its limits are for each address, so they do not stop somebody
   with very many. Nobody from outside has examined it ([docs/security.md](docs/security.md)).
-- A browser that joins a server replays its whole log, so joining takes longer as the log grows. And everybody sees the
-  whole log with all names; a real exchange publishes neither. (D58)
+- A browser that joins an old market begins with the state that the server gives, so it has to trust the server for what was before, until somebody presses
+  "Replay all of them" (D81). And everybody sees the whole log with all names; a real exchange publishes neither. (D58)
 - Every page that is open on the server keeps one connection. Over HTTP/1.1 a browser opens only six to one address, so at
   most six windows of the same browser can be in the market. (D58)
 - The risk gate has static limits per participant (max order qty, max position, price collar); no
@@ -643,14 +655,12 @@ incoming order, U = order ids accepted so far.
 - The state hash goes over every order id ever accepted: O(R + U). U only grows, because the used ids are kept forever to
   reject reuse. So a checkpoint takes longer the older a market is. The server takes them less often then, but while it makes one,
   or writes a snapshot, every order waits (D68, D69).
-- The server remembers the ref of every command for ever, in memory (D59). A market with very many of them needs a larger heap than
-  Node takes by itself (`--max-old-space-size`).
-- Opening a market reads its whole log, because that is how damage in old records is found (D63). A snapshot saves the engine's
-  part of that, not the reading. A browser that joins a server replays every event from the first one, so the page of a market with
-  a very long log takes long to open (D66).
+- The server remembers the ref of every command for ever, in memory: a few bytes for each of them, outside the heap (D59, D80).
+- Opening a market reads its whole log, because that is how damage in old records is found (D63). With a snapshot most of it is only checked, not
+  parsed (D78), but the time still grows with the log.
 - The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.
 - The L2 and L3 feeds diff the whole book before and after each event.
-- No performance numbers are published; `npm run bench` measures the book alone, and `npm run bench:large` storage, on your machine.
+- No performance numbers are published, because they would be the ones of one machine. [How to measure](#how-to-measure) says how to get your own.
 - A few mutants survive mutation testing; each is explained as equivalent in docs/mutation-notes.md.
 
 ## Layout

@@ -219,7 +219,8 @@ book and the other properties are for.
 - `market.ts`: names, ownership, order ids, limits per trader. It knows no HTTP. `history.ts` has the
   newest lines of the log in memory and reads older ones from the file, checked again (D67).
   It also knows the refs of all commands (D59): the numbers that their senders gave them. A command that comes again with
-  its ref gets the seq of the first one and does not get to the exchange. The refs are read from the log at the start.
+  its ref gets the seq of the first one and does not get to the exchange. The refs are read from the log at the start. `refTable.ts` keeps
+  only where they are, and the log says if it is the same one (D80).
 - `http.ts`: the calls. `GET /api/log` answers at once or waits until `market.news()` resolves: at the next event, or when
   another trader comes, so that everybody sees how many there are.
 - `replica.ts`: the client's side. Applies lines in order, skips the ones it has, and stops at a gap, a bad checksum or a
@@ -229,6 +230,7 @@ book and the other properties are for.
   a network that loses, repeats and delays.
 - `config.ts`: who may reach the server, from its arguments; what makes no sense stops the start (D77). `limits.ts`: budgets, places and a queue, so that
   no client takes everything (D76). `strictJson.ts`: a text that can be read in two ways is refused. [security.md](security.md) has all of it together.
+- `startState.ts`: the state that a page of an old market begins with (D81).
 - `membership.ts`: the client's side of a name: a new token in time, and "sign out elsewhere" (D75).
 - `names.ts`: tokens. `lock.ts`: only one program per market (D64). `folder.ts`: the directory if none is given. `house.ts`: the
   two traders of the server.
@@ -242,7 +244,7 @@ browser applies it to its own copy and asks again.
 | An order | the engine's cost, plus one fsync | ids, owners and refs are map lookups |
 | An order that comes again | O(1) | one lookup, and one line of the log is compared |
 | Waking the clients | O(waiting clients) | one answer for each |
-| A client that joins | O(events so far) | it replays the log; the server reads old lines from the file |
+| A client that joins | O(events so far), or O(R + ranges of ids) with more than 20,000 events | it replays the log, or begins with a state (D81) |
 | State hash for the clients | O(R + U) | after every `CHECK_EVERY`-th event at first, less often the more ids there are, so its share stays the same (D68) |
 | A snapshot | O(R + U) | whenever the log has grown by a quarter, so its share stays the same, too (D69). Until it is written every order waits |
 

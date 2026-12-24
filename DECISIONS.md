@@ -885,7 +885,7 @@ that every growth of the Map copied all of it at once, and the state hash went o
 - **Ids** (`src/book/owners.ts`) are close to each other, because somebody counts them. So blocks of neighbours are arrays with the
   number of the owner, 4 bytes for an id. Where ids are far apart, a block is a short list. To go through all of them in order needs
   no sorting and no second copy.
-- **Refs** are texts, so they stay in Maps, but in a list of small ones (`src/server/bigMap.ts`).
+- **Refs** are texts, so they stay in Maps, but in a list of small ones (`src/server/bigMap.ts`). (D80 has another way.)
 - **The state hash** is the SHA-256 of the same text as always, but the text goes into it in pieces and never exists as a whole. The
   hashes of all versions before are the same.
 - **How often the server computes it** depends on the number of ids: every 25th event at first, and half as often whenever the ids have
@@ -1085,3 +1085,76 @@ Before, only the commands of one trader were counted. One client could take the 
 | TLS in the server | certificates have to be renewed; every host and every tunnel does it already |
 | A JSON reader of our own | `JSON.parse` stays the only one that decides what a text means; the check only refuses more |
 | A nonce for the scripts | the page would have to be put together for every request |
+
+## D78 - A start checks all records, but does not parse again what a snapshot stands for (extends D41, D63 and D66)
+Opening a market takes time for every event that there ever was, also with a good snapshot, because damage in an old record has to be found
+(D63). Most of that time was not the checking. It was `JSON.parse`, the check of every field, and texts for checksums.
+- **Up to the snapshot** every record is read, its checksum is compared, its number has to be the next one, and all checksums together have to give the
+  one that the snapshot names. Then these are the records that were read in full and went through the engine before the snapshot was written. So
+  parsing them again can't find anything new.
+- **If anything is not as it should be**, nothing of that counts, and the log is read in full from the first record as before. So every message and
+  every refusal comes from the same code as always.
+- **Behind the snapshot, and without one**, all records are read in full. The usual ones are read from their bytes (`src/log/quickRecord.ts`): exactly
+  the text that `encodeEvent` writes, and nothing else. Everything else goes to `parseEventLine`. A test compares both for changed records.
+- **The checksum** takes four bytes at once, with three more tables. The values are the same.
+- **What is given up**: a damaged record whose checksum is right by chance (one in 2^32) could be noticed before if it was no JSON any more. The state
+  would have come from the snapshot in both cases.
+
+| Rejected | Why |
+|---|---|
+| Not reading the old part of the log | damage there would only be found when a page asks for it, or never |
+| Reading it later, while the market runs | the market would confirm orders on top of a log that may turn out to be damaged |
+| A file with the positions, refs and checksums of the old part | one more file that can be damaged, missing or from another log, to save the rest of the time |
+| Several threads | the order of the records is what is checked; and the reading alone is quick enough now |
+
+## D79 - Positions change in place, like the book (extends D32)
+Every trade made a copy of the map of all positions. With a hundred traders that was most of the engine's time, with a thousand nearly all.
+- `stepInPlace` owns the state that it gets, and that includes the positions now. It always did with the book.
+- `step` copies both first, so whoever wants to keep an old state still can.
+
+| Rejected | Why |
+|---|---|
+| A map that shares its parts with the old one | more code and slower for everybody, for something that only `step` needs |
+
+## D80 - Refs are numbers in a table, and the log says what they mean (extends D59 and D68)
+A ref has to be known for ever, or a late copy of an order would be a second order. As texts in Maps they were most of the server's memory, and every full
+garbage collection went through all of them.
+- **What is kept** for a command with a ref: its number in the log, and 32 bits of a hash of its sender and ref. That is 20 to 30 bytes, outside the heap.
+- **The answer comes from the log.** Whoever has the right hash is compared with the record there: the ref, and who sent it. For a cancel or a change that is
+  the owner of the order. So two refs with the same hash are not a danger, only one more look.
+- **The seeds** of the hash are random for each process, so nobody can make many refs with the same hash.
+- **It grows in 256 parts**, one after the other, so no command waits until all of it is copied.
+- **Nothing is forgotten**, and nothing new is on the disk: every start makes the table from the log.
+
+| Rejected | Why |
+|---|---|
+| Forgetting refs after some time | the promise of D59 has no end, and nobody knows how late a copy can come |
+| Only a hash, without looking into the log | an order could be taken for another one. Rare is not never |
+| An index on the disk | a second truth beside the log, with its own crashes. The table is small enough |
+| A Bloom filter in front of the disk | saves less than half, and a repeated command would still need an index |
+
+## D81 - A page of an old market begins with its state (extends D58)
+A page replayed every event since the first one. For a hundred thousand that took seconds, for a million many minutes.
+- **`GET /api/state`** gives the engine's state after one of the last events, with the place of that event in the log. From there on the page goes on with the
+  log as always. Exchanges do the same for whoever joins their feed late.
+- **What is in it**: everything that the state hash is of. The numbers of finished orders are ranges, without their owners, so it stays small.
+- **What the page checks**: it builds the state and computes its hash. After that it compares the hash after later events with the server's, as before. That
+  shows that nothing got lost on the way, and that both go on in the same way.
+- **What it can't check like that**: whether the server's state is the one that the log gives. So there is a button. Then the page replays every
+  event from the first one, and compares its state with the one that it had begun with.
+- **What it does not know**: what somebody has paid for his position. So it shows positions, and no profits. It does not show a number that it can't know.
+- **Only with more than 20,000 events.** A young market is replayed as before.
+- **The server** computes it once and gives the same bytes to everybody for some time. It waits in the line for long answers (D76), and needs a token (D77).
+- The server never takes a state from a page.
+
+| Rejected | Why |
+|---|---|
+| The snapshot file of the server | it has the owner of every order that there ever was, and may be old |
+| A state in place of the log for everybody | the page would only show what it was told |
+| Profits from the server | it would have to replay everything at every start for that |
+
+## D82 - Many newcomers are one piece of news (extends D58)
+Everybody who waits is told when a new trader comes. When many come at the same moment, for example after a restart, everyone was told of everyone: 500 traders
+were a quarter of a million answers, and an order waited for seconds.
+- The first ten are told of at once. Then all others together, twice a second.
+- Events are not touched by this: they are still sent at once.

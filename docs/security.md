@@ -24,7 +24,7 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 |---|---|---|---|
 | `GET /`, `GET /api/status` | yes | yes | yes |
 | `POST /api/join` | a free name | his own name again | - |
-| `GET /api/log` | only with `--public-log` | yes | yes |
+| `GET /api/log`, `GET /api/state` | only with `--public-log` | yes | yes |
 | `POST /api/orders`: a new order | no | in his own name | in his own name |
 | `POST /api/orders`: cancel, amend | no | his own orders | his own orders |
 | `POST /api/orders`: phase, config | no | no | yes |
