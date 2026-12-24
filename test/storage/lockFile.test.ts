@@ -80,7 +80,8 @@ describe("lockFile", () => {
   });
 
   it("stays although nobody keeps the function that gives it back", async () => {
-    const path = join(folder(), "x.lock");
+    const dir = mkdtempSync(join(tmpdir(), "seq-lockfile-")); // not in `root`: Windows can't delete a file that stays open
+    const path = join(dir, "x.lock");
     lockFile(path);
     setFlagsFromString("--expose_gc");
     const collect = runInNewContext("gc") as () => void;
@@ -89,6 +90,7 @@ describe("lockFile", () => {
       await new Promise((r) => setTimeout(r, 5));
     }
     expect(ask(path)).toBe("busy");
+    if (process.platform !== "win32") rmSync(dir, { recursive: true });
   });
 
   it("anything but a busy lock is an error: another content, a folder, a missing folder", () => {

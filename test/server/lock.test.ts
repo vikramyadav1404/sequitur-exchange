@@ -19,8 +19,16 @@ describe("the lock of a market", () => {
     const other = await lock(nodeFs, b);
     expect(other.ok).toBe(true);
     if (first.ok) first.value();
-    await expect.poll(async () => (await lock(nodeFs, a)).ok).toBe(true);
+    const releases: (() => void)[] = [];
+    await expect
+      .poll(async () => {
+        const again = await lock(nodeFs, a);
+        if (again.ok) releases.push(again.value);
+        return again.ok;
+      })
+      .toBe(true);
     if (other.ok) other.value();
+    for (const release of releases) release(); // Windows does not delete a folder with a file that is open
     rmSync(a, { recursive: true });
     rmSync(b, { recursive: true });
   });
@@ -38,7 +46,9 @@ describe("the lock of a market", () => {
     expect((await lock(nodeFs, dir)).ok).toBe(false);
     child.kill("SIGKILL");
     await once(child, "exit");
-    expect((await lock(nodeFs, dir)).ok).toBe(true);
+    const mine = await lock(nodeFs, dir);
+    expect(mine.ok).toBe(true);
+    if (mine.ok) mine.value();
     rmSync(dir, { recursive: true });
   });
 
