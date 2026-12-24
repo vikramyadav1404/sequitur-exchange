@@ -19,7 +19,7 @@
 
 import type { FileSystem } from "../storage/fs.js";
 import { nodeFs } from "../storage/nodeFs.js";
-import { crc32 } from "./crc32.js";
+import { crc32, crcOfText, crcOfTwo, hexOf } from "./crc32.js";
 import {
   assertNever,
   err,
@@ -117,10 +117,30 @@ export type LogEnd = { readonly length: number; readonly sum: string };
 export const EMPTY_LOG: LogEnd = { length: 0, sum: "00000000" };
 
 /** The end of a log after one more record (its line, without the newline). */
-export const afterRecord = (end: LogEnd, line: string): LogEnd => ({
-  length: end.length + line.length + 1,
-  sum: crc32(end.sum + (CRC_SUFFIX.exec(line)?.[1] ?? crc32(line))),
-});
+export const afterRecord = (end: LogEnd, line: string): LogEnd => ({ length: end.length + line.length + 1, sum: hexOf(crcOfTwo(numberOf(end.sum), checksumOf(line))) });
+
+const numberOf = (crc: string): number => parseInt(crc, 16);
+/** The checksum that a record has at its end; the ones of formats v1 and v2 have none, so it is computed. */
+function checksumOf(line: string): number {
+  const own = CRC_SUFFIX.exec(line)?.[1];
+  return own === undefined ? crcOfText(line) : numberOf(own);
+}
+
+/** The end of a log that is read record by record: `LogEnd` as numbers, so that no text is made for every record (D78). */
+export class GrowingEnd {
+  length = 0;
+  private sum = 0;
+  add(length: number, crc: number): void {
+    this.length += length;
+    this.sum = crcOfTwo(this.sum, crc);
+  }
+  addLine(line: string): void {
+    this.add(line.length + 1, checksumOf(line));
+  }
+  end(): LogEnd {
+    return { length: this.length, sum: hexOf(this.sum) };
+  }
+}
 
 /** When the log file is fsync'ed (D39). Any fsync error is fatal: it is thrown, never retried. */
 export type Durability = { readonly kind: "none" } | { readonly kind: "per-event" } | { readonly kind: "batch"; readonly every: number };
@@ -225,6 +245,14 @@ export class LogScan implements Omit<ScanResult, "events"> {
   unknownRecord = false;
   constructor(private readonly each: (event: SequencedEvent, line: string) => void) {}
 
+  /** The next record was read in another way (src/log/quickRecord.ts), and is good. False if it is not the next one. */
+  takeRead(seq: number, length: number): boolean {
+    if (seq !== this.count + 1) return false;
+    this.count++;
+    this.validLength += length;
+    return true;
+  }
+
   /** The next line, without its newline; `undefined` for one that is no text. */
   take(line: string | undefined): boolean {
     const r = line === undefined ? err("not a record, and too long to be read") : parseEventLine(line);
@@ -275,7 +303,7 @@ function splitCrc(line: string): { readonly text: string; readonly crc: "none" |
   const m = CRC_SUFFIX.exec(line);
   if (m === null) return { text: line, crc: "none" };
   const text = `${line.slice(0, m.index)}}`;
-  return { text, crc: crc32(text) === m[1] ? "right" : "wrong" };
+  return { text, crc: crcOfText(text) === numberOf(m[1] as string) ? "right" : "wrong" };
 }
 
 /** Is this record number `seq`, as this version of the program writes it? Looks only at its beginning and its checksum. */

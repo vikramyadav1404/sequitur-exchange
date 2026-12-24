@@ -6,6 +6,7 @@
 
 import { crcOfBytes } from "../log/crc32.js";
 import { LogScan, parseEventLine } from "../log/eventLog.js";
+import { QuickRecord } from "../log/quickRecord.js";
 import { err, ok, type Result, type SequencedEvent } from "../domain/types.js";
 import type { FileSystem, OpenFile } from "./fs.js";
 import { nodeFs } from "./nodeFs.js";
@@ -24,14 +25,27 @@ export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes);
  * Visit the lines of `file` from byte `from` on, each without its newline, until `visit` returns false. A line that can't be a
  * text, because it is too long or has characters that no record has, is `undefined`.
  * Returns true if something is behind the last newline.
+ * `quick` gets the first go at every line, as bytes: where it begins, and where the last whole line in `bytes` ends. It returns where
+ * the next line begins, or 0 if `visit` has to take this one (D78).
  */
-export function eachLine(file: OpenFile, from: number, visit: (line: string | undefined) => boolean, piece = PIECE, longest = LONGEST_TEXT): boolean {
+export function eachLine(file: OpenFile, from: number, visit: (line: string | undefined) => boolean, piece = PIECE, longest = LONGEST_TEXT, quick?: (bytes: Uint8Array, from: number, end: number) => number): boolean {
   let length = piece;
   for (let at = from; at < file.size; ) {
     const bytes = file.read(at, at + length);
     if (bytes.length === 0) throw new Error("the file has become shorter while it was read");
     const end = bytes.lastIndexOf(NEWLINE) + 1;
-    if (end > 0) {
+    if (end > 0 && quick !== undefined) {
+      for (let pos = 0; pos < end; ) {
+        const next = quick(bytes, pos, end);
+        if (next === 0) {
+          const newline = bytes.indexOf(NEWLINE, pos);
+          if (!visit(textOf(bytes.subarray(pos, newline)))) return false;
+          pos = newline + 1;
+        } else pos = next;
+      }
+      at += end;
+      length = piece;
+    } else if (end > 0) {
       const text = textOf(bytes.subarray(0, end));
       for (let pos = 0; pos < text.length; ) {
         const newline = text.indexOf("\n", pos);
@@ -66,11 +80,42 @@ function nextNewline(file: OpenFile, from: number, piece: number): number | unde
   return undefined;
 }
 
+/** Gets the records of a log one after the other. */
+export type RecordReader = {
+  /** A usual record, in the fields of `r`. `bytes` are only good during this call. */
+  readonly quick: (r: QuickRecord, bytes: Uint8Array, length: number) => void;
+  /** Any other one. */
+  readonly event: (event: SequencedEvent, line: string) => void;
+};
+
+/**
+ * The longest valid prefix of a log file (D41), from the record behind `start` on. With `most` it ends after so many records, although
+ * the file may go on.
+ */
+export function readRecords(file: OpenFile, reader: RecordReader, start: { readonly count: number; readonly length: number } = { count: 0, length: 0 }, most = Infinity, piece = PIECE): LogScan {
+  const scan = new LogScan(reader.event);
+  scan.count = start.count;
+  scan.validLength = start.length;
+  if (scan.count >= most) return scan;
+  const record = new QuickRecord();
+  let enough = false;
+  const quick = (bytes: Uint8Array, from: number, end: number): number => {
+    if (enough) return 0;
+    const next = record.read(bytes, from, end);
+    if (next === 0 || !scan.takeRead(record.seq, next - from)) return 0;
+    reader.quick(record, bytes, next - from);
+    enough = scan.count >= most;
+    return next;
+  };
+  const visit = (line: string | undefined): boolean => !enough && scan.take(line) && !(enough = scan.count >= most);
+  if (eachLine(file, start.length, visit, piece, LONGEST_TEXT, quick)) scan.takeRest();
+  return scan;
+}
+
 /** The longest valid prefix of a log file (D41). `each` gets every event in it, with its line. */
 export function scanFile(file: OpenFile, each: (event: SequencedEvent, line: string) => void, piece = PIECE): LogScan {
-  const scan = new LogScan(each);
-  if (eachLine(file, 0, (line) => scan.take(line), piece)) scan.takeRest();
-  return scan;
+  const quick = (r: QuickRecord, bytes: Uint8Array): void => each(r.event(bytes), textOf(bytes.subarray(r.from, r.to)));
+  return readRecords(file, { quick, event: each }, undefined, Infinity, piece);
 }
 
 /** At most so many problems of one log are listed. */

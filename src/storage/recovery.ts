@@ -24,13 +24,14 @@
 // newer version has written it (UnknownRecordError, D59), and a good record that the engine can't handle (EngineError, D66).
 
 import { initialState, stepAndCompare, type EngineState } from "../engine/engine.js";
-import { afterRecord, EMPTY_LOG, LogScan, type LogEnd } from "../log/eventLog.js";
+import { EMPTY_LOG, GrowingEnd, LogScan, type LogEnd } from "../log/eventLog.js";
+import type { QuickRecord } from "../log/quickRecord.js";
 import { LARGEST_POSITION } from "../risk/riskGate.js";
-import type { RiskConfig, SequencedEvent } from "../domain/types.js";
+import type { OrderId, ParticipantId, RiskConfig, SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import type { SavedState } from "./largeSnapshot.js";
-import { checksum, eachLine, isText, sameBytes, scanFile } from "./logFile.js";
+import { checksum, eachLine, isText, readRecords, sameBytes, textOf, type RecordReader } from "./logFile.js";
 import { eventsOf, listMarks, listSnapshots, readSnapshot, sameState, snapshotSeq } from "./snapshot.js";
 
 export const LOG_NAME = "log.ndjson";
@@ -44,6 +45,12 @@ export type RecoverOptions = {
   readonly acceptLoss?: boolean;
   /** Gets every good event of the log once, in order, with its line. */
   readonly each?: (event: SequencedEvent, line: string) => void;
+  /**
+   * The same without making an event and a text for every record: called whenever the log is read from its first record, and what it
+   * returns gets all of them. Only what the last call has returned has seen the log that counts. `ownerOf` knows the owner of an order
+   * that was accepted before this record, and maybe of later ones.
+   */
+  readonly follow?: (ownerOf: (id: OrderId) => ParticipantId | undefined) => RecordReader;
 };
 
 export type Recovered = {
@@ -81,7 +88,7 @@ export class DamagedLogError extends Error {}
 export class EngineError extends Error {}
 
 /** The steps are above. On a real disk the caller has to hold the lock of the market (src/server/lock.ts, D64). */
-export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each = () => {} }: RecoverOptions = {}): Recovered {
+export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each, follow: reader }: RecoverOptions = {}): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
   const snapshots = listSnapshots(fs, dir);
   const why = new Map<string, string>(); // why a snapshot can't be used
@@ -100,12 +107,8 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
   /** The checksum over all records up to the event of each snapshot. */
   const sums = new Map(snapshots.map((name) => [snapshotSeq(name), EMPTY_LOG.sum]));
   let start = choose(snapshots);
-  const watch = new RulesWatch();
-  const first = follow(fs, logPath, start, (event, line, sum) => {
-    if (sums.has(event.seq)) sums.set(event.seq, sum);
-    watch.see(event);
-    each(event, line);
-  });
+  const first = follow(fs, logPath, start, { quickly: true, each, reader, sums });
+  const { watch } = first;
   const { scan, size, logEnd } = first;
   const good = scan.count;
   if (scan.unknownRecord) {
@@ -126,7 +129,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     why.set(tried.name, OTHER_LOG);
     const older = snapshots.filter((name) => snapshotSeq(name) <= good && snapshotSeq(name) < tried.state.lastSeq);
     start = choose(older, (s) => s.log === undefined || s.log === sums.get(s.state.lastSeq));
-    last = follow(fs, logPath, start, () => {});
+    last = follow(fs, logPath, start, { reader });
     if (last.logEnd.sum !== logEnd.sum) throw new Error(`${logPath} was changed while it was read: another program is writing to it.`);
   }
   const compared = start?.log !== undefined && last.from === start.name && (start.rules ?? 0) < watch.needed(start.state.lastSeq);
@@ -134,7 +137,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     // The snapshot has the answers that the traders got. Does the engine still give them? (Its book has gone on: read it again.)
     const { name } = start as Start;
     start = choose([name]) ?? fail(`${name} can't be read any more`);
-    last = follow(fs, logPath, { ...start, log: undefined }, () => {});
+    last = follow(fs, logPath, { ...start, log: undefined }, { reader });
   }
   if (last.failure !== undefined) throw last.failure;
   const anew = last.decidedAnew.first[0];
@@ -197,40 +200,108 @@ type Followed = {
   readonly from: string;
   readonly failure: EngineError | undefined;
   readonly decidedAnew: DecidedAnew;
+  readonly watch: RulesWatch;
+};
+
+/** The part of the log that a snapshot stands for: so many records, and the end of the last one. */
+type Known = { readonly count: number; readonly end: GrowingEnd };
+
+/**
+ * Read the records that are in the snapshot already (D78). All of them are read, and each one is checked against its checksum, as
+ * everywhere. Together they have to give the checksum that the snapshot names: then they are the ones that it was made from, and those
+ * were read in full and went through the engine at that time. So the engine does not have to see them again, and neither has the
+ * reader of their fields. Undefined if anything is not as it should be: then all of the log is read in full, and that says what is wrong.
+ */
+function upTo(file: OpenFile, start: Start, watch: RulesWatch, more: RecordReader | undefined): Known | undefined {
+  const { lastSeq } = start.state;
+  const end = new GrowingEnd();
+  const quick = (r: QuickRecord, bytes: Uint8Array, length: number): void => {
+    end.add(length, r.crc);
+    watch.lotsOf(r.seq, r.qty);
+    more?.quick(r, bytes, length);
+  };
+  const event = (e: SequencedEvent, line: string): void => {
+    end.addLine(line);
+    watch.see(e);
+    more?.event(e, line);
+  };
+  const { count } = readRecords(file, { quick, event }, undefined, lastSeq);
+  return count === lastSeq && end.end().sum === start.log ? { count, end } : undefined;
+}
+
+type FollowOptions = {
+  /** Do not parse again what the snapshot stands for. Not together with `each`, which wants every event. */
+  readonly quickly?: boolean;
+  readonly each?: RecoverOptions["each"] | undefined;
+  readonly reader?: RecoverOptions["follow"] | undefined;
+  /** Gets the checksum over all records so far for every event that is a key in it. */
+  readonly sums?: Map<number, string>;
 };
 
 /** Go through the log, and let the engine follow: from `start` on if that belongs to this log, or from the first event. */
-function follow(fs: FileSystem, logPath: string, start: Start | undefined, each: (event: SequencedEvent, line: string, sum: string) => void): Followed {
+function follow(fs: FileSystem, logPath: string, start: Start | undefined, { quickly = false, each, reader, sums }: FollowOptions = {}): Followed {
   // If the snapshot names its log, the engine has to wait until the log has come to its event.
   let state = start?.log === undefined ? initialState() : undefined;
   let from = "empty";
-  let logEnd = EMPTY_LOG;
+  let logEnd = new GrowingEnd();
+  let watch = new RulesWatch();
+  let more: RecordReader | undefined;
   let failure: EngineError | undefined;
   const decidedAnew = { count: 0, first: [] as number[] };
   const arrive = (seq: number): void => {
-    if (start?.state.lastSeq !== seq) return;
-    const fits = start.log === undefined ? state !== undefined && sameState(state, start.state) : start.log === logEnd.sum;
-    if (fits) [state, from] = [start.state, start.name];
+    if (start?.state.lastSeq === seq) {
+      const fits = start.log === undefined ? state !== undefined && sameState(state, start.state) : start.log === logEnd.end().sum;
+      if (fits) [state, from] = [start.state, start.name];
+    }
+    if (sums?.has(seq) === true) sums.set(seq, logEnd.end().sum);
   };
-  arrive(0);
-  const visit = (event: SequencedEvent, line: string): void => {
-    logEnd = afterRecord(logEnd, line);
+  const step = (event: SequencedEvent): void => {
+    if (state === undefined) return;
     try {
-      if (state !== undefined) {
-        const r = stepAndCompare(state, event);
-        state = r.state;
-        if (r.decidedAnew && ++decidedAnew.count <= SHOWN) decidedAnew.first.push(event.seq);
-      }
+      const r = stepAndCompare(state, event);
+      state = r.state;
+      if (r.decidedAnew && ++decidedAnew.count <= SHOWN) decidedAnew.first.push(event.seq);
     } catch (e) {
       // Read on: if the log is damaged as well, that has to be said first.
       failure = new EngineError(`${logPath}: the engine can't handle event ${event.seq}: ${String(e)}. The record is good, so this is a mistake in the program. No file was changed.`, { cause: e });
       state = undefined;
     }
-    arrive(event.seq);
-    each(event, line, logEnd.sum);
   };
-  const file = fs.reading(logPath, (f) => ({ scan: scanFile(f, visit), size: f.size }));
-  return { scan: file?.scan ?? new LogScan(visit), size: file?.size, logEnd, state, from, failure, decidedAnew };
+  const quick = (r: QuickRecord, bytes: Uint8Array, length: number): void => {
+    logEnd.add(length, r.crc);
+    const event = state === undefined && each === undefined ? undefined : r.event(bytes);
+    if (event !== undefined) step(event);
+    arrive(r.seq);
+    watch.lotsOf(r.seq, r.qty);
+    more?.quick(r, bytes, length);
+    if (event !== undefined) each?.(event, textOf(bytes.subarray(r.from, r.to)));
+  };
+  const event = (e: SequencedEvent, line: string): void => {
+    logEnd.addLine(line);
+    step(e);
+    arrive(e.seq);
+    watch.see(e);
+    more?.event(e, line);
+    each?.(e, line);
+  };
+  const file = fs.reading(logPath, (f) => {
+    let known: Known | undefined;
+    if (quickly && each === undefined && start?.log !== undefined) {
+      const { book } = start.state;
+      more = reader?.((id) => book.ownerOf(id));
+      known = upTo(f, start, watch, more);
+      if (known === undefined) watch = new RulesWatch();
+      else logEnd = known.end;
+    }
+    if (known === undefined) more = reader?.((id) => state?.book.ownerOf(id));
+    arrive(known?.count ?? 0);
+    return { scan: readRecords(f, { quick, event }, known && { count: known.count, length: known.end.length }), size: f.size };
+  });
+  if (file === undefined) {
+    arrive(0);
+    more = reader?.(() => undefined);
+  }
+  return { scan: file?.scan ?? new LogScan(() => {}), size: file?.size, logEnd: logEnd.end(), state, from, failure, decidedAnew, watch };
 }
 
 /** The first `count` events of a log. */
@@ -280,7 +351,12 @@ export class RulesWatch {
 
   see({ seq, command }: SequencedEvent): void {
     if (seq > 1 && command.type === "ConfigSet" && limitsPosition(command.config)) this.limitSince = Math.min(this.limitSince, seq);
-    this.lots += "qty" in command ? command.qty : "newQty" in command ? (command.newQty ?? 0) : 0;
+    this.lotsOf(seq, "qty" in command ? command.qty : "newQty" in command ? (command.newQty ?? 0) : 0);
+  }
+
+  /** The same for an event that is no ConfigSet: only its lots count. */
+  lotsOf(seq: number, lots: number): void {
+    this.lots += lots;
     if (this.lots > LARGEST_POSITION) this.lotsSince = Math.min(this.lotsSince, seq);
   }
 

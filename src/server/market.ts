@@ -10,17 +10,19 @@
 //   - how much: a limit on commands per trader and second.
 // Everything else (prices, quantities, risk limits, phases) is the engine's answer, and it is in the log.
 
+import { randomInt } from "node:crypto";
 import { phaseName } from "../auction/phase.js";
 import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Durability } from "../log/eventLog.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
-import { LOG_NAME } from "../storage/recovery.js";
+import { LOG_NAME, type RecoverOptions } from "../storage/recovery.js";
+import type { QuickRecord } from "../log/quickRecord.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, type SequencedEvent } from "../domain/types.js";
-import { BigMap } from "./bigMap.js";
 import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
+import { RefHash, RefTable } from "./refTable.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
@@ -83,25 +85,55 @@ const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewF
 const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet"];
 /** All operators together count as one more sender. No trader can have this name. */
 const OPERATOR = "";
-const refKey = (sender: string, ref: string): string => `${sender}/${ref}`; // no name has a "/"
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
 /** What has to be known about the commands in the log, collected while recovery goes through it. */
 class Commands {
   nextId = 1;
-  /** The seq of every command that came with a ref, by sender and ref. */
-  readonly refs = new BigMap<string, number>();
-  /** Cancels and amends do not say who sent them. That is the owner of the order, who is known when the book is there. */
+  private readonly refs = new RefTable();
+  /** Cancels and amends do not say who sent them. That is the owner of the order, who is known at the end if he is not known now. */
   private readonly open: { readonly ref: string; readonly seq: number; readonly orderId: OrderId }[] = [];
 
-  add({ command, ref, seq }: SequencedEvent): void {
+  constructor(
+    private readonly hash: RefHash,
+    private readonly ownerOf: (id: OrderId) => ParticipantId | undefined,
+  ) {}
+
+  /** A usual record of the log, as it is in the file. */
+  quick(r: QuickRecord, bytes: Uint8Array): void {
+    this.nextId = Math.max(this.nextId, r.orderId + 1);
+    if (r.refTo === 0) return;
+    if (!r.isCancelOrAmend()) return this.put(this.hash.senderBytes(bytes, r.whoFrom, r.whoTo).refBytes(bytes, r.refFrom, r.refTo), r.seq);
+    const orderId = r.orderId as OrderId;
+    const owner = this.ownerOf(orderId);
+    if (owner === undefined) this.open.push({ ref: r.ref(bytes), seq: r.seq, orderId });
+    else this.put(this.hash.sender(owner).refBytes(bytes, r.refFrom, r.refTo), r.seq);
+  }
+  event({ command, ref, seq }: SequencedEvent): void {
     if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
     if (ref === undefined) return;
     if ("orderId" in command && !("participant" in command)) this.open.push({ ref, seq, orderId: command.orderId });
-    else this.refs.add(refKey("participant" in command ? command.participant : OPERATOR, ref), seq);
+    else this.add("participant" in command ? command.participant : OPERATOR, ref, seq);
   }
   resolve(ownerOf: (id: OrderId) => ParticipantId | undefined): void {
-    for (const { ref, seq, orderId } of this.open.splice(0)) this.refs.add(refKey(ownerOf(orderId) ?? OPERATOR, ref), seq);
+    for (const { ref, seq, orderId } of this.open.splice(0)) this.add(ownerOf(orderId) ?? OPERATOR, ref, seq);
+  }
+
+  /** The command `seq` was sent by `sender` with this ref. */
+  add(sender: string, ref: string, seq: number): void {
+    this.put(this.hash.sender(sender).ref(ref), seq);
+  }
+  /** The seq of the command that `sender` has sent with this ref. `is` looks into the log if the command there is from him and has the ref. */
+  find(sender: string, ref: string, is: (seq: number) => boolean): number | undefined {
+    const h = this.hash.sender(sender).ref(ref);
+    return this.refs.find(h.part(), h.tag(), is);
+  }
+  private put(h: RefHash, seq: number): void {
+    this.refs.add(h.part(), h.tag(), seq);
+  }
+  /** How many refs there are, and how many bytes they need. */
+  size(): { readonly refs: number; readonly bytes: number } {
+    return { refs: this.refs.size(), bytes: this.refs.bytes() };
   }
 }
 
@@ -122,13 +154,18 @@ export class Market {
   /** Recover the market in `dir`, or start a new one there. */
   static open(o: MarketOptions): Market {
     const { durability = { kind: "per-event" }, snapshotEvery = 1000, snapshotGrowth = 0.25 } = o;
-    const history = new History(o.fs, joinPath(o.dir, LOG_NAME));
-    const commands = new Commands();
-    const each = (event: SequencedEvent, line: string): void => {
-      history.add(line);
-      commands.add(event);
+    const hash = new RefHash(randomInt(2 ** 32), randomInt(2 ** 32));
+    let history = new History(o.fs, joinPath(o.dir, LOG_NAME));
+    let commands = new Commands(hash, () => undefined);
+    const follow: RecoverOptions["follow"] = (ownerOf) => {
+      history = new History(o.fs, joinPath(o.dir, LOG_NAME));
+      commands = new Commands(hash, ownerOf);
+      return {
+        quick: (r, bytes, length) => (history.skip(length), commands.quick(r, bytes)),
+        event: (event, line) => (history.skip(line.length + 1), commands.event(event)),
+      };
     };
-    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, each });
+    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now());
     const market = new Market(exchange, names, o.clock, history, commands);
@@ -239,8 +276,8 @@ export class Market {
     if (own?.ok === false) return refuse("bad request", own.error);
     const isControl = CONTROL.includes(body["type"]);
     if (isControl && !operator) return refuse("not allowed", "only the operator of this server can do this");
-    const key = own === undefined ? undefined : refKey(isControl ? OPERATOR : who, own.value);
-    const before = key === undefined ? undefined : this.commands.refs.get(key);
+    const sender = isControl ? OPERATOR : who;
+    const before = own === undefined ? undefined : this.commands.find(sender, own.value, (seq) => this.isFrom(seq, sender, own.value));
     // This comes before the limit and everything else that can refuse: the sender must not be told "refused" about a
     // command that is in the log.
     if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: before } : refuse("used", "this ref belongs to another command");
@@ -265,7 +302,7 @@ export class Market {
       const { event } = this.exchange.submit(command.value, own?.value);
       if (raw !== body) this.commands.nextId++;
       this.history.add(encodeEvent(event));
-      if (key !== undefined) this.commands.refs.add(key, event.seq);
+      if (own !== undefined) this.commands.add(sender, own.value, event.seq);
       if (event.seq % checkEvery(this.exchange.current().book.idCount()) === 0) this.check();
       return event.seq;
     });
@@ -295,6 +332,20 @@ export class Market {
   /** For what a trader does besides sending commands: it counts like one. */
   mayAct(who: ParticipantId): boolean {
     return this.withinLimit(who);
+  }
+
+  /** Is event `seq` a command that `sender` has sent with this ref? */
+  private isFrom(seq: number, sender: string, ref: string): boolean {
+    const event = parseEventLine(this.history.lines(seq, 1)[0] as string);
+    if (!event.ok || event.value.ref !== ref) return false;
+    const { command } = event.value;
+    const by = "participant" in command ? command.participant : "orderId" in command ? this.exchange.current().book.ownerOf(command.orderId) : OPERATOR;
+    return (by ?? OPERATOR) === sender;
+  }
+
+  /** What the refs need in memory. */
+  refs(): { readonly refs: number; readonly bytes: number } {
+    return this.commands.size();
   }
 
   /** Is event `seq` what somebody gets who sends `body`? A new order has got its orderId and participant from the server. */

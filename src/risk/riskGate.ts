@@ -128,9 +128,11 @@ export function wasRefusedBefore(risk: RiskState, cmd: NewOrder | Amend, book: O
 /**
  * Update positions and the last trade price from one event's outputs. `takerSide` is the side of
  * the aggressing order (the new order, or the amended order); maker participants come from the book.
+ * Like the book, the positions of `risk` are changed in place (D79): a copy of them for every trade would be work for every
+ * trader that there is. Whoever wants to keep the old ones takes `copyOf` first, as `step` does.
  */
 export function afterOutputs(risk: RiskState, outputs: readonly Output[], takerSide: Side | undefined, book: OrderBook): RiskState {
-  let positions: Map<ParticipantId, number> | undefined;
+  const positions = risk.positions as Map<ParticipantId, number>;
   let last = risk.lastTradePrice;
   for (const o of outputs) {
     if (o.type !== "Fill") continue;
@@ -140,14 +142,16 @@ export function afterOutputs(risk: RiskState, outputs: readonly Output[], takerS
     const taker = book.ownerOf(o.takerId);
     const maker = book.ownerOf(o.makerId);
     if (taker === undefined || maker === undefined) throw new Error(`unknown owner for fill ${o.makerId}/${o.takerId}`);
-    positions ??= new Map(risk.positions);
     const signed = side === "Buy" ? o.qty : -o.qty;
     bump(positions, taker, signed);
     bump(positions, maker, -signed);
     last = o.price;
   }
-  return positions === undefined && last === risk.lastTradePrice ? risk : { config: risk.config, positions: positions ?? risk.positions, lastTradePrice: last };
+  return last === risk.lastTradePrice ? risk : { ...risk, lastTradePrice: last };
 }
+
+/** The same state with positions of its own. */
+export const copyOf = (risk: RiskState): RiskState => ({ ...risk, positions: new Map(risk.positions) });
 
 function bump(m: Map<ParticipantId, number>, who: ParticipantId, by: number): void {
   const v = (m.get(who) ?? 0) + by;

@@ -27,11 +27,16 @@ export class History {
 
   /** The next record is in the log now: its line in the file. */
   add(line: string): void {
-    if (this.count % BLOCK === 0) this.places.push(this.length);
-    this.count++;
-    this.length += line.length + 1;
+    this.skip(line.length + 1);
     this.recent.push(line);
     if (this.recent.length === 2 * RECENT) this.recent = this.recent.slice(RECENT);
+  }
+
+  /** The next record is in the file already, with so many characters. It is read when somebody asks for it. Only before the first `add`. */
+  skip(length: number): void {
+    if (this.count % BLOCK === 0) this.places.push(this.length);
+    this.count++;
+    this.length += length;
   }
 
   /** How many records there are. */

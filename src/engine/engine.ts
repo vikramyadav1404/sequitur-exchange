@@ -7,7 +7,7 @@ import { bandFor, closeAtFor, initialPhase, phaseName, transitionAllowed, type A
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
-import { afterOutputs, checkOrder, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
+import { afterOutputs, checkOrder, copyOf, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
 import {
   assertNever,
   RejectReason,
@@ -28,7 +28,7 @@ import {
 export type EngineState = {
   readonly book: OrderBook;
   readonly lastSeq: SeqNo; // 0 = nothing processed yet
-  readonly risk: RiskState; // pre-trade risk config, positions and last trade price (D32); never mutated
+  readonly risk: RiskState; // pre-trade risk config, positions and last trade price (D32); positions change in place like the book (D79)
   readonly phase: TradingPhase; // D42; never mutated (replaced)
 };
 
@@ -51,15 +51,15 @@ export function initialState(levels: LevelStructure = { kind: "sorted" }): Engin
 }
 
 /**
- * Pure step: never changes `state`. Copies the book first, so it costs O(book size) per call.
+ * Pure step: never changes `state`. Copies the book and the positions first, so it costs O(book size) per call.
  * Use it when you need the old state afterwards (tests, what-if checks).
  */
 export function step(state: EngineState, event: SequencedEvent): StepResult {
-  return stepInPlace({ ...state, book: state.book.clone() }, event);
+  return stepInPlace({ ...state, book: state.book.clone(), risk: copyOf(state.risk) }, event);
 }
 
 /**
- * Same result as `step`, but takes ownership of `state` and updates its book in place
+ * Same result as `step`, but takes ownership of `state` and updates its book and its positions in place
  * (no copy). The caller must not use the old `state` afterwards. Replay uses this.
  */
 export function stepInPlace(state: EngineState, event: SequencedEvent): StepResult {
