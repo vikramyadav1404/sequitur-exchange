@@ -13,6 +13,7 @@
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
 import { cancel as cancelState, fill as fillState, resize, resting, type LiveState } from "./lifecycle.js";
 import { makeLevelIndex, pricesBestFirst, type LevelIndex, type LevelStructure } from "./levelIndex.js";
+import { Owners } from "./owners.js";
 import {
   assertNever,
   crosses,
@@ -95,7 +96,7 @@ export class OrderBook implements Book {
     this.asks = { levels: makeLevelIndex<Level>("Sell", structure) };
   }
   private readonly byId = new Map<OrderId, OrderNode>();
-  private readonly usedIds = new Map<OrderId, ParticipantId>(); // every id ever accepted (D8) -> its participant
+  private usedIds = new Owners(); // every id ever accepted (D8) -> its participant
 
   apply(cmd: Command): Output[] {
     switch (cmd.type) {
@@ -129,7 +130,7 @@ export class OrderBook implements Book {
         return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.PostOnlyWouldCross }];
       }
     }
-    this.usedIds.set(cmd.orderId, cmd.participant);
+    this.usedIds.add(cmd.orderId, cmd.participant);
     const outputs: Output[] = [{ type: "Accepted", orderId: cmd.orderId }];
     const taker: Taker = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, limit, stp: cmd.stp ?? DEFAULT_STP };
 
@@ -279,7 +280,7 @@ export class OrderBook implements Book {
   /** Burn an id for an order that does not rest in the book (an at-auction order). False if already used. */
   reserveId(id: OrderId, participant: ParticipantId): boolean {
     if (this.usedIds.has(id)) return false;
-    this.usedIds.set(id, participant);
+    this.usedIds.add(id, participant);
     return true;
   }
 
@@ -368,17 +369,29 @@ export class OrderBook implements Book {
     return { bids: this.levelSnapshots(this.bids), asks: this.levelSnapshots(this.asks) };
   }
 
+  /** Visit every resting order of one side: best price first, oldest order first. `filled` is what it had traded before. */
+  eachOrder(side: Side, visit: (price: Price, order: RestingOrder, filled: number) => void): void {
+    this.sideBook(side).levels.walk((price, level) => {
+      for (let n = level.head; n !== null; n = n.next) visit(price, asResting(n), n.state.kind === "Resting" ? 0 : n.state.filled);
+      return true;
+    });
+  }
+
+  /** The lots that one participant has resting on one side, without the order `except`. */
+  openQty(who: ParticipantId, side: Side, except: number | undefined): number {
+    let sum = 0;
+    this.sideBook(side).levels.walk((_price, level) => {
+      for (let n = level.head; n !== null; n = n.next) if (n.participant === who && n.orderId !== except) sum += n.state.remaining;
+      return true;
+    });
+    return sum;
+  }
+
   private levelSnapshots(sb: SideBook): LevelSnapshot[] {
     const out: LevelSnapshot[] = [];
     sb.levels.walk((_price, level) => {
       const orders: RestingOrder[] = [];
-      for (let n = level.head; n !== null; n = n.next) {
-        orders.push(
-          n.postOnly === true
-            ? { orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant, postOnly: true }
-            : { orderId: n.orderId, qty: n.state.remaining as Qty, participant: n.participant },
-        );
-      }
+      for (let n = level.head; n !== null; n = n.next) orders.push(asResting(n));
       out.push({ price: level.price, orders });
       return true;
     });
@@ -387,7 +400,24 @@ export class OrderBook implements Book {
 
   /** The set of ids that were ever accepted, sorted (part of the state hash). */
   usedIdList(): OrderId[] {
-    return [...this.usedIds.keys()].sort((a, b) => a - b);
+    const out: OrderId[] = [];
+    this.usedIds.each((id) => out.push(id));
+    return out;
+  }
+
+  /** Visit every id that was ever accepted, in ascending order, with its participant. */
+  eachId(visit: (id: OrderId, who: ParticipantId) => void): void {
+    this.usedIds.each(visit);
+  }
+
+  /** How many ids were ever accepted. */
+  idCount(): number {
+    return this.usedIds.size;
+  }
+
+  /** How many orders are resting. */
+  restingCount(): number {
+    return this.byId.size;
   }
 
   /** Participant of any order ever accepted (also filled or cancelled ones). O(1). For checks outside the book (D32). */
@@ -396,8 +426,8 @@ export class OrderBook implements Book {
   }
 
   /** Everybody who ever had an order accepted. */
-  participants(): Set<ParticipantId> {
-    return new Set(this.usedIds.values());
+  participants(): ReadonlySet<ParticipantId> {
+    return this.usedIds.everybody();
   }
 
   /** A resting order's side, price, remaining qty and participant, or undefined. O(1). */
@@ -416,7 +446,7 @@ export class OrderBook implements Book {
     readonly filled: ReadonlyMap<OrderId, number>;
   }): OrderBook {
     const book = new OrderBook();
-    for (const [id, who] of parts.owners) book.usedIds.set(id, who);
+    for (const [id, who] of parts.owners) book.usedIds.add(id, who);
     for (const l of parts.levels) {
       for (const o of l.orders) {
         const state = resize(resting(o.qty), o.qty, parts.filled.get(o.orderId) ?? 0);
@@ -428,7 +458,9 @@ export class OrderBook implements Book {
 
   /** Every used id with its participant, sorted by id (saved in snapshots so `ownerOf` survives a restore). */
   ownerList(): [OrderId, ParticipantId][] {
-    return [...this.usedIds.entries()].sort(([a], [b]) => a - b);
+    const out: [OrderId, ParticipantId][] = [];
+    this.usedIds.each((id, who) => out.push([id, who]));
+    return out;
   }
 
   /** Filled-so-far of every resting order that has traded (saved in snapshots, D40). */
@@ -441,7 +473,7 @@ export class OrderBook implements Book {
   /** Deep copy. Same resting orders in the same FIFO order, same used ids. */
   clone(): OrderBook {
     const copy = new OrderBook(this.structure);
-    for (const [id, who] of this.usedIds) copy.usedIds.set(id, who);
+    copy.usedIds = this.usedIds.clone();
     for (const sb of [this.bids, this.asks]) {
       sb.levels.walk((_price, level) => {
         for (let n = level.head; n !== null; n = n.next) copy.addResting(n.orderId, n.participant, n.side, n.price, n.state, n.postOnly);
@@ -508,6 +540,13 @@ function canFillCompletely(makers: SideBook, t: Taker, qty: number): boolean {
   });
   return enough;
 }
+
+const asResting = (n: OrderNode): RestingOrder => ({
+  orderId: n.orderId,
+  qty: n.state.remaining as Qty,
+  participant: n.participant,
+  ...(n.postOnly === true ? { postOnly: true } : {}),
+});
 
 function bestLevel(sb: SideBook): Level | undefined {
   return sb.levels.best();

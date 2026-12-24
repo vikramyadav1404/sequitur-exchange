@@ -16,26 +16,52 @@ import { canonicalPhase } from "../auction/phase.js";
 import { canonicalRisk } from "../risk/riskGate.js";
 import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
 import { readLog } from "../log/eventLog.js";
-import type { Output, SeqNo, SequencedEvent } from "../domain/types.js";
+import type { Output, Price, SeqNo, SequencedEvent, Side } from "../domain/types.js";
 
 export type Checkpoint = { readonly seq: SeqNo; readonly stateHash: string };
 
-export function canonicalState(state: EngineState): string {
-  const snap = state.book.snapshot();
-  const levels = (ls: typeof snap.bids) =>
-    ls.map((l) => [l.price, l.orders.map((o) => (o.postOnly === true ? [o.orderId, o.qty, o.participant, "postOnly"] : [o.orderId, o.qty, o.participant]))]);
-  return JSON.stringify({
-    lastSeq: state.lastSeq,
-    bids: levels(snap.bids),
-    asks: levels(snap.asks),
-    usedIds: state.book.usedIdList(),
-    risk: canonicalRisk(state.risk),
-    phase: canonicalPhase(state.phase),
+/** The canonical state in pieces, one after the other. All of it can be longer than one string is allowed to be (D68). */
+function canonicalPieces(state: EngineState, take: (piece: string) => void, size = 1 << 16): void {
+  let text = "";
+  const write = (more: string): void => {
+    text += more;
+    if (text.length < size) return;
+    take(text);
+    text = "";
+  };
+  const orders = (side: Side): void => {
+    let at: Price | undefined; // the level that is open
+    state.book.eachOrder(side, (price, o) => {
+      write(price === at ? "," : `${at === undefined ? "" : "]],"}[${price},[`);
+      write(`[${o.orderId},${o.qty},${JSON.stringify(o.participant)}${o.postOnly === true ? ',"postOnly"' : ""}]`);
+      at = price;
+    });
+    if (at !== undefined) write("]]");
+  };
+  write(`{"lastSeq":${state.lastSeq},"bids":[`);
+  orders("Buy");
+  write('],"asks":[');
+  orders("Sell");
+  write('],"usedIds":[');
+  let comma = "";
+  state.book.eachId((id) => {
+    write(`${comma}${id}`);
+    comma = ",";
   });
+  take(`${text}],"risk":${JSON.stringify(canonicalRisk(state.risk))},"phase":${JSON.stringify(canonicalPhase(state.phase))}}`);
+}
+
+/** All of it as one string. For small states. */
+export function canonicalState(state: EngineState): string {
+  const pieces: string[] = [];
+  canonicalPieces(state, (piece) => pieces.push(piece));
+  return pieces.join("");
 }
 
 export function stateHash(state: EngineState): string {
-  return createHash("sha256").update(canonicalState(state)).digest("hex");
+  const hash = createHash("sha256");
+  canonicalPieces(state, (piece) => hash.update(piece));
+  return hash.digest("hex");
 }
 
 /** Emits a checkpoint after every `every`-th event (seq divisible by `every`). */

@@ -6,14 +6,14 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 class Sha256 {
-  private text = "";
+  private readonly hash = sha256.create();
   update(data: string): this {
-    this.text += data;
+    this.hash.update(utf8ToBytes(data));
     return this;
   }
   digest(encoding: "hex"): string {
     if (encoding !== "hex") throw new Error(`unsupported digest encoding: ${encoding}`);
-    return bytesToHex(sha256(utf8ToBytes(this.text)));
+    return bytesToHex(this.hash.digest());
   }
 }
 

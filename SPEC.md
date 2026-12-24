@@ -292,6 +292,8 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | R15 | The engine can handle every event that the log takes, so a market whose log has a very large one opens again (D65) | `test/engine/largeEvents.test.ts` > "%s: a market whose log has such an event opens again, as often as you like, and goes on" |
 | R16 | No list that grows with the market is spread into a call (D65) | `test/spread.test.ts` > "in the whole program there are only the ones above" |
 | R17 | After a very large event both engines have the same state (D54, D65) | `test/engine/largeEvents.test.ts` > "the state after each of them is the one that the OCaml engine comes to" |
+| R18 | The ids that were used are the same as in a plain Map, whatever they are, and a used one stays used (property) (D68) | `test/book/owners.test.ts` > "answers like a Map, and lists the ids in ascending order (property)" |
+| R19 | The state hash is computed in pieces and is the hash of the same text as before (D15, D68) | `test/book/owners.test.ts` > "is the SHA-256 of the same text as before, however long it is" |
 
 ## Feed rules
 
@@ -339,6 +341,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N40 | A program that writes a new file does not empty the log of a market with it (D64) | `test/cli/programs.test.ts` > "no program empties the log of a market because it was told to write to that file" |
 | N41 | Any part of the log can be asked for, but only the newest records are in memory (D67) | `test/server/history.test.ts` > "holds between RECENT and twice as many of them in memory" |
 | N42 | An old record that can't be read any more is never sent, and the market goes on without it (D67) | `test/server/http.test.ts` > "is said to whoever asks for it; everybody else goes on, and a command that got in is never said to be lost" |
+| N43 | The older a market is, the less often its state hash is computed, so that its share of the work stays the same (D68) | `test/server/growth.test.ts` > "is always the first interval times a power of two, and the ids that are hashed per event stay below a limit" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

@@ -294,6 +294,14 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Covered by**: `test/storage/logFile.test.ts` (the same result as reading it at once, wherever the pieces end),
   `test/storage/streaming.test.ts` and `test/server/history.test.ts`.
 
+## B25 - REAL: after 2^24 orders the next one would have stopped the market for good
+- **Found by**: asking after B22 and B24 what else can only grow, and trying it: a book that gets one order after the other.
+- **Counterexample**: order number 16,777,217. `RangeError: Map maximum size exceeded`, after the command was logged. So every later start
+  would have failed at the same record.
+- **Root cause**: the ids that were ever used were the keys of one Map. (The refs of the server were, too.)
+- **Fix**: blocks of neighbouring ids in arrays, and a list of small Maps for the refs (D68).
+- **Covered by**: `test/book/owners.test.ts` (the same answers as a Map), `test/server/growth.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

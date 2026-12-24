@@ -39,16 +39,6 @@ export function limitsFor(config: RiskConfig, participant: ParticipantId): RiskL
   return { ...(maxOrderQty === undefined ? {} : { maxOrderQty }), ...(maxAbsPosition === undefined ? {} : { maxAbsPosition }) };
 }
 
-/** Open qty a participant has resting on one side (O(R): walks the book; only used when a position limit applies). */
-function openQty(book: OrderBook, participant: ParticipantId, side: Side, except: number | undefined): number {
-  const snap = book.snapshot();
-  let sum = 0;
-  for (const l of side === "Buy" ? snap.bids : snap.asks) {
-    for (const o of l.orders) if (o.participant === participant && o.orderId !== except) sum += o.qty;
-  }
-  return sum;
-}
-
 /**
  * Returns the reject reason, or undefined if the order may go to the book. `extraOpen` adds open qty the
  * book does not hold (at-auction orders waiting for the uncross, D43).
@@ -89,7 +79,7 @@ export function checkOrder(
 
   if (limits.maxAbsPosition !== undefined) {
     const pos = risk.positions.get(participant) ?? 0;
-    const open = openQty(book, participant, side, except) + extraOpen(participant, side);
+    const open = book.openQty(participant, side, except) + extraOpen(participant, side); // walks the book, so only if there is a limit
     const worst = side === "Buy" ? pos + open + qty : pos - open - qty;
     if (Math.abs(worst) > limits.maxAbsPosition) return RejectReason.RiskPosition;
   }

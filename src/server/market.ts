@@ -18,6 +18,7 @@ import { LOG_NAME } from "../storage/recovery.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, type SequencedEvent } from "../domain/types.js";
+import { BigMap } from "./bigMap.js";
 import { History } from "./history.js";
 import { loadKey, Names } from "./names.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
@@ -27,6 +28,16 @@ const refuse = (why: Why, error: string): Answer<never> => ({ ok: false, why, er
 
 /** The state hash is computed after every CHECK_EVERY-th event, so that clients can compare their copy. */
 export const CHECK_EVERY = 25;
+/**
+ * The hash goes over every order id that was ever used, so it takes longer the older the market is. With more ids than this it
+ * is computed half as often, with twice as many again half as often, and so on. So its share of the work stays the same (D68).
+ */
+export const IDS_PER_CHECK = 25_000;
+export function checkEvery(ids: number): number {
+  let every = CHECK_EVERY;
+  for (let n = ids; n > IDS_PER_CHECK; n /= 2) every *= 2;
+  return every;
+}
 /** Most events in one reply. A client that is far behind asks again. */
 export const MAX_LINES = 2000;
 /** So many state hashes are kept, the newest ones. */
@@ -72,7 +83,7 @@ const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "obj
 class Commands {
   nextId = 1;
   /** The seq of every command that came with a ref, by sender and ref. */
-  readonly refs = new Map<string, number>();
+  readonly refs = new BigMap<string, number>();
   /** Cancels and amends do not say who sent them. That is the owner of the order, who is known when the book is there. */
   private readonly open: { readonly ref: string; readonly seq: number; readonly orderId: OrderId }[] = [];
 
@@ -80,16 +91,16 @@ class Commands {
     if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
     if (ref === undefined) return;
     if ("orderId" in command && !("participant" in command)) this.open.push({ ref, seq, orderId: command.orderId });
-    else this.refs.set(refKey("participant" in command ? command.participant : OPERATOR, ref), seq);
+    else this.refs.add(refKey("participant" in command ? command.participant : OPERATOR, ref), seq);
   }
   resolve(ownerOf: (id: OrderId) => ParticipantId | undefined): void {
-    for (const { ref, seq, orderId } of this.open.splice(0)) this.refs.set(refKey(ownerOf(orderId) ?? OPERATOR, ref), seq);
+    for (const { ref, seq, orderId } of this.open.splice(0)) this.refs.add(refKey(ownerOf(orderId) ?? OPERATOR, ref), seq);
   }
 }
 
 export class Market {
-  /** The state hashes that were computed so far, by seq. */
-  private readonly checks = new Map<number, Checkpoint>();
+  /** The last state hashes that were computed, the newest one at the end. */
+  private readonly checks: Checkpoint[] = [];
   private readonly sleeping = new Set<() => void>();
   private readonly seen = new Map<ParticipantId, number>();
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
@@ -195,8 +206,8 @@ export class Market {
     const { event } = this.exchange.submit(command.value, own?.value); // throws if the disk fails; then the process has to end (D39, D49)
     if (raw !== body) this.commands.nextId++;
     this.history.add(encodeEvent(event));
-    if (key !== undefined) this.commands.refs.set(key, event.seq);
-    if (event.seq % CHECK_EVERY === 0) this.check();
+    if (key !== undefined) this.commands.refs.add(key, event.seq);
+    if (event.seq % checkEvery(this.exchange.current().book.idCount()) === 0) this.check();
     this.wakeAll();
     return { ok: true, value: event.seq };
   }
@@ -224,8 +235,9 @@ export class Market {
 
   private check(): void {
     const state = this.exchange.current();
-    this.checks.set(state.lastSeq, { seq: state.lastSeq, stateHash: stateHash(state) });
-    if (this.checks.size > MAX_CHECKS) this.checks.delete(this.checks.keys().next().value as number); // the oldest one
+    if (this.checks.at(-1)?.seq === state.lastSeq) return;
+    this.checks.push({ seq: state.lastSeq, stateHash: stateHash(state) });
+    if (this.checks.length > MAX_CHECKS) this.checks.shift();
   }
 
   // ---------- the log ----------
@@ -240,9 +252,9 @@ export class Market {
     if (!this.knows(from)) return undefined;
     const lines = this.history.lines(from.after + 1, MAX_LINES);
     const end = from.after + lines.length;
-    // A client that has just come gets a hash at once, the others the one of every CHECK_EVERY-th event.
+    // A client that has just come gets a hash at once, the others the last one that was computed.
     if (from.after === 0 && end === this.last()) this.check();
-    const check = this.checks.get(end) ?? this.checks.get(end - (end % CHECK_EVERY));
+    const check = this.checks.filter((c) => c.seq <= end).at(-1);
     return { lines, last: this.last(), online: this.online(), ...(check === undefined || check.seq <= from.after ? {} : { check }) };
   }
 

@@ -872,3 +872,24 @@ newest events.
 |---|---|
 | Stop the market when an old record is damaged | the traders who are there do not need it; stopping takes the market from them and repairs nothing |
 | Send the record as it is and let the client find out | the client would start again from the first event, and find it again |
+
+## D68 - What a market can never forget is kept small, and its share of the work stays the same (extends D8, D15, D58, D59)
+Two things grow as long as a market lives: the ids that were ever used, with their owners (D8, D19), and on the server the refs
+(D59). Neither may be dropped, because both decide what happens to later commands. They were Maps, and a Map in V8 has room for 2^24
+entries. The next order after that would have been logged and then stopped the market for good, just as in B22 (B25). Before
+that every growth of the Map copied all of it at once, and the state hash went over all ids at every 25th event.
+- **Ids** (`src/book/owners.ts`) are close to each other, because somebody counts them. So blocks of neighbours are arrays with the
+  number of the owner, 4 bytes for an id. Where ids are far apart, a block is a short list. To go through all of them in order needs
+  no sorting and no second copy.
+- **Refs** are texts, so they stay in Maps, but in a list of small ones (`src/server/bigMap.ts`).
+- **The state hash** is the SHA-256 of the same text as always, but the text goes into it in pieces and never exists as a whole. The
+  hashes of all versions before are the same.
+- **How often the server computes it** depends on the number of ids: every 25th event at first, and half as often whenever the ids have
+  doubled. A client that catches up gets the last one that there is.
+- The check of a position limit (D32) goes through the open orders without making a copy of the book for every order.
+
+| Rejected | Why |
+|---|---|
+| Refuse ids below the highest one instead of remembering them all | a rule for the ids of clients that did not exist: old logs would get other results |
+| Forget the ids of old orders | the same, and the log of an order would no longer say what happens to a second one with its id |
+| A hash that only takes in what has changed | another state hash (D15): all saved checkpoints would be wrong, and the OCaml engine would need the same |
