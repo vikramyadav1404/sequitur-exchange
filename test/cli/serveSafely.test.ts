@@ -192,7 +192,8 @@ describe.runIf(posix)("the files", () => {
 describe.runIf(posix)("a system that allows few open files", () => {
   it("too many connections are closed, and the market goes on: orders, snapshots and a restart (B33)", async () => {
     const dir = newDir();
-    const s = await serve(dir, [], { files: 256 });
+    // Behind a proxy, so that not the limit of one address closes them.
+    const s = await serve(dir, ["--name", "market.example", "--proxy"], { files: 256 });
     const token = await enter(s, "Asha");
     const sockets: Socket[] = [];
     let closed = 0;
@@ -203,6 +204,13 @@ describe.runIf(posix)("a system that allows few open files", () => {
       sockets.push(socket);
     }
     await expect.poll(() => closed, { timeout: 20_000 }).toBeGreaterThan(200);
+    // While they hold every connection that there is, the market can still open its files: somebody who is connected trades.
+    const first = sockets[0] as Socket;
+    let answer = "";
+    first.on("data", (d) => (answer += String(d)));
+    const text = JSON.stringify({ ...buy, ref: "r0" });
+    first.write(`POST /api/orders HTTP/1.1\r\nHost: market.example\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${text.length}\r\n\r\n${text}`);
+    await expect.poll(() => answer.slice(9, 12), { timeout: 10_000 }).toBe("200");
     expect(s.process.exitCode).toBeNull();
     for (const socket of sockets) socket.destroy();
     await expect.poll(async () => (await s.post("/api/orders", buy, token).catch(() => ({ status: 0 }))).status, { timeout: 20_000 }).toBe(200);
