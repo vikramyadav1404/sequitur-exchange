@@ -14,9 +14,9 @@ const row = (name: string): string[] | undefined =>
 const names = (text: string | undefined): string[] => (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
 
 describe.each([
-  ["Recovery", "variants.json"],
-  ["Matching", "Matching.variants.json"],
-])("TLA+ model: %s", (name, file) => {
+  ["Recovery", "variants.json", 10],
+  ["Matching", "Matching.variants.json", 3],
+])("TLA+ model: %s", (name, file, atLeast) => {
   const model = readText(`spec/${name}.tla`);
   const config = readText(`spec/${name}.cfg`);
   const variants = JSON.parse(readText(`spec/${file}`)) as { skip: string; breaks: string }[];
@@ -25,7 +25,7 @@ describe.each([
   const invariants = [...names(/INVARIANTS\n((?: {2}.*\n)*)/.exec(config)?.[1]), ...names(/PROPERTIES\n((?: {2}.*\n)*)/.exec(config)?.[1])];
 
   it("docs/tla.md maps every action to functions that exist", () => {
-    expect(actions.length).toBeGreaterThan(3);
+    expect(actions.length).toBeGreaterThan(atLeast);
     const problems = actions.flatMap((a) => {
       const links = [...(row(a)?.[1] ?? "").matchAll(/`([^`]+)` > `([^`]+)`/g)];
       if (links.length === 0) return [`${a}: no function`];
