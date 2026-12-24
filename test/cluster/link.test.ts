@@ -85,8 +85,10 @@ describe("a connection between machines", () => {
     const stop = new AbortController();
     const waits = links.ask(1, "/wait", {}, 5_000, stop.signal);
     setTimeout(() => stop.abort(), 100);
+    const begun = performance.now();
     await expect(waits).rejects.toThrow();
     await expect.poll(() => hungUp).toBe(true);
+    expect(performance.now() - begun).toBeLessThan(2_500);
   });
 
   it("names its key in the same way in every version, because machines are updated one after the other", async () => {
@@ -144,6 +146,10 @@ describe("a connection between machines", () => {
     const links = new PeerLinks({ ...c, nodes: { ...c.nodes, 1: { host: "127.0.0.1", port: (silent.address() as { port: number }).port } } });
     open.push(() => links.close());
     await expect(links.ask(1, "/x", {}, 200)).rejects.toThrow("machine 1 does not answer");
+    // The same if an answer begins and never ends.
+    const half = await start(undefined, () => new Promise(() => {}));
+    half.server.prependListener("request", (_, res) => (res.writeHead(200), res.write('{"you":')));
+    await expect(half.as(half.all["2"] as ClusterConfig).ask(1, "/x", {}, 200)).rejects.toThrow();
   });
 });
 
