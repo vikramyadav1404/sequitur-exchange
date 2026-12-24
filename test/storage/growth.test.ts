@@ -1,5 +1,6 @@
 // Snapshots of a market that gets older and older (D69): how often, in which format, and the marks between them.
 
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { DurableExchange, type DurableOptions } from "../../src/exchange/durableExchange.js";
 import { initialState } from "../../src/engine/engine.js";
@@ -7,7 +8,9 @@ import { scanLog } from "../../src/log/eventLog.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { randomCommands } from "../../src/sim/logText.js";
-import { MemoryFileSystem } from "../../src/storage/fs.js";
+import { MemoryFileSystem, textFile } from "../../src/storage/fs.js";
+import { largeSnapshot, readLargeSnapshot } from "../../src/storage/largeSnapshot.js";
+import { PIECE } from "../../src/storage/logFile.js";
 import { DamagedLogError, LOG_NAME, recover } from "../../src/storage/recovery.js";
 import { encodeSnapshot, LARGE, listMarks, listSnapshots, markName, readSnapshot, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
 import type { OrderId, ParticipantId, SeqNo } from "../../src/domain/types.js";
@@ -144,9 +147,38 @@ describe("the format for large states", () => {
       copy.append(path, lines.filter((_, k) => k !== i).join("\n"));
       expect(readSnapshot(copy, path).ok, `without line ${i + 1}`).toBe(false);
     }
-    const copy = fs.copy();
-    copy.append(path, "x\n");
-    expect(readSnapshot(copy, path).ok).toBe(false);
+  });
+
+  it("says what is wrong with a file that is not one whole snapshot of one state", () => {
+    const { fs, path } = write(stateOf(3, 120));
+    const good = fs.read(path) as string;
+    const problem = (text: string): string => {
+      fs.create(path);
+      fs.append(path, text);
+      const r = readSnapshot(fs, path);
+      return r.ok ? "good" : r.error;
+    };
+    const notWhole = "it is not complete, or not only one snapshot";
+    const [head = "", ...rest] = good.trimEnd().split("\n");
+    const end = (lines: string[]) => `${lines.map((l) => `${l}\n`).join("")}{"end":"${createHash("sha256").update(lines.map((l) => `${l}\n`).join("")).digest("hex")}"}\n`;
+    expect(end([head, ...rest.slice(0, -1)])).toBe(good);
+    expect([good, good.slice(0, -1), `${good}x`, `${good}x\n`, good + good, `${head}\n`, good.slice(0, good.lastIndexOf('{"end"'))].map(problem)).toEqual(["good", ...new Array<string>(6).fill(notWhole)]);
+    expect(problem(good.replace('"qty"', "").replace(/"names":\["P/, '"names":["Q'))).toBe("the checksum at its end does not match");
+    expect(problem(end([head.replace(/"hash":"./, '"hash":"x'), ...rest.slice(0, -1)]))).toBe("restored state hashes differently");
+    expect(problem(`${head}\n${"\0".repeat(2_000_000)}\n${good}`)).toBe(notWhole);
+  });
+
+  it("is given piece by piece, and no piece is much longer than one that is read", () => {
+    const template = iocBuy(1, 5, 1);
+    const state = initialState();
+    for (let i = 1; i <= 600_000; i++) state.book.apply({ ...template, orderId: i as OrderId } as typeof template);
+    const pieces: string[] = [];
+    largeSnapshot(state, undefined, (piece) => pieces.push(piece));
+    expect(pieces.length).toBeGreaterThan(3);
+    for (const p of pieces) expect(p.length).toBeLessThan(PIECE + 20_000);
+    for (const p of pieces.slice(0, -2)) expect(p.length).toBeGreaterThanOrEqual(PIECE);
+    const r = readLargeSnapshot(textFile(pieces.join("")));
+    expect(r.ok && stateHash(r.value.state)).toBe(stateHash(state));
   });
 
   it("is used from LARGE ids and orders on, over many lines, and recovery starts from it", () => {

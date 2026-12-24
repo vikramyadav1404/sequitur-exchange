@@ -46,6 +46,23 @@ describe("History", () => {
     }
   });
 
+  it("reads no more of the file than the blocks that it needs", () => {
+    const { fs, h } = history(3 * RECENT);
+    const reading = fs.reading.bind(fs);
+    let bytes = 0;
+    fs.reading = (path, work) => reading(path, (file) => work({ size: file.size, read: (from, to) => ((bytes += to - from), file.read(from, to)) }));
+    const most = 256 * (lineOf(3 * RECENT).length + 1);
+    for (const [first, n, blocks] of [[1, 1, 1], [256, 1, 1], [257, 256, 1], [256, 2, 2], [1, 512, 2]] as const) {
+      bytes = 0;
+      h.lines(first, n);
+      expect(bytes).toBeLessThanOrEqual(blocks * most);
+    }
+    bytes = 0;
+    h.lines(3 * RECENT - 10, 5);
+    h.lines(3 * RECENT + 1, 5);
+    expect(bytes).toBe(0);
+  });
+
   it("never gives a record that is not the one that was asked for", () => {
     const n = 2 * RECENT + 100;
     const damage: [string, (lines: string[]) => string[]][] = [

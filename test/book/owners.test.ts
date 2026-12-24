@@ -59,6 +59,12 @@ describe("Owners", () => {
       if (i < 40 || i === BLOCK - 1) expect(listOf(owners)).toEqual(ids.slice(0, i + 1).map((d, k) => [d, `P${k % 3}`]).sort(([a], [b]) => (a as number) - (b as number)));
     });
     expect(owners.size).toBe(BLOCK);
+    const inside = owners as unknown as { names: string[]; blocks: Map<number, unknown> };
+    expect(inside.names).toEqual(["P0", "P1", "P2"]); // every name is there once
+    expect([...inside.blocks.values()]).toEqual([expect.any(Uint32Array)]);
+    const few = new Owners();
+    for (let k = 0; k < 5; k++) few.add((k * BLOCK + 1) as OrderId, who(k));
+    expect([...(few as unknown as typeof inside).blocks.values()].every((b) => Array.isArray(b) && b.length === 2)).toBe(true); // no array for one id
   });
 
   it("knows nothing about what is no id", () => {

@@ -27,5 +27,6 @@ describe("BigMap", () => {
     expect(map.get("k95")).toBeUndefined();
     map.add("k3", 300); // the newest value counts, as in a Map
     expect(map.get("k3")).toBe(300);
+    expect((map as unknown as { parts: Map<string, number>[] }).parts.map((p) => p.size)).toEqual([...new Array<number>(9).fill(10), 6]); // none is larger than told
   });
 });

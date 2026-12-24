@@ -3,7 +3,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { crc32, crcOfBytes } from "../../src/log/crc32.js";
-import { encodeEvent, parseLog, scanLog } from "../../src/log/eventLog.js";
+import { encodeEvent, encodeEventV2, parseLog, scanLog } from "../../src/log/eventLog.js";
 import { randomCommands, randomLog } from "../../src/sim/logText.js";
 import { MemoryFileSystem, textFile, type OpenFile } from "../../src/storage/fs.js";
 import { checksum, eachLine, isText, PIECE, readEvents, sameBytes, scanFile } from "../../src/storage/logFile.js";
@@ -73,6 +73,18 @@ describe("eachLine", () => {
     const text = `a\n${"b".repeat(100)}\nc\n`;
     for (const piece of [1, 7, 64, 99, 100, 101]) expect(linesOf(textFile(text), piece, 101).lines).toEqual(["a", "b".repeat(100), "c"]);
     expect(linesOf(textFile(text), 7, 50).lines).toEqual(["a", undefined, "c"]);
+  });
+
+  it("gives a long line up as soon as it has a control character that no record has; a tab or a line end of Windows is none", () => {
+    const asked = (text: string): number => {
+      let most = 0;
+      const file = textFile(text);
+      eachLine({ size: file.size, read: (from, to) => ((most = Math.max(most, to - from)), file.read(from, to)) }, 0, () => true, 10);
+      return most;
+    };
+    expect(asked(`${"a".repeat(5)}\0${"b".repeat(500)}\n`)).toBe(10);
+    expect(linesOf(textFile(`aaaa\r\t${"b".repeat(500)}\r\n`), 5).lines).toEqual([`aaaa\r\t${"b".repeat(500)}\r`]);
+    expect(asked("b".repeat(65))).toBe(80); // 10, 20, 40, 80: it is not all asked for at once
   });
 
   it("does not hold a long line of zeros in memory, and finds what comes after it", () => {
@@ -156,6 +168,23 @@ describe("readEvents", () => {
       }),
       { numRuns: 500 },
     );
+  });
+
+  it("does the same with a log of several pieces, with and without a newline at its end, also where that ends a piece", () => {
+    const text = Array.from({ length: 9_000 }, (_, i) => `${line(i + 1)}\n`).join("");
+    expect(text.length).toBeGreaterThan(PIECE);
+    const filler = text.slice(0, text.lastIndexOf("\n", PIECE - 400) + 1);
+    const old = encodeEventV2({ seq: 1 as SeqNo, ts: 0, command: buy(1, 100, 1) }); // it has no checksum, so there may be spaces in it
+    const padded = (size: number) => `${filler}{${" ".repeat(size - filler.length - old.length)}${old.slice(1)}`;
+    for (const t of [text, text.slice(0, -1), ...[PIECE - 1, PIECE, PIECE + 1].flatMap((n) => [padded(n), `${padded(n)}\n`])]) {
+      const want = parseLog(t);
+      const { r, events } = read(t);
+      expect([r.ok, events.length]).toEqual([true, want.ok ? want.value.length : 0]);
+      expect(events.at(-1)).toEqual(want.ok ? want.value.at(-1) : undefined);
+    }
+    const { r, events } = read(`${line(1)}\n${"\0".repeat(2 * PIECE)}\n${line(2)}\n\nx`);
+    expect(r).toEqual({ ok: false, error: ["line 2: not a record, and too long to be read", "line 4: empty line", "line 5: not valid JSON"] });
+    expect(events).toHaveLength(1); // none after the first problem
   });
 
   it("stops when it is told, names a missing file, and does not list problems without end", () => {
