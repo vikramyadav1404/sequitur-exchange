@@ -635,6 +635,8 @@ incoming order, U = order ids accepted so far.
 - The state hash goes over every order id ever accepted: O(R + U). U only grows, because the used ids are kept forever to
   reject reuse. So a checkpoint takes longer the older a market is. The server takes them less often then, but while it makes one,
   or writes a snapshot, every order waits (D68, D69).
+- The server remembers the ref of every command for ever, in memory (D59). A market with very many of them needs a larger heap than
+  Node takes by itself (`--max-old-space-size`).
 - Opening a market reads its whole log, because that is how damage in old records is found (D63). A snapshot saves the engine's
   part of that, not the reading. A browser that joins a server replays every event from the first one, so the page of a market with
   a very long log takes long to open (D66).
