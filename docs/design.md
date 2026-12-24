@@ -31,7 +31,8 @@ side (bids or asks)
           head <-> node <-> node <-> tail     doubly linked FIFO (head = oldest)
 book
  +- byId: Map<OrderId, node>               node knows its level, participant, lifecycle state
- +- usedIds: Map<OrderId, ParticipantId>   every id ever accepted (or reserved by the auction)
+ +- usedIds: Owners                        every id ever accepted (or reserved by the auction) -> participant,
+                                           in blocks of 1024 neighbouring ids, 4 bytes for an id (D68)
 ```
 L = price levels on one side, R = resting orders, U = order ids accepted so far.
 
@@ -166,12 +167,15 @@ Modelled on HKEX's closing auction session (D42, D43). Phase state:
   only up to the last fsync of the file, names only after an fsync of the directory.
 - Log v3 (D38): each NDJSON record carries a CRC-32 of its exact text.
 - `DurableExchange`: append to the log, fsync per the policy (`per-event`, `batch:N`, `none`, D39),
-  then apply; every N events write a snapshot (temp -> fsync -> rename -> fsync dir, D40). A failed
+  then apply; every N events write a snapshot (temp -> fsync -> rename -> fsync dir, D40), or with `snapshotGrowth` only a
+  mark until the log has grown by that share (D69). A large snapshot is written in lines (`largeSnapshot.ts`). A failed
   fsync stops the exchange.
+- Nothing that opens a log has all of it in memory (D66): `logFile.ts` reads it in pieces and cuts them at newlines, `LogScan`
+  checks one line after the other, and the engine follows.
 - `recover(dir)` (D41, D63): find the longest valid log prefix and look at what is behind it (`logEnd.ts`). A write that a crash
   has cut short is copied to `log.cut-<seq>` and cut off. Anything else is damage, and so is a snapshot ahead of the log: recovery
-  throws `DamagedLogError` and changes no file, unless it is called with `acceptLoss`. Then load the newest snapshot that verifies
-  and belongs to this log, and replay the rest. Fault-injection properties check that the result is always the state after some
+  throws `DamagedLogError` and changes no file, unless it is called with `acceptLoss`. The newest snapshot that verifies
+  and belongs to this log saves the engine the events before it. Fault-injection properties check that the result is always the state after some
   log prefix, with its hash. A record with the right checksum that this version can't read is not cut: recovery throws
   and changes no file (D59).
 - A restart keeps the promises too (D49): any error stops the exchange until it is reopened; recovery
@@ -212,7 +216,8 @@ book and the other properties are for.
 ## 10. Live server
 
 `src/server` (D58) puts one `DurableExchange` behind HTTP.
-- `market.ts`: names, ownership, order ids, limits per trader, and the log as a list of lines in memory. It knows no HTTP.
+- `market.ts`: names, ownership, order ids, limits per trader. It knows no HTTP. `history.ts` has the
+  newest lines of the log in memory and reads older ones from the file, checked again (D67).
   It also knows the refs of all commands (D59): the numbers that their senders gave them. A command that comes again with
   its ref gets the seq of the first one and does not get to the exchange. The refs are read from the log at the start.
 - `http.ts`: the calls. `GET /api/log` answers at once or waits until `market.news()` resolves: at the next event, or when
@@ -234,8 +239,9 @@ browser applies it to its own copy and asks again.
 | An order | the engine's cost, plus one fsync | ids, owners and refs are map lookups |
 | An order that comes again | O(1) | one lookup, and one line of the log is compared |
 | Waking the clients | O(waiting clients) | one answer for each |
-| A client that joins | O(events so far) | it replays the log |
-| State hash for the clients | O(R + U log U) | after every `CHECK_EVERY`-th event, and for a client that joins |
+| A client that joins | O(events so far) | it replays the log; the server reads old lines from the file |
+| State hash for the clients | O(R + U) | after every `CHECK_EVERY`-th event at first, less often the more ids there are, so its share stays the same (D68) |
+| A snapshot | O(R + U) | whenever the log has grown by a quarter, so its share stays the same, too (D69). Until it is written every order waits |
 
 The server runs on one thread, and every command is handled from the check to the answer before the next one starts, so
 there is one order of events without any locks.

@@ -47,6 +47,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
+| Long logs and large events | a log is read piece by piece and never as a whole, and an event can have any number of outputs; what a market has to remember for ever takes a few bytes for each order | `npm run stress -- --events 300000` | D65-D69 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
 | Model of three machines | a design that is not built ([docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
@@ -55,7 +56,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
 | Real market data | reads NASDAQ data in the LOBSTER format, rebuilds the book through the L3 client and compares it with the published book after every row | `npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv` | D52, D53, D56 |
 | Two price-level structures | sorted array (default) or tick ladder behind one interface, with identical results | `npx vitest run test/book/ladder.prop.test.ts` | D45 |
-| Benchmark | seeded workload, warm-up, per-command latency histogram | `npm run bench` | D46 |
+| Benchmarks | the matching core alone: seeded workload, warm-up, per-command latency histogram; and storage: long logs, large events, snapshots, memory | `npm run bench`, `npm run bench:large` | D46, D66 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
 | Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes; a kernel lock lets only one program have a market | `npm run serve`, then open `http://localhost:8080` in two windows | D58, D64 |
 | Web app | trade, amend, cancel, change the market phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
@@ -265,16 +266,19 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
 2. **Snapshots.** Every N events the state is written as a snapshot: temp file -> fsync -> rename ->
    fsync the directory. A snapshot holds the canonical state, its SHA-256 hash and the sequence
    number it belongs to. The log is flushed before a snapshot, so a snapshot is never ahead of the log.
+   The server writes one only when the log has grown by a quarter since the last one, and in between moves a mark along: an
+   empty file `log.mark-<seq>` that says how long the log was.
 3. **Recovery** (`npm run recover -- <dir>`, also run by `DurableExchange.open`):
    - before it, the programs take the lock of the market, so that no second one works on the same files;
-   - scan the log up to the first record that is torn (no newline), fails its checksum, does not parse, or is out of sequence;
+   - take the newest snapshot that decodes and whose hashes match its content;
+   - go through the log piece by piece, up to the first record that is torn (no newline), fails its checksum, does not parse, or is out of sequence;
    - look at what is behind the last good record. A crash can leave one write there that was not finished, and nobody was told
      that this command counts. It is copied to `log.cut-<seq>` and then cut off;
-   - anything else was complete once and is damaged now, and so is a log that ends before its newest snapshot. **Then recovery
+   - anything else was complete once and is damaged now, and so is a log that ends before its newest snapshot or mark. **Then recovery
      changes nothing and does not open the market.** It says where the damage is and what is still good;
-   - fsync the log and the directory, so everything that was just read is really on the disk;
-   - take the newest snapshot that decodes, whose hashes match its content and that belongs to this log (older ones are
-     tried if the newest is bad), and replay the log records after it.
+   - if the snapshot belongs to this log, the engine replays the records after it; otherwise an older one is tried, and
+     without any the engine replays all of them;
+   - fsync the log and the directory, so everything that was just read is really on the disk.
 4. **After damage** somebody has to decide, because confirmed events are at stake: put a good copy of the log back, or go on
    without everything after the damage with `npm run recover -- <dir> --accept-loss`. What that cuts off is kept, too, and
    later snapshots are renamed to `<name>.stale`: the log goes on along another history from here, so they must not
@@ -430,6 +434,7 @@ npm run test:prop        # property tests only
 PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
 PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
 npm run sim -- --seeds 500                            # simulate the durable exchange under faults
+npm run stress -- --events 300000                     # long logs, large events, kills, no memory, with real processes
 npm run ocaml:diff                                    # the same logs through the OCaml engine (needs OCaml)
 npm run test:mutation    # slow; also a manual GitHub Actions workflow
 ```
@@ -466,6 +471,7 @@ Cause: invariant broken at step 3: cancel(#1)
 npm run bench                                   # defaults: 200000 commands, depth 50, 5 runs, sorted array
 npm run bench -- --levels both                  # sorted array and tick ladder, same workload
 npm run bench -- --n 500000 --depth 200 --cancel-ratio 0.5 --cross-ratio 0.2 --seed 3 --runs 10 --warmup 3
+npm run bench:large                             # storage: a long log, large events, snapshots, memory; see src/cli/benchLarge.ts
 ```
 
 How it works (`src/bench/workload.ts`, `src/cli/bench.ts`):
@@ -626,11 +632,15 @@ incoming order, U = order ids accepted so far.
 - With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
   (array insert/remove shifts entries). The tick ladder avoids that inside its band but needs memory
   for the whole band.
-- The state hash sorts every order id ever accepted: O(R + U log U). U only grows, so checkpoints
-  get slower as the log gets longer; the set of used ids is kept forever to reject reuse.
+- The state hash goes over every order id ever accepted: O(R + U). U only grows, because the used ids are kept forever to
+  reject reuse. So a checkpoint takes longer the older a market is. The server takes them less often then, but while it makes one,
+  or writes a snapshot, every order waits (D68, D69).
+- Opening a market reads its whole log, because that is how damage in old records is found (D63). A snapshot saves the engine's
+  part of that, not the reading. A browser that joins a server replays every event from the first one, so the page of a market with
+  a very long log takes long to open (D66).
 - The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.
 - The L2 and L3 feeds diff the whole book before and after each event.
-- No performance numbers are published; `npm run bench` measures the book alone, on your machine.
+- No performance numbers are published; `npm run bench` measures the book alone, and `npm run bench:large` storage, on your machine.
 - A few mutants survive mutation testing; each is explained as equivalent in docs/mutation-notes.md.
 
 ## Layout
@@ -650,11 +660,11 @@ src/replay/       replay, state hash, checkpoints
 src/marketdata/   L2 and L3 feed publishers and clients
 src/projection/   positions and PnL
 src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
-src/bench/        seeded benchmark workload
+src/bench/        seeded benchmark workload, long logs
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
 src/server/       the live server: shared market, names, HTTP, the sender and the replica in the browser, the house
 src/machines/     model of three machines: rules, promises, and a search that tries every order of steps
-src/cli/          replay, feed, simulate, recover, bench, sim, lobster, serve, machines
+src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stress, lobster, serve, machines
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
