@@ -56,6 +56,7 @@ export const HOUSE = { maker: "House maker" as ParticipantId, taker: "House take
 
 /** Nobody can take these names, and no token is good for them, whoever has made it. */
 const NOBODYS: readonly ParticipantId[] = [LEGACY_PARTICIPANT, HOUSE.maker, HOUSE.taker];
+const isNobody = (name: ParticipantId): boolean => NOBODYS.some((n) => n.toLowerCase() === name.toLowerCase());
 
 /** The first event of a new market: risk limits, so that one trader can't spoil it for the others (D32). */
 const LIMITS = {
@@ -128,7 +129,7 @@ export class Market {
       commands.add(event);
     };
     const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, each });
-    const used = [...exchange.current().book.participants()].filter((name) => !NOBODYS.includes(name));
+    const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now());
     const market = new Market(exchange, names, o.clock, history, commands);
     if (market.last() === 0) market.submit(HOUSE.maker, LIMITS, true);
@@ -177,8 +178,10 @@ export class Market {
   }
 
   /** Make all tokens of a name worthless, for example because one was stolen, and give a new one to whoever asked for this. */
-  revoke(name: ParticipantId): Answer<JoinReply> {
-    if (NOBODYS.includes(name) || !this.taken.has(name.toLowerCase())) return refuse("bad request", "nobody has this name");
+  revoke(who: ParticipantId): Answer<JoinReply> {
+    // Orders are under the name as its owner writes it, and the operator may write it differently.
+    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase()) ?? who;
+    if (isNobody(name) || !this.taken.has(name.toLowerCase())) return refuse("bad request", "nobody has this name");
     this.write(() => this.names.revoke(name));
     this.wakeAll(); // whoever waits with an old token is told now
     return { ok: true, value: { participant: name, token: this.names.token(name) } };
@@ -186,7 +189,7 @@ export class Market {
 
   /** Is the owner of a good token really the one who has the name? If nobody has it, he has it from now on. */
   private isStillHis(name: ParticipantId): boolean {
-    if (NOBODYS.includes(name)) return false;
+    if (isNobody(name)) return false;
     const key = name.toLowerCase();
     const used = this.taken.get(key);
     if (used === undefined && this.taken.size >= MAX_NAMES) return false;
@@ -255,7 +258,7 @@ export class Market {
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
     const seq = this.write(() => {
-      if (!isControl && !NOBODYS.includes(who) && this.taken.get(who.toLowerCase()) !== Infinity) {
+      if (!isControl && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) {
         this.names.keep(who);
         this.taken.set(who.toLowerCase(), Infinity);
       }

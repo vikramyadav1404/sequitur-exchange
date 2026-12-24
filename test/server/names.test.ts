@@ -130,6 +130,10 @@ describe("a name", () => {
     const later = restart(fs);
     expect([later.who(stolen), later.who(token), why(later.join("Asha", stolen))]).toEqual([undefined, "Asha", "taken"]);
     expect(why(later.revoke("Nobody" as ParticipantId))).toBe("bad request");
+    // The operator writes it in another way: it is still the trader whose orders are in the book.
+    const given = later.revoke("ASHA" as ParticipantId);
+    expect(given.ok && [given.value.participant, later.who(given.value.token)]).toEqual(["Asha", "Asha"]);
+    for (const name of [HOUSE.maker.toUpperCase(), "LEGACY"]) expect(why(later.revoke(name as ParticipantId))).toBe("bad request");
   });
 });
 
