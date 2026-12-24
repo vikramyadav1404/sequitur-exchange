@@ -5,7 +5,7 @@ import { connect } from "node:net";
 import type { Server } from "node:https";
 import { afterEach, describe, expect, it } from "vitest";
 import { newCluster, parseConfig, type ClusterConfig, type Who } from "../../src/cluster/config.js";
-import { listenForPeers, MAX_MESSAGE, PeerLinks } from "../../src/cluster/link.js";
+import { listenForPeers, MAX_MESSAGE, PeerLinks, type Answerer } from "../../src/cluster/link.js";
 
 const open: (() => void)[] = [];
 afterEach(() => open.splice(0).forEach((f) => f()));
@@ -13,11 +13,11 @@ afterEach(() => open.splice(0).forEach((f) => f()));
 const files = (): Record<string, ClusterConfig> => newCluster([1, 2, 3].map(() => ({ host: "127.0.0.1", port: 1 })), (n) => randomBytes(n).toString("hex"));
 
 /** Machine 1 listens. Returns what it has heard, and everybody's way to it. */
-async function start(change: (c: ClusterConfig) => ClusterConfig = (c) => c) {
+async function start(change: (c: ClusterConfig) => ClusterConfig = (c) => c, answer?: Answerer) {
   const all = files();
   const heard: [Who, string, unknown][] = [];
   const refused: string[] = [];
-  const server: Server = listenForPeers(change(all["1"] as ClusterConfig), async (from, path, body) => (heard.push([from, path, body]), { you: from }), (why) => refused.push(why));
+  const server: Server = listenForPeers(change(all["1"] as ClusterConfig), answer ?? (async (from, path, body) => (heard.push([from, path, body]), { you: from })), (why) => refused.push(why));
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const { port } = server.address() as { port: number };
   open.push(() => (server.close(), server.closeAllConnections()));
@@ -26,7 +26,7 @@ async function start(change: (c: ClusterConfig) => ClusterConfig = (c) => c) {
     open.push(() => links.close());
     return links;
   };
-  return { all, heard, refused, port, as };
+  return { all, heard, refused, port, as, server };
 }
 
 describe("a connection between machines", () => {
@@ -48,6 +48,59 @@ describe("a connection between machines", () => {
     ];
     for (const c of strangers) await expect(as(c).ask(1, "/x", {}, 2_000)).rejects.toThrow();
     expect([heard, refused.length]).toEqual([[], strangers.length]);
+    for (const why of refused) expect(why).toMatch(/^127\.0\.0\.1: ERR_SSL_\w+$/);
+  });
+
+  it("is used again for the next question, and ends when this machine closes it", async () => {
+    const { all, as, server } = await start();
+    let made = 0;
+    server.on("secureConnection", () => made++);
+    const links = as(all["2"] as ClusterConfig);
+    for (let k = 0; k < 5; k++) await links.ask(1, "/x", {}, 2_000);
+    const now = (): Promise<number> => new Promise((done) => server.getConnections((_, n) => done(n)));
+    expect([made, await now()]).toEqual([1, 1]);
+    links.close();
+    await expect.poll(now).toBe(0);
+  });
+
+  it("for questions is there also if many commands wait for their confirmation, and nobody waits longer than he wants", async () => {
+    const { all, as, server } = await start(undefined, (_, path) => (path === "/member" ? Promise.resolve("a vote") : new Promise(() => {})));
+    const links = as(all["2"] as ClusterConfig);
+    const commands = Array.from({ length: 60 }, () => links.ask(1, "/order", {}, 700).then(() => "an answer", (e: Error) => e.message));
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await links.ask(1, "/member", {}, 300)).toBe("a vote");
+    expect(await new Promise((done) => server.getConnections((_, n) => done(n)))).toBe(25);
+    expect(new Set(await Promise.all(commands))).toEqual(new Set(["machine 1 does not answer"]));
+  });
+
+  it("says why there is no answer, and tells the one who answers if nobody waits for it any more", async () => {
+    let hungUp = false;
+    const { all, as } = await start(undefined, async (_, path, __, gone) => {
+      if (path !== "/wait") throw new Error("there is no answer to this");
+      await new Promise<void>((done) => gone.addEventListener("abort", () => done()));
+      hungUp = true;
+    });
+    const links = as(all["3"] as ClusterConfig);
+    await expect(links.ask(1, "/x", {}, 2_000)).rejects.toThrow("machine 1: there is no answer to this");
+    const stop = new AbortController();
+    const waits = links.ask(1, "/wait", {}, 5_000, stop.signal);
+    setTimeout(() => stop.abort(), 100);
+    await expect(waits).rejects.toThrow();
+    await expect.poll(() => hungUp).toBe(true);
+  });
+
+  it("names its key in the same way in every version, because machines are updated one after the other", async () => {
+    const { createServer } = await import("node:https");
+    const said: string[] = [];
+    const server = createServer({ minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ciphers: "ECDHE-PSK-CHACHA20-POLY1305", pskCallback: (_, given) => (said.push(given), null) });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    open.push(() => server.close());
+    const { port } = server.address() as { port: number };
+    const c = files()["2"] as ClusterConfig;
+    const links = new PeerLinks({ ...c, cluster: "c-one", nodes: { ...c.nodes, 1: { host: "127.0.0.1", port } }, keys: { ...c.keys, 1: ["01".repeat(32)] } });
+    open.push(() => links.close());
+    await expect(links.ask(1, "/x", {}, 2_000)).rejects.toThrow();
+    expect(said).toEqual(["c-one/2.6cd1a1fe"]);
   });
 
   it("does not come about without TLS, without a key, or if the one who answers does not have the key", async () => {
@@ -77,7 +130,12 @@ describe("a connection between machines", () => {
 
   it("does not take a message that is too long, and does not wait for ever", async () => {
     const { all, heard, as } = await start();
-    await expect(as(all["2"] as ClusterConfig).ask(1, "/x", "x".repeat(MAX_MESSAGE), 5_000)).rejects.toThrow();
+    const links2 = as(all["2"] as ClusterConfig);
+    expect(await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 2), 5_000)).toEqual({ you: 2 }); // with its quotes just as long as allowed
+    expect(heard.splice(0)).toHaveLength(1);
+    // It is not read to its end: the connection is cut off, so there is no answer either.
+    const why = await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 1), 5_000).then(() => "an answer", (e: Error) => e.message);
+    expect(why).not.toMatch(/^an answer|^machine 1/);
     expect(heard).toEqual([]);
     const silent = (await import("node:net")).createServer(() => {});
     await new Promise<void>((done) => silent.listen(0, "127.0.0.1", done));
@@ -106,10 +164,17 @@ describe("cluster.json", () => {
       [{ cluster: "x" }, '"cluster" must be'], [{ me: 4 }, '"me" must be'], [{ nodes: { 1: good.nodes[1], 2: good.nodes[2] } }, "host and port of machine 3"],
       [{ nodes: { ...good.nodes, 2: { host: "a", port: 70_000 } } }, "host and port of machine 2"], [{ keys: { ...good.keys, 3: [] } }, "for machine 3"],
       [{ keys: { ...good.keys, operator: ["short"] } }, "for the operator"], [{ keys: { ...good.keys, 2: good.keys[3] } }, "are the same"],
+      [{ cluster: 12_345 }, '"cluster" must be'], [{ cluster: "with a space" }, '"cluster" must be'], [{ cluster: "x".repeat(65) }, '"cluster" must be'],
+      [{ nodes: { ...good.nodes, 1: { port: 80 } } }, "host and port of machine 1"], [{ nodes: { ...good.nodes, 1: { host: "", port: 80 } } }, "host and port of machine 1"],
+      [{ nodes: { ...good.nodes, 1: { host: 5, port: 80 } } }, "host and port of machine 1"], [{ nodes: { ...good.nodes, 1: { host: "a", port: 0 } } }, "host and port of machine 1"],
+      [{ nodes: { ...good.nodes, 1: { host: "a", port: 65_536 } } }, "host and port of machine 1"], [{ nodes: { ...good.nodes, 1: { host: "a", port: 80.5 } } }, "host and port of machine 1"],
+      [{ keys: { ...good.keys, 2: ["ab".repeat(33)] } }, "for machine 2"], [{ keys: { ...good.keys, 2: [`x${"ab".repeat(32)}`] } }, "for machine 2"],
+      [{ keys: { ...good.keys, 2: ["ab".repeat(32), "short"] } }, "for machine 2"], [{ keys: { ...good.keys, 2: [["ab".repeat(32)]] } }, "for machine 2"],
     ] as const) {
       const r = parseConfig(JSON.stringify({ ...good, ...change }));
       expect(r.ok ? "" : r.error).toContain(why);
     }
     expect(parseConfig("{")).toEqual({ ok: false, error: "it is not JSON" });
+    for (const port of [1, 65_535]) expect(parseConfig(JSON.stringify({ ...good, nodes: { ...good.nodes, 1: { host: "a", port } } })).ok).toBe(true);
   });
 });

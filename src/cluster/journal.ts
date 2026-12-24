@@ -235,6 +235,13 @@ export function follows(last: Base, e: Entry): string | undefined {
   return undefined;
 }
 
+/** Is there a whole record, and then something that is no newline? An event has a checksum of its own inside, so the first one need not be the end (B43). */
+function isWholeWithMore(line: string): boolean {
+  const checksum = /,"crc":"[0-9a-f]{8}"\}/g;
+  for (let n = 0; n < 2 && checksum.test(line); n++) if (checksum.lastIndex < line.length && parseEntry(line.slice(0, checksum.lastIndex)).ok) return true;
+  return false;
+}
+
 /**
  * Can a crash have left `rest`, from byte `at` on? One write can hold several entries, and it is not durable before all of it is. So its end can
  * be missing, and whole sectors of it can read as zeros. A line that is wrong in another way was complete once (compare src/storage/logEnd.ts).
@@ -243,10 +250,7 @@ function canBeUnfinishedWrite(rest: string, at: number): boolean {
   if (rest.length > MAX_WRITE) return false;
   const end = rest.indexOf("\n");
   const line = end === -1 ? rest : rest.slice(0, end);
-  if (end === -1 && !line.includes("\0")) {
-    const whole = /^.*?,"crc":"[0-9a-f]{8}"\}(?=.)/s.exec(line); // a whole record, and then something that is no newline
-    return whole === null || !parseEntry(whole[0]).ok;
-  }
+  if (end === -1 && !line.includes("\0")) return !isWholeWithMore(line);
   for (let from = 0; from < rest.length; ) {
     const to = from + SECTOR - ((at + from) % SECTOR);
     const part = rest.slice(from, to);

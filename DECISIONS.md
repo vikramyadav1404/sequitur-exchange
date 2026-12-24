@@ -1202,6 +1202,8 @@ In D62 the operator himself locked two machines, compared their logs and chose. 
 The machines decide together what is confirmed, so nobody else may take part. TLS with pre-shared keys (`ECDHE-PSK-CHACHA20-POLY1305`), from Node itself.
 - **Every pair has a key of its own.** With one for all, each machine could speak for the two others and confirm alone.
 - **The connection says who it is**, and a question that says something else is refused.
+- **A connection is kept and used again**, so a question does not begin with a handshake. The questions of the protocol have connections of their own beside the ones for
+  commands that a machine hands on: a command waits for its confirmation, and that needs the questions (B44).
 - **Claims to names go through the journal** (D75). All machines have the same key for names, so a token is good at each of them.
 
 | Rejected | Why |

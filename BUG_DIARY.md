@@ -418,7 +418,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Counterexample**: a follower wants events from the log of its leader. Meanwhile the leader changes, and the new one has kept more old entries than the follower. The follower did
   not find the first entry of that journal in its own any more, and took that for another history.
 - **Fix**: what is older than its own journal is applied, so there is nothing to compare.
-- **Covered by**: `test/cluster/simulator.test.ts`.
+- **Covered by**: `test/cluster/member.test.ts`, `test/cluster/simulator.test.ts`.
 
 ## B40 - REAL: a healthy old leader went into quarantine after a restart
 - **Found by**: the search over all orders of steps, four steps from the start.
@@ -442,6 +442,23 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Root cause**: "does not count" was one question for two things. Such a machine must not lead. But it can vote: everything that it has promised is in its journal.
 - **Fix**: it votes.
 - **Covered by**: `test/cluster/member.test.ts`.
+
+## B43 - REAL: a whole event at the end of a journal was cut off
+- **Found by**: tests for what mutation testing of `src/cluster/journal.ts` had shown.
+- **Counterexample**: the last record of a journal is an event, and the last byte of the file, its newline, has become another character. The next start took that for a write
+  that a crash had cut short, and dropped the event. This machine may have told the leader that it has it.
+- **Root cause**: behind a whole record something else than a newline means damage. The end of the record was looked for behind the first checksum in the line, but an event has
+  a checksum of its own inside. So only records without an event were recognized. The test with every changed bit left out this byte, and gave a wrong reason for that.
+- **Fix**: the second checksum is tried as well. The journal is refused, as for every other change.
+- **Covered by**: `test/cluster/journal.test.ts`.
+
+## B44 - REAL: every question between two machines began with a handshake
+- **Found by**: a test that counts connections, after mutation testing of `src/cluster/link.ts` had shown that nothing looked at that.
+- **What happened**: connections were meant to be kept and used again. But every question came with a function of its own that gives the key, and Node takes connections with other
+  functions for other connections. So none was ever used a second time. All answers were right, only slow: an order needs two or three questions.
+- **Fix**: the key belongs to the connections to a machine, and not to a question. Now the limit of connections counts for all questions together, so commands and the questions of the
+  protocol have connections of their own. A command that was handed on waits for its confirmation, and that needs the protocol: with one limit for both they could wait for each other.
+- **Covered by**: `test/cluster/link.test.ts`.
 
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.

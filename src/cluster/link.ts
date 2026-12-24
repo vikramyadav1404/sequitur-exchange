@@ -5,7 +5,7 @@
 // Node only has this for TLS 1.2. A connection is never resumed: every new one has to show its key.
 
 import { constants, createHmac } from "node:crypto";
-import { Agent, createServer, request, type RequestOptions, type Server } from "node:https";
+import { Agent, createServer, request, type AgentOptions, type Server } from "node:https";
 import type { IncomingMessage } from "node:http";
 import type { TLSSocket } from "node:tls";
 import type { ClusterConfig, Who } from "./config.js";
@@ -19,8 +19,13 @@ const TLS = {
 } as const;
 /** The longest message. A piece of the log has at most 2000 events. */
 export const MAX_MESSAGE = 4_000_000;
-/** Only three machines and an operator connect here, a few times each. */
+/** Only three machines and an operator connect here, and each machine opens only so many connections to another one. */
 const CONNECTIONS = 64;
+/**
+ * A command that is handed on waits for its confirmation, and a confirmation needs the questions of the followers. So neither may wait for the
+ * other: they have connections of their own. What is too much waits until one of them is free.
+ */
+const SOCKETS = { questions: 4, commands: 24 } as const;
 
 /** For example "c-1a2b/2.90ab12cd": machine 2 of this cluster, with this one of the keys that it shares with whoever is asked. */
 const identity = (cluster: string, who: Who, key: string): string => `${cluster}/${who}.${key}`;
@@ -94,36 +99,52 @@ function readAll(req: IncomingMessage): Promise<string> {
 
 /** Ask another machine. Throws if there is no answer in time, or if it can't prove that it is the one. */
 export class PeerLinks {
-  private readonly agents = new Map<NodeNr, Agent>();
+  private readonly agents = new Map<string, Agent>();
   constructor(private readonly config: ClusterConfig) {}
 
   ask(to: NodeNr, path: string, body: unknown, ms: number, stop?: AbortSignal): Promise<unknown> {
     const { host, port } = this.config.nodes[to];
-    const [key] = this.config.keys[to] as readonly [string, ...string[]];
-    let agent = this.agents.get(to);
-    if (agent === undefined) this.agents.set(to, (agent = new Agent({ keepAlive: true, maxCachedSessions: 0, maxSockets: 16 })));
     const text = JSON.stringify(body);
+    const options = {
+      host, port, path, method: "POST", agent: this.agent(to, path === "/member" ? "questions" : "commands"),
+      timeout: ms, ...(stop === undefined ? {} : { signal: stop }),
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(text) },
+    };
     return new Promise((done, fail) => {
-      const req = request(
-        {
-          ...TLS, host, port, agent, path, method: "POST",
-          timeout: ms, ...(stop === undefined ? {} : { signal: stop }),
-          headers: { "content-type": "application/json", "content-length": Buffer.byteLength(text) },
-          pskCallback: () => ({ psk: Buffer.from(key, "hex"), identity: identity(this.config.cluster, this.config.me, nameOf(key)) }),
-          checkServerIdentity: () => undefined, // there is no certificate; the key is the proof
-        } as RequestOptions,
-        (res) => {
-          readAll(res).then((t) => {
-            const said = JSON.parse(t) as { error?: string };
-            if (res.statusCode === 200) done(said);
-            else fail(new Error(`machine ${to}: ${said.error ?? res.statusCode}`));
-          }).catch(fail);
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error(`machine ${to} does not answer`)));
-      req.on("error", fail);
+      const tooLate = (): void => void req.destroy(new Error(`machine ${to} does not answer`));
+      // `timeout` is about a connection on which nothing happens. This is also about a question that still waits for one.
+      const timer = setTimeout(tooLate, ms);
+      const req = request(options, (res) => {
+        clearTimeout(timer);
+        readAll(res).then((t) => {
+          const said = JSON.parse(t) as { error?: string };
+          if (res.statusCode === 200) done(said);
+          else fail(new Error(`machine ${to}: ${said.error ?? res.statusCode}`));
+        }).catch(fail);
+      });
+      req.on("timeout", tooLate);
+      req.on("error", (e) => (clearTimeout(timer), fail(e)));
       req.end(text);
     });
+  }
+
+  /**
+   * The connections to a machine. The proof belongs to all of them and not to one question: with a function of its own for each question, Node
+   * would not use a connection a second time, and every question would begin with a handshake (B44).
+   */
+  private agent(to: NodeNr, kind: keyof typeof SOCKETS): Agent {
+    const name = `${to} ${kind}`;
+    const known = this.agents.get(name);
+    if (known !== undefined) return known;
+    const [key] = this.config.keys[to] as readonly [string, ...string[]];
+    const proof = { psk: Buffer.from(key, "hex"), identity: identity(this.config.cluster, this.config.me, nameOf(key)) };
+    const agent = new Agent({
+      ...TLS, keepAlive: true, maxCachedSessions: 0, maxSockets: SOCKETS[kind],
+      pskCallback: () => proof,
+      checkServerIdentity: () => undefined, // there is no certificate; the key is the proof
+    } as AgentOptions);
+    this.agents.set(name, agent);
+    return agent;
   }
 
   close(): void {
