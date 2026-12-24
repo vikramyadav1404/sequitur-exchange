@@ -108,7 +108,11 @@ describe("a command", () => {
     expect([new Set(sent).size, market.last()]).toEqual([2, 2]);
     clock.ms += RETURN_MS;
     await expect(send()).rejects.toThrow("this name is signed out");
+    const { length } = browser.asked;
     expect(await page.send(async () => ({ status: 403 }))).toEqual({ status: 403 });
+    expect(browser.asked).toHaveLength(length); // a refusal that has nothing to do with the token
+    const stranger = await Membership.join("Asha", new Browser(market, clock).o);
+    expect([stranger.ok, "error" in stranger && stranger.error]).toEqual([false, "somebody else has the name Asha on this server"]);
   });
 });
 

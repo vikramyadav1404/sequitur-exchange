@@ -19,20 +19,21 @@ describe("the settings of a server", () => {
     const c = config({});
     expect(c).toEqual({ port: 8080, host: "127.0.0.1", reachable: false, names: new Set(["localhost", "127.0.0.1", "[::1]"]), behindProxy: false, openLog: false, needsRef: false, operatorKey: undefined, connections: 1000 });
     expect(warnings(c)).toEqual([]);
-    for (const host of ["localhost", "127.0.0.1", "127.9.9.9", "::1"]) expect(config({ host }).reachable, host).toBe(false);
+    for (const host of ["localhost", "127.0.0.1", "127.9.9.9", "127.10.20.30", "::1"]) expect(config({ host }).reachable, host).toBe(false);
   });
 
   it("for others it needs a name, or the switch for the own network", () => {
-    for (const host of ["0.0.0.0", "::", "192.168.1.5", "127.0.0.1.example.com", "1270.0.0.1"]) expect(error({ host }), host).toContain("others can reach this server, so it has to know under which name");
+    for (const host of ["0.0.0.0", "::", "192.168.1.5", "127.0.0.1.example.com", "1270.0.0.1", "10.127.0.0.1"]) expect(error({ host }), host).toContain("others can reach this server, so it has to know under which name");
     const lan = config({ lan: true });
     expect([lan.host, lan.reachable, lan.needsRef, [...lan.names].slice(3)]).toEqual(["0.0.0.0", true, true, ["192.168.1.5", "laptop", "laptop.local"]]);
     const named = config({ host: "0.0.0.0", name: "Market.Example.com, b.example" });
     expect([named.reachable, [...named.names].slice(3), named.names.has("laptop")]).toEqual([true, ["market.example.com", "b.example"], false]);
+    expect(config({ name: "[2001:db8::1]" }).names.has("[2001:db8::1]")).toBe(true);
     expect(config({ name: "x.trycloudflare.com" }).reachable).toBe(true); // a tunnel reaches a server that listens on this computer only
   });
 
   it("names are host names and nothing else", () => {
-    for (const name of ["https://a.example", "a.example:80", "a.example/", "*.example.com", "*", "a b", "-a", "a..b"]) expect(error({ name }), name).toContain("--name takes host names");
+    for (const name of ["https://a.example", "a.example:80", "a.example/", "*.example.com", "*", "a b", "-a", "a..b", "x[::1]", "[::1]:80", "[a", "[]", "[xyz]"]) expect(error({ name }), name).toContain("--name takes host names");
     expect(error({ behindProxy: true })).toContain("--proxy needs --name");
     expect(error({ host: "0.0.0.0", name: " , " })).toContain("others can reach");
   });

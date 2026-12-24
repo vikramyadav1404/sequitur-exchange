@@ -27,7 +27,10 @@ describe("a budget", () => {
     expect([b.take("new 1"), b.take("new 2"), b.take("new 3")]).toEqual([true, true, false]);
     expect(b.size()).toBe(101);
     expect(b.take("k5")).toBe(true); // whoever is known keeps his own
-    clock.ms += 2_000;
+    clock.ms += 1_999;
+    expect([b.take("new 4"), b.take("new 4"), b.take("new 4"), b.take("new 5")]).toEqual([true, false, false, false]);
+    clock.ms += 1;
+    expect([b.take("new 6"), b.take("new 6"), b.take("new 6"), b.take("new 7")]).toEqual([true, true, false, true]); // room again: budgets of their own
     for (let i = 0; i < 100_000; i++) b.take(`x${i}`);
     expect(b.size()).toBeLessThanOrEqual(101);
   });
@@ -81,6 +84,7 @@ describe("a queue", () => {
 describe("a client", () => {
   it("is an IPv4 address, or a whole IPv6 network, however the address is written", () => {
     expect(["10.0.0.7", "::ffff:10.0.0.7", "::FFFF:10.0.0.7"].map(clientOf)).toEqual(["10.0.0.7", "10.0.0.7", "10.0.0.7"]);
+    expect(["::ffff:203.113.145.167", "64:ff9b:1:2:3:4:203.113.145.167", "1:2::ffff:10.0.0.7", "2001:db8::1:2:3:4:5"].map(clientOf)).toEqual(["203.113.145.167", "64:ff9b:1:2::/64", "1:2:0:0::/64", "2001:db8:0:1::/64"]);
     const same = ["2001:db8:1:2::1", "2001:db8:1:2:3:4:5:6", "2001:0db8:0001:0002::", "2001:DB8:1:2:ffff::9"];
     expect(new Set(same.map(clientOf))).toEqual(new Set(["2001:db8:1:2::/64"]));
     expect(clientOf("2001:db8:1:3::1")).not.toBe(clientOf("2001:db8:1:2::1"));

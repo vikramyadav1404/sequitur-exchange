@@ -42,7 +42,7 @@ const RESERVED_FILES = 64;
 
 export function serveConfig(g: Given): Result<Config> {
   const port = Number(g.port ?? 8080);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535 || g.port?.trim() === "") return err(`the port must be a number from 1 to 65535, got ${JSON.stringify(g.port)}`);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) return err(`the port must be a number from 1 to 65535, got ${JSON.stringify(g.port)}`);
   const host = g.host ?? (g.lan ? "0.0.0.0" : "127.0.0.1");
   const given = (g.name ?? "").split(",").map((n) => n.trim().toLowerCase()).filter((n) => n !== "");
   const wrong = given.find((n) => !NAME.test(n));

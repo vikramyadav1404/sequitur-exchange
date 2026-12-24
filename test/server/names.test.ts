@@ -15,6 +15,10 @@ const keyFile = (fs: MemoryFileSystem) => fs.read(`${DIR}/${KEY_NAME}`) as strin
 const oldToken = (name: string, key = "key") => `${Buffer.from(name).toString("base64url")}.${createHmac("sha256", key).update(name).digest("base64url")}`;
 
 describe("a token", () => {
+  it("lives as long as the documents say", () => {
+    expect([TOKEN_MS / 60_000, RETURN_MS / 86_400_000, OLD_TOKENS_MS / 86_400_000, UNUSED_NAME_MS / 60_000]).toEqual([60, 30, 30, 60]);
+  });
+
   it("is good for requests for an hour, and then for 30 days for one thing: to get a new one", () => {
     const clock = new ManualClock();
     const m = openMarket(undefined, clock);
@@ -159,6 +163,32 @@ describe("the key file", () => {
     clock.ms += 1;
     expect([m.who(token), openMarket(fs, clock).who(token), r.ok && m.isBack("Asha", r.value.token)]).toEqual([undefined, undefined, true]);
     expect(why(m.join("Asha", token))).toBe("taken");
+  });
+
+  it("a claim that is in the file is replaced there when the name changes hands", () => {
+    const clock = new ManualClock();
+    const fs = new MemoryFileSystem();
+    const m = openMarket(fs, clock);
+    join(m, "Asha");
+    const r = m.revoke(ASHA); // now her claim is in the file, although she has never sent a command
+    const first = r.ok ? r.value.token : "";
+    const again = openMarket(fs, clock);
+    expect(again.who(first)).toBe("Asha");
+    for (const market of [again, openMarket(fs, clock)]) {
+      clock.ms += UNUSED_NAME_MS;
+      const token = join(market, "Asha").token; // nobody has used the name for an hour
+      const later = openMarket(fs, clock);
+      expect([later.isBack("Asha", first), later.isBack("Asha", token)]).toEqual([false, true]);
+    }
+  });
+
+  it("lines that are no claims are passed over", () => {
+    const fs = new MemoryFileSystem();
+    const m = openMarket(fs);
+    const { token } = join(m, "Asha");
+    m.submit(ASHA, buy(90, 1));
+    fs.append(`${DIR}/${KEY_NAME}`, '\n{"name":"Asha"}\n{"claim":5}\nnull\n{"name":7,"claim":5}\n{"name":"Asha","claim":"5"}\n{"name":"As');
+    expect(openMarket(fs).who(token)).toBe("Asha");
   });
 
   it("a new market takes no tokens of the old kind at all", () => {
