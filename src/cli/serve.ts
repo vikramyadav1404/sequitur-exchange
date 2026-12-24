@@ -91,7 +91,7 @@ const market =
 
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
-  const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, false).catch(onError) };
+  const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, { token: undefined, operator: false }).catch(onError) };
   const house = new House(floor, intFlag(args, "seed") ?? 1);
   const isOpen = (): boolean => runner === undefined || runner.member.isReady(); // in a cluster only the leader has a house
   if (isOpen()) house.step(); // fills the book

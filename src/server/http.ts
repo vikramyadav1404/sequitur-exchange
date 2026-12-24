@@ -125,6 +125,7 @@ type Caller = {
   readonly client: string; // the address, or the network of it
   readonly trader: ParticipantId | undefined; // proved by a token
   readonly operator: boolean; // proved by the key
+  readonly token: string | undefined;
 };
 
 export function createMarketServer(o: HttpOptions): Server {
@@ -147,9 +148,11 @@ export function createMarketServer(o: HttpOptions): Server {
 
   const caller = (req: IncomingMessage): Caller => {
     const key = req.headers["x-operator"];
+    const token = /^Bearer ([\w.-]{1,200})$/.exec(req.headers.authorization ?? "")?.[1];
     return {
+      token,
       client: clientOf(addressOf(req, o.behindProxy === true)),
-      trader: market.who(/^Bearer ([\w.-]{1,200})$/.exec(req.headers.authorization ?? "")?.[1]),
+      trader: market.who(token),
       operator: typeof key === "string" && same(key, o.operatorKey),
     };
   };
@@ -240,19 +243,19 @@ export function createMarketServer(o: HttpOptions): Server {
     }
   };
 
-  const revoke = async ({ trader, operator }: Caller, name: unknown): Promise<Reply> => {
+  const revoke = async ({ trader, operator, token }: Caller, name: unknown): Promise<Reply> => {
     if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
-    if (name === undefined) return market.mayAct(trader) ? reply(await desk.revoke(trader)) : refuse("too fast", "try again in a moment");
+    if (name === undefined) return market.mayAct(trader) ? reply(await desk.revoke(trader, { token, operator })) : refuse("too fast", "try again in a moment");
     if (!operator) return no("not allowed", "only the operator of this server can do this for somebody else");
     const other = participantId(typeof name === "string" ? name : "");
-    return other.ok ? reply(await desk.revoke(other.value)) : no("bad request", other.error);
+    return other.ok ? reply(await desk.revoke(other.value, { token, operator })) : no("bad request", other.error);
   };
 
-  const order = async (res: ServerResponse, url: URL, { client, trader, operator }: Caller, body: unknown): Promise<Reply> => {
+  const order = async (res: ServerResponse, url: URL, { client, trader, operator, token }: Caller, body: unknown): Promise<Reply> => {
     if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
     if (needsRef && fields(body)["ref"] === undefined) return no("bad request", "this server wants a ref with every command, so that no command counts twice");
     if (!orders.take("all")) return refuse("too fast", "this server gets too many commands");
-    const r = await desk.submit(trader, body, operator);
+    const r = await desk.submit(trader, body, { token, operator });
     if (!r.ok) return no(r.why, r.error);
     // The command is in the log now. A client that does not say where it is, or is wrong about it, only gets the seq.
     const from = url.searchParams.has("after") ? cursor(url) : undefined;
