@@ -234,6 +234,27 @@ describe("a new machine", () => {
   });
 });
 
+describe("a machine that was far behind", () => {
+  it("may vote while it takes events from the leader, but not lead (B42)", () => {
+    const [one, two, last] = three(4);
+    for (let k = 0; k < 60; k++) {
+      one.order(k % 2 ? "Asha" : "Ravi", buy(90 + (k % 5), 1, { ref: `r${k}` }));
+      two.ask(one);
+      two.ask(one);
+    }
+    expect(last.member.take(one.member.answer(last.member.ask() as AskEntries) as Entries)).toBe("log");
+    const piece = one.member.answer(last.member.askLog());
+    if (piece.what !== "piece" || piece.lines === undefined) throw new Error("no piece");
+    last.member.take({ ...piece, lines: piece.lines.slice(0, 20) });
+    two.replace();
+    one.restart();
+    expect(last.member.stand()).toMatchObject({ ok: false, error: expect.stringContaining("is not done") });
+    expect(one.stand(last)).toBe(true);
+    last.follow(one);
+    expect([one.member.isReady(), last.events()]).toEqual([true, one.events()]);
+  });
+});
+
 describe("a machine with another history", () => {
   const changed = (m: Machine, seq: number): void => {
     const lines = m.events();

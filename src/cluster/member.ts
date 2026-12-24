@@ -312,7 +312,9 @@ export class Member {
     const { last } = q;
     const mine = this.journal.last();
     const answer = (why: string): Vote => ({ ...this.hello(), what: "voted", pre: q.pre, yes: why === "", why });
-    const unable = this.mayNotCount();
+    // A machine that is taking events from another one may vote: what it has promised is in its journal, and that is what counts here. If it did not
+    // vote, a power cut at this moment could leave three machines of which none can lead (B42).
+    const unable = this.mayNotVote();
     if (unable !== undefined) return answer(unable);
     const isOlder = last.t < mine.t || (last.t === mine.t && last.i < mine.i);
     const older = `machine ${this.o.node} has more: up to entry ${mine.i} of term ${mine.t}, and machine ${q.from} up to entry ${last.i} of term ${last.t}`;
@@ -326,9 +328,11 @@ export class Member {
   }
 
   private mayNotCount(): string | undefined {
+    return this.mayNotVote() ?? (this.isCatchingUp() ? `machine ${this.o.node} is taking events from another machine and is not done` : undefined);
+  }
+  private mayNotVote(): string | undefined {
     if (this.saved.quarantine !== undefined) return `machine ${this.o.node} is in quarantine: ${this.saved.quarantine}`;
     if (!this.saved.joined) return `machine ${this.o.node} is new and does not have everything yet`;
-    if (this.isCatchingUp()) return `machine ${this.o.node} is taking events from another machine and is not done`;
     return undefined;
   }
 

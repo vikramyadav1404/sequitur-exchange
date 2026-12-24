@@ -434,6 +434,15 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: the token goes along, and the leader looks at it itself. So a machine can't send orders for a trader who did not sign in, either.
 - **Covered by**: `test/cluster/runner.test.ts`, `test/cluster/member.test.ts`.
 
+## B42 - REAL: three machines, and none of them could lead
+- **Found by**: the simulator, twice in 20,000 seeds.
+- **Counterexample**: machine 3 was far behind and is taking events from the leader. Machine 2 burns, and an empty one takes its place. Then the leader loses its power. After that
+  machine 1 has everything, but needs a vote; machine 2 is new and may not vote; and machine 3 refused to, because it was not done. No order was lost, but
+  nobody could ever lead again.
+- **Root cause**: "does not count" was one question for two things. Such a machine must not lead. But it can vote: everything that it has promised is in its journal.
+- **Fix**: it votes.
+- **Covered by**: `test/cluster/member.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
