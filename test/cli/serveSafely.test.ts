@@ -1,0 +1,212 @@
+// The server program as a real process (D75-D77): it does not start with settings that make no sense, keeps its files to itself, does not
+// print what is secret, and goes on when it has no files left to open.
+
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { nodeFs, othersCanRead } from "../../src/storage/nodeFs.js";
+
+const posix = process.platform !== "win32"; // Windows has no modes, no ulimit and no SIGUSR1
+const root = mkdtempSync(join(tmpdir(), "seq-safely-"));
+const program = join(root, "dist/cli/serve.js");
+const running = new Set<ChildProcess>();
+const { SEQUITUR_OPERATOR_KEY: _key, PORT: _port, ...env } = process.env;
+
+beforeAll(() => {
+  const r = spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.build.json", "--outDir", join(root, "dist")], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`the sources do not compile:\n${r.stdout}${r.stderr}`);
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
+  mkdirSync(join(root, "web/dist/single"), { recursive: true });
+  writeFileSync(join(root, "web/dist/single/index.html"), "<p>the page</p>");
+}, 120_000);
+afterEach(async () => {
+  for (const p of running) await stop(p, "SIGKILL");
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+async function stop(p: ChildProcess, signal: "SIGKILL" | "SIGTERM"): Promise<void> {
+  running.delete(p);
+  if (p.exitCode !== null || p.signalCode !== null) return;
+  p.kill(signal);
+  await once(p, "exit");
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  await once(server, "close");
+  return port;
+}
+
+let n = 0;
+const newDir = (): string => join(root, `market${++n}`);
+type Started = { process: ChildProcess; printed: () => string; port: number; get: (path: string, headers?: Record<string, string>) => Promise<Response>; post: (path: string, body: object, token?: string) => Promise<Response> };
+
+async function serve(dir: string, args: string[] = [], more: { env?: Record<string, string>; files?: number } = {}): Promise<Started> {
+  const port = await freePort();
+  const all = [program, "--dir", dir, "--port", String(port), "--no-house", ...args];
+  const options = { stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], env: { ...env, ...more.env } };
+  const p = more.files === undefined ? spawn(process.execPath, all, options) : spawn("sh", ["-c", `ulimit -n ${more.files} && exec "$0" "$@"`, process.execPath, ...all], options);
+  running.add(p);
+  let printed = "";
+  await new Promise<void>((up, down) => {
+    p.stdout.on("data", (d) => (printed += String(d)).includes("Ctrl+C") && up());
+    p.stderr.on("data", (d) => (printed += String(d)));
+    p.once("exit", (code) => down(new Error(`serve ended with ${code}: ${printed}`)));
+  });
+  const at = `http://127.0.0.1:${port}`;
+  return {
+    process: p,
+    printed: () => printed,
+    port,
+    get: (path, headers = {}) => fetch(at + path, { headers }),
+    post: (path, body, token) => fetch(at + path, { method: "POST", headers: { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) }),
+  };
+}
+const enter = async (s: Started, name: string): Promise<string> => ((await (await s.post("/api/join", { name })).json()) as { token: string }).token;
+const buy = { type: "NewLimit", side: "Buy", price: 90, qty: 1, ref: "r1" };
+const mode = (path: string): string => (statSync(path).mode & 0o777).toString(8);
+
+describe("the settings", () => {
+  it("without what it needs the server does not start, makes no market, and does not repeat a secret", () => {
+    const dir = newDir();
+    const tries: [string[], Record<string, string>, string][] = [
+      [["--host", "0.0.0.0"], {}, "under which name"],
+      [["--host", "0.0.0.0", "--name", "https://a.example"], {}, "--name takes host names"],
+      [["--proxy"], {}, "--proxy needs --name"],
+      [["--port", "http"], {}, "the port must be a number"],
+      [[], { PORT: "99999" }, "the port must be a number"],
+      [[], { SEQUITUR_OPERATOR_KEY: "hunter2-hunter2" }, "SEQUITUR_OPERATOR_KEY must have"],
+      [["--unsafe"], {}, "--unsafe"],
+    ];
+    for (const [args, vars, message] of tries) {
+      const r = spawnSync(process.execPath, [program, "--dir", dir, ...args], { encoding: "utf8", env: { ...env, ...vars } });
+      expect([r.status, r.stdout], args.join(" ")).toEqual([2, ""]);
+      expect(r.stderr, args.join(" ")).toContain(message);
+      expect(r.stderr).not.toContain("hunter2");
+      expect(existsSync(dir)).toBe(false);
+    }
+  }, 60_000);
+
+  it("a server that others can reach shows its log to traders only, wants a ref, and answers under its own names only", async () => {
+    const s = await serve(newDir(), ["--name", "market.example", "--proxy"]);
+    expect((await s.get("/api/log?after=0")).status).toBe(401);
+    const token = await enter(s, "Asha");
+    expect((await s.get("/api/log?after=0", { authorization: `Bearer ${token}` })).status).toBe(200);
+    const { ref: _ref, ...without } = buy;
+    expect([(await s.post("/api/orders", without, token)).status, (await s.post("/api/orders", buy, token)).status]).toEqual([400, 200]);
+    const as = (host: string) =>
+      new Promise<string>((done) => {
+        const socket = connect(s.port, "127.0.0.1", () => socket.write(`GET /api/status HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+        let text = "";
+        socket.on("data", (d) => (text += String(d)));
+        socket.on("close", () => done(text.slice(9, 12)));
+      });
+    expect([await as("market.example"), await as("localhost"), await as("other.example")]).toEqual(["200", "200", "403"]);
+  });
+});
+
+describe("what is secret", () => {
+  it("is in none of the lines that the server prints, and in no file that others can read", async () => {
+    const dir = newDir();
+    const s = await serve(dir, ["--name", "market.example"]);
+    const token = await enter(s, "Asha");
+    await s.post("/api/orders", buy, token);
+    await s.post("/api/orders", { type: "PhaseChange", to: token }, token);
+    await fetch(`http://127.0.0.1:${s.port}/${token}`, { headers: { authorization: `Bearer ${token}x`, "x-operator": token } });
+    await stop(s.process, "SIGTERM");
+    const link = readFileSync(join(dir, "operator.link"), "utf8");
+    const operatorKey = /#operator=([\w-]{22})\n$/.exec(link)?.[1] as string;
+    const namesKey = readFileSync(join(dir, "names.key"), "utf8").split("\n")[0] as string;
+    expect(namesKey).toMatch(/^[0-9a-f]{64}$/);
+    for (const secret of [operatorKey, namesKey, token]) expect(s.printed()).not.toContain(secret);
+    expect(readFileSync(join(dir, "log.ndjson"), "utf8")).not.toContain(token);
+    if (posix) {
+      expect(mode(dir)).toBe("700");
+      for (const f of readdirSync(dir).filter((f) => !statSync(join(dir, f)).isSocket())) expect([f, mode(join(dir, f))]).toEqual([f, "600"]);
+    }
+    // A key that the operator has chosen is not printed either, and there is no file with it.
+    const other = newDir();
+    const chosen = "0123456789abcdef0123456789abcdef";
+    const t = await serve(other, ["--name", "market.example"], { env: { SEQUITUR_OPERATOR_KEY: chosen } });
+    expect([t.printed().includes(chosen), existsSync(join(other, "operator.link"))]).toEqual([false, false]);
+  });
+
+  it("a key that others could read is closed and named; with --new-names-key the tokens made with it are worthless", async () => {
+    const dir = newDir();
+    const first = await serve(dir);
+    const token = await enter(first, "Asha");
+    await first.post("/api/orders", buy, token);
+    await stop(first.process, "SIGTERM");
+    if (posix) chmodSync(join(dir, "names.key"), 0o644);
+    const second = await serve(dir);
+    if (posix) {
+      expect(second.printed()).toContain("could read");
+      expect(mode(join(dir, "names.key"))).toBe("600");
+    }
+    expect((await second.get("/api/log?after=0", { authorization: `Bearer ${token}` })).status).toBe(200);
+    expect((await second.post("/api/orders", { ...buy, ref: "r2" }, token)).status).toBe(200);
+    await stop(second.process, "SIGTERM");
+
+    const third = await serve(dir, ["--new-names-key"]);
+    expect((await third.post("/api/orders", { ...buy, ref: "r3" }, token)).status).toBe(401);
+    expect((await third.post("/api/join", { name: "Asha" })).status).toBe(409); // still hers: the operator can give it back
+    const link = /operator=([\w-]+)/.exec(third.printed())?.[1] as string;
+    const ravi = await enter(third, "Ravi");
+    const given = await fetch(`http://127.0.0.1:${third.port}/api/revoke`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ravi}`, "x-operator": link }, body: '{"name":"Asha"}' });
+    const fresh = ((await given.json()) as { token: string }).token;
+    expect((await third.post("/api/orders", { ...buy, ref: "r3" }, fresh)).status).toBe(200);
+  });
+});
+
+describe.runIf(posix)("the files", () => {
+  it("nothing is written through a link that somebody has put there", () => {
+    const dir = newDir();
+    mkdirSync(dir);
+    const victim = join(dir, "victim");
+    writeFileSync(victim, "untouched");
+    symlinkSync(victim, join(dir, "link"));
+    symlinkSync(join(dir, "nowhere"), join(dir, "dangling"));
+    expect(() => nodeFs.create(join(dir, "link"))).toThrow("ELOOP");
+    expect(() => nodeFs.create(join(dir, "dangling"))).toThrow("ELOOP");
+    expect([readFileSync(victim, "utf8"), existsSync(join(dir, "nowhere"))]).toEqual(["untouched", false]);
+    nodeFs.create(join(dir, "own"));
+    expect([mode(join(dir, "own")), othersCanRead(join(dir, "own")), othersCanRead(victim), othersCanRead(join(dir, "none"))]).toEqual(["600", false, true, false]);
+  });
+
+  it("the debugger does not open when somebody sends its signal", async () => {
+    const s = await serve(newDir());
+    s.process.kill("SIGUSR1");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(s.printed()).not.toContain("Debugger");
+    expect((await s.get("/api/status")).status).toBe(200);
+  });
+});
+
+describe.runIf(posix)("a system that allows few open files", () => {
+  it("too many connections are closed, and the market goes on: orders, snapshots and a restart (B33)", async () => {
+    const dir = newDir();
+    const s = await serve(dir, [], { files: 256 });
+    const token = await enter(s, "Asha");
+    const sockets: Socket[] = [];
+    let closed = 0;
+    for (let i = 0; i < 400; i++) {
+      const socket = connect(s.port, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.on("close", () => closed++);
+      sockets.push(socket);
+    }
+    await expect.poll(() => closed, { timeout: 20_000 }).toBeGreaterThan(200);
+    expect(s.process.exitCode).toBeNull();
+    for (const socket of sockets) socket.destroy();
+    await expect.poll(async () => (await s.post("/api/orders", buy, token).catch(() => ({ status: 0 }))).status, { timeout: 20_000 }).toBe(200);
+    await stop(s.process, "SIGTERM");
+    expect((await serve(dir)).printed()).toContain("events recovered");
+  }, 90_000);
+});

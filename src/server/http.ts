@@ -14,21 +14,53 @@
 // in order, whatever happens to its connection. With `&online=2` the client also says how many traders it knows of; if
 // that is not right any more, the answer comes at once, too. A refusal is {"why":"...","error":"..."} with a status of
 // 400 or more.
-// `authorization: Bearer <token>` says who sends an order, `x-operator` holds the operator's key.
+// `authorization: Bearer <token>` says who sends an order, `x-operator` holds the operator's key. A token is good for an hour;
+// /api/join gives a new one for an old one for 30 days (D75). And:
+//   POST /api/revoke  {}                    -> like join; all tokens that this trader had before are worthless
+//                     {"name":"Asha"}       the same for somebody else, only for the operator
+//
+// Who is asking is found out in one place (`caller`), what he may do in another one (`Market.submit` and the calls themselves). What
+// comes from the network is checked here before anything else looks at it: the host name, the site that a browser request comes
+// from, the fields of the address and of the body (D77). How much one client can take is in src/server/limits.ts (D76).
 
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { promisify } from "node:util";
 import { gzip, gzipSync } from "node:zlib";
-import type { ParticipantId } from "../domain/types.js";
+import { participantId, type ParticipantId } from "../domain/types.js";
 import { DamagedHistoryError } from "./history.js";
+import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import type { Answer, Market } from "./market.js";
 import { same } from "./names.js";
 import type { Cursor, StatusReply, Why } from "./protocol.js";
+import { parseStrict } from "./strictJson.js";
 
 /** How long /api/log waits for an event. Below the 30 seconds after which some proxies give up. */
 export const WAIT_MS = 25_000;
 const MAX_BODY = 2_000; // bytes; the largest command is far below
-const MAX_WAITING = 1_000; // clients
+/** So much more of a body that is too long is read and dropped, so that its sender gets to see the answer. Then the connection is closed. */
+const MAX_DROPPED = 1_000_000;
+
+/** What one client, and all of them together, can take. docs/security.md says where each number comes from (D76). */
+export const LIMITS = {
+  connections: 1_000, // all together; `npm run serve` takes less if the process may not open so many files
+  connectionsPerClient: 100, // a browser opens at most six to one address
+  unanswered: 16, // requests on one connection that wait for their answer; browsers send the next one only after the last answer
+  waiting: 1_000, // clients that wait for the next event
+  waitingPerTrader: 10, // open windows of one trader
+  waitingPerClient: 100,
+  requests: { burst: 1_000, perSecond: 500 } as Rate, // of one client, whatever they ask for
+  joins: { burst: 20, perSecond: 1 / 6 } as Rate, // new names for one client
+  orders: { burst: 400, perSecond: 200 } as Rate, // commands of all traders together; each of them has less (src/server/market.ts)
+  bulk: { atOnce: 2, inLine: 64, perClient: 4 }, // answers with more than BULK old records
+  headersMs: 10_000, // to send the headers of a request
+  requestMs: 20_000, // to send all of it
+  replyMs: 60_000, // to take the answer
+};
+export type Limits = typeof LIMITS;
+/** An answer with more records than this waits in a line of its own: packing it is much more work than an order. */
+const BULK = 200;
 const JSON_TYPE = "application/json; charset=utf-8";
 
 const STATUS: Record<Why, number> = {
@@ -54,64 +86,166 @@ export type HttpOptions = {
   readonly onDamage?: (what: string) => void;
   readonly waitMs?: number;
   readonly maxWaiting?: number;
+  readonly limits?: Partial<Limits>;
+  /**
+   * The host names that this server answers to, in lower case. Without them a page of another site could reach a server on this computer
+   * under a name of its own (DNS rebinding). Undefined: any name.
+   */
+  readonly names?: ReadonlySet<string>;
+  /** Can everybody read the log, or only who has a name? The log says who sent every order. */
+  readonly openLog?: boolean;
+  /** Must every command have a ref? Then a copy of a request can never be a second command (D59). */
+  readonly needsRef?: boolean;
+  /** There is one proxy in front of this server, and the last address in x-forwarded-for is the one that it was called from. */
+  readonly behindProxy?: boolean;
+  /** For the budgets, in ms. */
+  readonly now?: () => number;
+  /** A request was refused because of a limit. */
+  readonly onLimit?: (what: string) => void;
 };
 
 /** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
 const pack = promisify(gzip);
 
-type Reply = { readonly status: number; readonly body: object };
+type Reply = { readonly status: number; readonly body: object; readonly sent?: () => void }; // `sent` is called when the answer is packed and on its way
+const NOTHING: Reply = { status: 200, body: {} }; // for somebody who has gone
 const no = (why: Why, error: string): Reply => ({ status: STATUS[why], body: { why, error } });
 const reply = <T extends object>(a: Answer<T>): Reply => (a.ok ? { status: 200, body: a.value } : no(a.why, a.error));
 
+/** Who is asking. This says nothing yet about what he may do. */
+type Caller = {
+  readonly client: string; // the address, or the network of it
+  readonly trader: ParticipantId | undefined; // proved by a token
+  readonly operator: boolean; // proved by the key
+};
+
 export function createMarketServer(o: HttpOptions): Server {
-  const { market } = o;
-  const page = { plain: Buffer.from(o.page), small: gzipSync(o.page) };
+  const { market, now = () => performance.now(), openLog = true, needsRef = false } = o;
+  const limits: Limits = { ...LIMITS, ...(o.maxWaiting === undefined ? {} : { waiting: o.maxWaiting }), ...o.limits };
+  const page = { plain: Buffer.from(o.page), small: gzipSync(o.page), headers: pageHeaders(o.page) };
+  const requests = new Budgets(limits.requests, now);
+  const joins = new Budgets(limits.joins, now);
+  const orders = new Budgets(limits.orders, now, 1);
+  const waitingOf = { trader: new Places(limits.waitingPerTrader), client: new Places(limits.waitingPerClient) };
+  const bulk = { line: new Queue(limits.bulk.atOnce, limits.bulk.inLine), client: new Places(limits.bulk.perClient) };
+
+  const refuse = (why: "full" | "too fast", error: string): Reply => {
+    o.onLimit?.(error);
+    return no(why, error);
+  };
+
+  const caller = (req: IncomingMessage): Caller => {
+    const key = req.headers["x-operator"];
+    return {
+      client: clientOf(addressOf(req, o.behindProxy === true)),
+      trader: market.who(/^Bearer ([\w.-]{1,200})$/.exec(req.headers.authorization ?? "")?.[1]),
+      operator: typeof key === "string" && same(key, o.operatorKey),
+    };
+  };
 
   const answer = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<Reply> => {
-    const who = market.who(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1]);
+    const who = caller(req);
+    if (!requests.take(who.client)) return refuse("too fast", "too many requests from this address");
     switch (`${req.method} ${url.pathname}`) {
       case "GET /api/status": {
         const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online() };
         return { status: 200, body: status };
       }
-      case "GET /api/log": {
-        const from = cursor(url);
-        if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
-        if (who !== undefined) market.see(who);
-        if (!market.knows(from)) return no("other log", "this server has another log: start again from 0");
-        if (market.waiting() >= (o.maxWaiting ?? MAX_WAITING)) return no("full", "too many clients are waiting");
-        const known = url.searchParams.get("online");
-        if (known === null || known === String(market.online())) {
-          const gone = new AbortController();
-          res.once("close", () => gone.abort());
-          await market.news(from.after, AbortSignal.any([gone.signal, AbortSignal.timeout(o.waitMs ?? WAIT_MS)]));
-        }
-        return { status: 200, body: market.read(from) as object };
-      }
+      case "GET /api/log":
+        return log(req, res, url, who);
       case "POST /api/join": {
-        const body = await readJson(req);
+        const body = await readJson(req, res);
         if (!body.ok) return reply(body);
-        const { name, token } = Object(body.value) as { name?: unknown; token?: unknown };
+        const { name, token } = fields(body.value);
+        // Coming back is not limited: whoever has a good token can't take a name from anybody.
+        if (!market.isBack(name, token) && !joins.take(who.client)) return refuse("too fast", "too many new names from this address; try again in a minute");
         return reply(market.join(name, token));
       }
-      case "POST /api/orders": {
-        const body = await readJson(req);
+      case "POST /api/revoke": {
+        const body = await readJson(req, res);
         if (!body.ok) return reply(body);
-        return who === undefined ? no("not signed in", "send the token that /api/join gave you") : order(req, url, who, body.value);
+        return revoke(who, fields(body.value)["name"]);
+      }
+      case "POST /api/orders": {
+        const body = await readJson(req, res);
+        if (!body.ok) return reply(body);
+        return order(res, url, who, body.value);
       }
       default:
-        return { status: 404, body: { why: "bad request", error: `there is no ${req.method} ${url.pathname}` } };
+        return { status: 404, body: { why: "bad request", error: "there is nothing at this address, or not with this method" } };
     }
   };
 
-  const order = (req: IncomingMessage, url: URL, who: ParticipantId, body: unknown): Reply => {
-    const key = req.headers["x-operator"];
-    const r = market.submit(who, body, typeof key === "string" && same(key, o.operatorKey));
+  const log = async (req: IncomingMessage, res: ServerResponse, url: URL, { client, trader }: Caller): Promise<Reply> => {
+    const from = cursor(url);
+    if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
+    if (trader === undefined && !openLog) return no("not signed in", "only traders can read the log of this market: take a name first");
+    if (trader !== undefined) market.see(trader);
+    if (!market.knows(from)) return no("other log", "this server has another log: start again from 0");
+    if (isFar(from)) {
+      return (await inBulkLine(res, client, () => ({ status: 200, body: market.read(from) as object }))) ?? refuse("full", "too many clients are loading the log");
+    }
+    if (market.waiting() >= limits.waiting) return refuse("full", "too many clients are waiting");
+    const known = url.searchParams.get("online");
+    if (known === null || known === String(market.online())) {
+      const places = [trader === undefined ? () => {} : waitingOf.trader.take(trader), waitingOf.client.take(client)];
+      const giveBack = () => places.forEach((place) => place?.());
+      if (places.includes(undefined)) {
+        giveBack();
+        return refuse("full", places[0] === undefined ? "this trader has too many open windows" : "too many clients at this address are waiting");
+      }
+      const gone = new AbortController();
+      res.once("close", () => gone.abort());
+      await market.news(from.after, AbortSignal.any([gone.signal, AbortSignal.timeout(o.waitMs ?? WAIT_MS)])).finally(giveBack);
+      // His token may have become worthless while he waited.
+      if (trader !== undefined && caller(req).trader === undefined) return no("not signed in", NEEDS_TOKEN);
+    }
+    return { status: 200, body: market.read(from) as object };
+  };
+
+  const isFar = (from: Cursor): boolean => market.last() - from.after > BULK;
+
+  /**
+   * A long piece of the old log. Whoever wants the whole log asks for one after the other, so a few places are enough. The place in line is
+   * for the work of this process and ends when the answer is packed; the place of the client ends when he has taken it.
+   */
+  const inBulkLine = async (res: ServerResponse, client: string, read: () => Reply): Promise<Reply | undefined> => {
+    const giveBack = bulk.client.take(client);
+    if (giveBack === undefined) return undefined;
+    if (res.destroyed) giveBack();
+    else res.once("close", giveBack);
+    const sent = await bulk.line.enter();
+    if (sent === undefined) return undefined;
+    try {
+      return { ...(res.destroyed ? NOTHING : read()), sent };
+    } catch (e) {
+      sent();
+      throw e;
+    }
+  };
+
+  const revoke = ({ trader, operator }: Caller, name: unknown): Reply => {
+    if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
+    if (name === undefined) return market.mayAct(trader) ? reply(market.revoke(trader)) : refuse("too fast", "try again in a moment");
+    if (!operator) return no("not allowed", "only the operator of this server can do this for somebody else");
+    const other = participantId(typeof name === "string" ? name : "");
+    return other.ok ? reply(market.revoke(other.value)) : no("bad request", other.error);
+  };
+
+  const order = async (res: ServerResponse, url: URL, { client, trader, operator }: Caller, body: unknown): Promise<Reply> => {
+    if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
+    if (needsRef && fields(body)["ref"] === undefined) return no("bad request", "this server wants a ref with every command, so that no command counts twice");
+    if (!orders.take("all")) return refuse("too fast", "this server gets too many commands");
+    const r = market.submit(trader, body, operator);
     if (!r.ok) return no(r.why, r.error);
     // The command is in the log now. A client that does not say where it is, or is wrong about it, only gets the seq.
     const from = url.searchParams.has("after") ? cursor(url) : undefined;
-    const news = (from === undefined ? undefined : readable(() => market.read(from))) ?? { lines: [], last: market.last(), online: market.online() };
-    return { status: 200, body: { seq: r.value, ...news } };
+    const withoutNews = (): Reply => ({ status: 200, body: { seq: r.value, lines: [], last: market.last(), online: market.online() } });
+    const read = (): Reply => {
+      const news = readable(() => (from === undefined ? undefined : market.read(from)));
+      return news === undefined ? withoutNews() : { status: 200, body: { seq: r.value, ...news } };
+    };
+    return from !== undefined && isFar(from) ? ((await inBulkLine(res, client, read)) ?? withoutNews()) : read();
   };
 
   /** The same for a sender whose command is in the log: that he has to know, also if an old part of the log can't be read. */
@@ -125,15 +259,20 @@ export function createMarketServer(o: HttpOptions): Server {
     }
   };
 
-  const server = createServer((req, res) => {
+  const server = createServer({ headersTimeout: limits.headersMs, requestTimeout: limits.requestMs, connectionsCheckingInterval: 2_000, maxHeaderSize: 8_192 }, (req, res) => {
+    if (!isInTurn(req.socket, res, limits.unanswered)) return;
+    // A client that does not take its answer must not keep it in our memory for ever.
+    const slow = setTimeout(() => req.socket.destroy(), limits.replyMs + (o.waitMs ?? WAIT_MS));
+    res.once("close", () => clearTimeout(slow));
+    const refused = refusal(req, o.names);
     const url = URL.parse(String(req.url), "http://localhost");
-    if (url === null) {
-      const { status, body } = no("bad request", "this is not an address");
+    if (url === null || refused !== undefined) {
+      const { status, body } = refused ?? no("bad request", "this is not an address");
       send(req, res, status, JSON_TYPE, Buffer.from(JSON.stringify(body)), undefined);
       return;
     }
     if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/") {
-      send(req, res, 200, "text/html; charset=utf-8", page.plain, page.small);
+      send(req, res, 200, "text/html; charset=utf-8", page.plain, page.small, page.headers);
       return;
     }
     answer(req, res, url)
@@ -146,18 +285,98 @@ export function createMarketServer(o: HttpOptions): Server {
         return { status: 500, body: { why: "stopped", error: "something went wrong on the server" } };
       })
       .then(async (r) => {
-        const text = Buffer.from(JSON.stringify(r.body));
-        send(req, res, r.status, JSON_TYPE, text, text.length > 1_000 && wantsZip(req) ? await pack(text) : undefined);
+        try {
+          const text = Buffer.from(JSON.stringify(r.body));
+          const later: Record<string, string> = r.status === 429 || r.status === 503 ? { "retry-after": "1" } : {};
+          send(req, res, r.status, JSON_TYPE, text, text.length > 1_000 && wantsZip(req) ? await pack(text) : undefined, later);
+        } finally {
+          r.sent?.();
+        }
       })
       .catch(o.onError);
   });
   server.keepAliveTimeout = 65_000; // longer than the ones of usual proxies, so that they never write to a closed connection
+  server.maxConnections = limits.connections; // Node closes every further one at once
+  const connections = new Places(limits.connectionsPerClient);
+  server.on("connection", (socket) => {
+    if (o.behindProxy === true) return; // then all of them come from the proxy
+    const giveBack = connections.take(clientOf(socket.remoteAddress ?? ""));
+    if (giveBack === undefined) {
+      o.onLimit?.("too many connections from one address");
+      socket.destroy();
+    } else socket.once("close", giveBack);
+  });
+  server.on("drop", () => o.onLimit?.("too many connections"));
   return server;
+}
+
+const NEEDS_TOKEN = "send the token that /api/join gave you";
+const fields = (x: unknown): { readonly [name: string]: unknown } => Object(x) as { [name: string]: unknown };
+
+function addressOf(req: IncomingMessage, behindProxy: boolean): string {
+  const said = behindProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)?.trim() : "";
+  return said === undefined || said === "" ? (req.socket.remoteAddress ?? "") : said;
+}
+
+/** Counts the requests of a connection that have no answer yet. With too many of them it is closed. */
+const unanswered = new WeakMap<Socket, number>();
+function isInTurn(socket: Socket, res: ServerResponse, most: number): boolean {
+  const n = (unanswered.get(socket) ?? 0) + 1;
+  unanswered.set(socket, n);
+  res.once("close", () => unanswered.set(socket, (unanswered.get(socket) as number) - 1));
+  if (n <= most) return true;
+  socket.destroy();
+  return false;
+}
+
+/** Why a request is not looked at any further, or undefined. */
+function refusal(req: IncomingMessage, names: ReadonlySet<string> | undefined): Reply | undefined {
+  const host = hostname(req.headers.host);
+  if (names !== undefined && (host === undefined || !names.has(host))) {
+    return no("not allowed", "this server is not known under this name. Its operator can add it: npm run serve -- --name <name>");
+  }
+  if (req.method === "GET" || req.method === "HEAD") return undefined; // they change nothing, and no other site can read the answer
+  // A browser says which page a request comes from. Other programs do not, and they have no user who could be fooled.
+  const { origin } = req.headers;
+  const isForeign = req.headers["sec-fetch-site"] === "cross-site" || (origin !== undefined && hostname(origin.replace(/^https?:\/\//, "")) !== host);
+  return isForeign ? no("not allowed", "this request comes from the page of another site") : undefined;
+}
+
+/** The name in "name:port", in lower case; undefined if this is nothing like that. */
+function hostname(host: string | undefined): string | undefined {
+  if (host === undefined || !/^[\w.-]+(:\d{1,5})?$|^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host)) return undefined;
+  return host.replace(/:\d+$/, "").toLowerCase();
+}
+
+/**
+ * What the page may do in a browser: run only the scripts that are in it now (named by their hash), talk only to this server, and not
+ * be shown inside another page. So a text that got into the page by a mistake could not become a program, and a token could
+ * not be sent anywhere else.
+ */
+export function pageHeaders(page: string): Record<string, string> {
+  const scripts = [...page.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash("sha256").update(m[1] as string).digest("base64")}'`);
+  const policy = {
+    "default-src": "'none'",
+    "script-src": scripts.length === 0 ? "'none'" : scripts.join(" "),
+    "style-src": "'unsafe-inline' https://fonts.googleapis.com",
+    "font-src": "https://fonts.gstatic.com",
+    "img-src": "'self' data:",
+    "connect-src": "'self'",
+    "base-uri": "'none'",
+    "form-action": "'none'",
+    "frame-ancestors": "'none'",
+  };
+  return {
+    "content-security-policy": Object.entries(policy).map(([what, from]) => `${what} ${from}`).join("; "),
+    "x-frame-options": "DENY", // for browsers that do not know frame-ancestors
+    "cross-origin-opener-policy": "same-origin",
+    "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+  };
 }
 
 const wantsZip = (req: IncomingMessage): boolean => /\bgzip\b/.test(String(req.headers["accept-encoding"]));
 
-function send(req: IncomingMessage, res: ServerResponse, status: number, type: string, plain: Buffer, small: Buffer | undefined): void {
+function send(req: IncomingMessage, res: ServerResponse, status: number, type: string, plain: Buffer, small: Buffer | undefined, more: Record<string, string> = {}): void {
   const zip = small !== undefined && wantsZip(req);
   const body = zip ? small : plain;
   res.writeHead(status, {
@@ -165,21 +384,26 @@ function send(req: IncomingMessage, res: ServerResponse, status: number, type: s
     "content-length": body.length,
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cross-origin-resource-policy": "same-origin",
     vary: "accept-encoding",
+    ...more,
     ...(zip ? { "content-encoding": "gzip" } : {}),
   });
   res.end(body);
 }
 
-/** The place in the log that a client names; without `after` it is the start. Undefined if it makes no sense. */
+/** The place in the log that a client names; without `after` it is the start. Undefined if it makes no sense, or can be read in two ways. */
 function cursor(url: URL): Cursor | undefined {
+  const names = [...url.searchParams.keys()];
+  if (new Set(names).size !== names.length || !names.every((name) => ["after", "crc", "online"].includes(name))) return undefined;
   const after = url.searchParams.get("after") ?? "0";
   const crc = url.searchParams.get("crc") ?? "";
   return /^\d{1,15}$/.test(after) && /^([0-9a-f]{8})?$/.test(crc) ? { after: Number(after), crc } : undefined;
 }
 
 /** The body as JSON. */
-async function readJson(req: IncomingMessage): Promise<Answer<unknown>> {
+async function readJson(req: IncomingMessage, res: ServerResponse): Promise<Answer<unknown>> {
   const bad = (error: string): Answer<never> => ({ ok: false, why: "bad request", error });
   // Only a page of this server may send this type without the browser asking first, so no other site can send orders.
   if (!/^application\/json\b/.test(String(req.headers["content-type"]))) return bad("content-type must be application/json");
@@ -189,14 +413,15 @@ async function readJson(req: IncomingMessage): Promise<Answer<unknown>> {
     for await (const part of req as AsyncIterable<Buffer>) {
       size += part.length;
       if (size <= MAX_BODY) parts.push(part); // the rest is read and dropped, so that the client gets to see the answer
+      if (size > MAX_BODY + MAX_DROPPED) break; // which also closes the connection
     }
   } catch {
     return bad("the request ended too early"); // the client has gone; that is not an error of the server
   }
-  if (size > MAX_BODY) return bad(`a request has at most ${MAX_BODY} bytes`);
-  try {
-    return { ok: true, value: JSON.parse(Buffer.concat(parts).toString("utf8")) };
-  } catch {
-    return bad("the body is not JSON");
+  if (size > MAX_BODY) {
+    if (size > MAX_BODY + MAX_DROPPED) res.setHeader("connection", "close");
+    return bad(`a request has at most ${MAX_BODY} bytes`);
   }
+  const value = parseStrict(Buffer.concat(parts));
+  return value.ok ? value : bad(value.error);
 }

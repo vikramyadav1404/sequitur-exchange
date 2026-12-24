@@ -3,7 +3,7 @@
 //
 // A client gets the log itself and replays it through the same engine (src/server/replica.ts), so every browser holds a
 // copy of the server's market. The engine trusts its input, so this class checks what the engine does not:
-//   - who it is: a name belongs to whoever took it first (src/server/names.ts);
+//   - who it is: a name belongs to whoever took it first (src/server/names.ts, D75);
 //   - whose order it is: only its owner can cancel or amend it (the engine lets anybody, D19);
 //   - the id: the server numbers new orders;
 //   - how often: a command that comes again with the same ref is not a new one (D59);
@@ -20,7 +20,7 @@ import type { Clock } from "../sequencer/sequencer.js";
 import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, type SequencedEvent } from "../domain/types.js";
 import { BigMap } from "./bigMap.js";
 import { History } from "./history.js";
-import { loadKey, Names } from "./names.js";
+import { Names, RETURN_MS } from "./names.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
@@ -43,6 +43,8 @@ export const MAX_LINES = 2000;
 /** So many state hashes are kept, the newest ones. */
 const MAX_CHECKS = 300;
 const MAX_NAMES = 1000;
+/** So long a name without a command in the log stays with whoever took it, after he was last seen. Then others can have it. */
+export const UNUSED_NAME_MS = 60 * 60_000;
 /** A trader may send BURST commands at once, and gets PER_SECOND new ones every second. */
 export const BURST = 20;
 export const PER_SECOND = 5;
@@ -51,6 +53,9 @@ const GONE_AFTER_MS = 40_000;
 
 /** The market's own traders (src/server/house.ts). Nobody else can take their names. */
 export const HOUSE = { maker: "House maker" as ParticipantId, taker: "House taker" as ParticipantId };
+
+/** Nobody can take these names, and no token is good for them, whoever has made it. */
+const NOBODYS: readonly ParticipantId[] = [LEGACY_PARTICIPANT, HOUSE.maker, HOUSE.taker];
 
 /** The first event of a new market: risk limits, so that one trader can't spoil it for the others (D32). */
 const LIMITS = {
@@ -105,9 +110,13 @@ export class Market {
   private readonly sleeping = new Set<() => void>();
   private readonly seen = new Map<ParticipantId, number>();
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
-  /** In lower case: "vikram" and "Vikram" would look like the same trader. */
-  private readonly taken = new Set<string>();
+  /**
+   * In lower case: "vikram" and "Vikram" would look like the same trader. The number says when a name without a command in the log
+   * was used last; such a name is not there for ever.
+   */
+  private readonly taken = new Map<string, number>();
   private closed = false;
+  private failed = false;
 
   /** Recover the market in `dir`, or start a new one there. */
   static open(o: MarketOptions): Market {
@@ -119,7 +128,9 @@ export class Market {
       commands.add(event);
     };
     const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, each });
-    const market = new Market(exchange, new Names(loadKey(o.fs, o.dir, o.makeKey)), o.clock, history, commands);
+    const used = [...exchange.current().book.participants()].filter((name) => !NOBODYS.includes(name));
+    const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now());
+    const market = new Market(exchange, names, o.clock, history, commands);
     if (market.last() === 0) market.submit(HOUSE.maker, LIMITS, true);
     return market;
   }
@@ -133,28 +144,67 @@ export class Market {
   ) {
     const { book } = exchange.current();
     commands.resolve((id) => book.ownerOf(id));
-    for (const owner of book.participants()) this.taken.add(owner.toLowerCase());
-    for (const name of [LEGACY_PARTICIPANT, HOUSE.maker, HOUSE.taker]) this.taken.add(name.toLowerCase());
+    for (const name of [...book.participants(), ...NOBODYS]) this.taken.set(name.toLowerCase(), Infinity);
   }
 
   // ---------- traders ----------
 
-  /** Take a name, or come back to one with its token. */
+  /** Take a name, or come back to one with a token of it, which can be an older one. The answer has a new token. */
   join(name: unknown, token: unknown): Answer<JoinReply> {
     const p = participantId(typeof name === "string" ? name : "");
     if (!p.ok) return refuse("bad request", p.error);
-    const isBack = typeof token === "string" && this.names.owner(token) === p.value;
-    if (!isBack) {
-      if (this.taken.has(p.value.toLowerCase())) return refuse("taken", `somebody else has the name ${p.value} on this server`);
+    if (!this.isBack(name, token)) {
+      if (this.isTaken(p.value)) return refuse("taken", `somebody else has the name ${p.value} on this server`);
+      if (this.taken.size >= MAX_NAMES) this.freeUnused();
       if (this.taken.size >= MAX_NAMES) return refuse("full", "this server has no room for more names");
-      this.taken.add(p.value.toLowerCase());
+      this.names.claim(p.value); // tokens of somebody who had it before are worthless now
+      this.taken.set(p.value.toLowerCase(), this.clock.now());
     }
     return { ok: true, value: { participant: p.value, token: this.names.token(p.value) } };
   }
 
-  /** Whose token this is. */
+  /** Is this somebody who has the name already, with a token of it that is not too old for getting a new one? */
+  isBack(name: unknown, token: unknown): boolean {
+    if (typeof token !== "string" || token.length > 200) return false;
+    const owner = this.names.owner(token, RETURN_MS);
+    return owner !== undefined && owner === name && this.isStillHis(owner);
+  }
+
+  /** Whose token this is, if it is good for a request. */
   who(token: string | undefined): ParticipantId | undefined {
-    return token === undefined ? undefined : this.names.owner(token);
+    const who = token === undefined ? undefined : this.names.owner(token);
+    return who !== undefined && this.isStillHis(who) ? who : undefined;
+  }
+
+  /** Make all tokens of a name worthless, for example because one was stolen, and give a new one to whoever asked for this. */
+  revoke(name: ParticipantId): Answer<JoinReply> {
+    if (NOBODYS.includes(name) || !this.taken.has(name.toLowerCase())) return refuse("bad request", "nobody has this name");
+    this.write(() => this.names.revoke(name));
+    this.wakeAll(); // whoever waits with an old token is told now
+    return { ok: true, value: { participant: name, token: this.names.token(name) } };
+  }
+
+  /** Is the owner of a good token really the one who has the name? If nobody has it, he has it from now on. */
+  private isStillHis(name: ParticipantId): boolean {
+    if (NOBODYS.includes(name)) return false;
+    const key = name.toLowerCase();
+    const used = this.taken.get(key);
+    if (used === undefined && this.taken.size >= MAX_NAMES) return false;
+    if (used !== Infinity) this.taken.set(key, this.clock.now());
+    return true;
+  }
+
+  private isTaken(name: ParticipantId): boolean {
+    const used = this.taken.get(name.toLowerCase());
+    return used !== undefined && this.clock.now() - used < UNUSED_NAME_MS;
+  }
+
+  private freeUnused(): void {
+    for (const [name, used] of this.taken) {
+      if (this.clock.now() - used < UNUSED_NAME_MS) continue;
+      this.taken.delete(name);
+      this.names.forget(name);
+    }
   }
 
   /** Note that a trader is still there. If he has just come, the ones who wait get an answer, with the new number. */
@@ -204,13 +254,44 @@ export class Market {
     }
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
-    const { event } = this.exchange.submit(command.value, own?.value); // throws if the disk fails; then the process has to end (D39, D49)
-    if (raw !== body) this.commands.nextId++;
-    this.history.add(encodeEvent(event));
-    if (key !== undefined) this.commands.refs.add(key, event.seq);
-    if (event.seq % checkEvery(this.exchange.current().book.idCount()) === 0) this.check();
+    const seq = this.write(() => {
+      if (!isControl && !NOBODYS.includes(who) && this.taken.get(who.toLowerCase()) !== Infinity) {
+        this.names.keep(who);
+        this.taken.set(who.toLowerCase(), Infinity);
+      }
+      const { event } = this.exchange.submit(command.value, own?.value);
+      if (raw !== body) this.commands.nextId++;
+      this.history.add(encodeEvent(event));
+      if (key !== undefined) this.commands.refs.add(key, event.seq);
+      if (event.seq % checkEvery(this.exchange.current().book.idCount()) === 0) this.check();
+      return event.seq;
+    });
     this.wakeAll();
-    return { ok: true, value: event.seq };
+    return { ok: true, value: seq };
+  }
+
+  /**
+   * Do something that ends on the disk. If it throws, nobody knows how far it has got. Then the process has to end (D39, D49), and
+   * nothing more is written until somebody opens the market again.
+   */
+  private write<T>(work: () => T): T {
+    if (this.failed) throw new Error("the market stopped after an error; open it again to recover");
+    try {
+      return work();
+    } catch (e) {
+      this.failed = true;
+      throw e;
+    }
+  }
+
+  /** Has something gone wrong while the market was written? */
+  hasFailed(): boolean {
+    return this.failed;
+  }
+
+  /** For what a trader does besides sending commands: it counts like one. */
+  mayAct(who: ParticipantId): boolean {
+    return this.withinLimit(who);
   }
 
   /** Is event `seq` what somebody gets who sends `body`? A new order has got its orderId and participant from the server. */
