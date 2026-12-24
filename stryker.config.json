@@ -19,6 +19,7 @@
     "src/adapters/**/*.ts",
     "src/server/**/*.ts",
     "src/machines/**/*.ts",
+    "src/cluster/**/*.ts",
     "!src/storage/nodeFs.ts"
   ],
   "coverageAnalysis": "perTest",

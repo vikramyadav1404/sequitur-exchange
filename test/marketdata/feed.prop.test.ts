@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { LiveExchange } from "../../src/exchange/liveExchange.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { MarketDataClient } from "../../src/marketdata/client.js";
-import { aggregateL2, FeedPublisher, type FeedMessage } from "../../src/marketdata/feed.js";
+import { aggregateL2, FeedPublisher, levelsOf, type FeedMessage } from "../../src/marketdata/feed.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import type { Command, Price, SeqNo } from "../../src/domain/types.js";
+import type { Command, Price, Qty, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, commandsArb, showCommand } from "../gen/commands.js";
 import { buy, cancel, marketBuy, sell } from "../support/builders.js";
 
@@ -38,6 +38,43 @@ describe("feed (examples)", () => {
         "{"type":"L2Update","seq":8,"eventSeq":5,"side":"Buy","price":99,"newTotalQty":0}",
       ]
     `);
+  });
+});
+
+describe("a client that begins in the middle (D81)", () => {
+  it("has the same book from there on as one that has seen everything, and the levels of a book are the ones of its orders (property)", () => {
+    checkCommands(commandsArb(), (cmds) => {
+      const middle = Math.floor(cmds.length / 2);
+      const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+      cmds.slice(0, middle).forEach((c) => ex.submit(c));
+      const client = new MarketDataClient();
+      const feed = new FeedPublisher();
+      let before = levelsOf(ex.current().book);
+      client.beginWith(before);
+      for (const c of cmds.slice(middle)) {
+        const { event, outputs } = ex.submit(c);
+        const after = levelsOf(ex.current().book);
+        for (const m of feed.publish(event, outputs, before, after)) if (!client.apply(m).ok) throw new Error("a gap");
+        before = after;
+        const engine = JSON.stringify(aggregateL2(ex.current().book.snapshot()));
+        if (JSON.stringify(after) !== engine) throw new Error(`the levels are ${JSON.stringify(after)}, and the orders give ${engine}`);
+        if (JSON.stringify(client.book()) !== engine) throw new Error(`the client has ${JSON.stringify(client.book())}, and the engine ${engine}`);
+      }
+      let largest = 0;
+      ex.current().book.eachRange((from, count) => (largest = Math.max(largest, from + count - 1)));
+      expect(ex.current().book.largestId()).toBe(largest);
+    });
+  });
+
+  it("keeps only as many of the last trades as it should", () => {
+    const [all, few] = [new MarketDataClient(), new MarketDataClient(3)];
+    const lengths: number[] = [];
+    for (let seq = 1; seq <= 11; seq++) {
+      for (const c of [all, few]) c.apply({ type: "Trade", seq, eventSeq: seq as SeqNo, price: 100 as Price, qty: seq as Qty, aggressorSide: "Buy" });
+      lengths.push(few.trades.length);
+      expect(few.trades).toEqual(all.trades.slice(-few.trades.length));
+    }
+    expect([lengths, all.trades.length]).toEqual([[1, 2, 3, 4, 5, 3, 4, 5, 3, 4, 5], 11]);
   });
 });
 

@@ -73,6 +73,22 @@ describe("Owners", () => {
     for (const odd of ["7", 1.5, NaN, -7, 0, Infinity, null, undefined, [7], 2 ** 53]) expect(owners.get(odd as OrderId), String(odd)).toBeUndefined();
   });
 
+  it("names the id if a range has one that is used, and has no range if there is no id", () => {
+    const owners = new Owners();
+    owners.eachRange(() => expect.unreachable());
+    expect(owners.largest()).toBe(0);
+    const used = 3 * BLOCK + 700;
+    owners.add(used as OrderId, who(1));
+    for (const [from, count] of [[3 * BLOCK + 600, 200], [used - 3, 5], [2 * BLOCK + 900, BLOCK + 500]] as const) {
+      const copy = owners.clone();
+      expect(() => copy.addRange(from as OrderId, count, who(2)), `${count} from ${from} on`).toThrow(`order id ${used} is used twice`);
+    }
+    owners.addRange((used + 1) as OrderId, 2 * BLOCK, who(2));
+    const ranges: [number, number][] = [];
+    owners.eachRange((from, count) => ranges.push([from, count]));
+    expect([ranges, owners.largest(), owners.size]).toEqual([[[used, 2 * BLOCK + 1]], used + 2 * BLOCK, 2 * BLOCK + 1]);
+  });
+
   it("does not let an id be used twice", () => {
     const owners = new Owners();
     owners.add(5 as OrderId, who(1));

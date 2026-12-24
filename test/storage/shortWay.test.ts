@@ -86,6 +86,20 @@ describe("the short way of recovery", () => {
     expect(made.mock.calls.length).toBeLessThanOrEqual(20);
     expect(made.mock.calls.length).toBeGreaterThan(5);
     expect(read.mock.calls.length).toBeLessThan(80); // each of the 60 records once, and not all of them again
+    for (let seed = 1; seed <= 30; seed++) {
+      const other = market(seed, 60, 40);
+      made.mockClear();
+      read.mockClear();
+      expect(recover(other, DIR).from).toBe(snapshotName(40));
+      expect([read.mock.calls.length, made.mock.calls.length <= 20], `seed ${seed}`).toEqual([60, true]);
+    }
+  });
+
+  it("is not taken if somebody wants every event", () => {
+    const fs = market(3, 60, 40);
+    const seen: number[] = [];
+    recover(fs, DIR, { each: (event) => seen.push(event.seq) });
+    expect(seen).toEqual(Array.from({ length: 60 }, (_, k) => k + 1));
   });
 
   it("counts the lots of the snapshot's part once, so it knows if older versions have rounded something (D74)", () => {
@@ -107,6 +121,19 @@ describe("the short way of recovery", () => {
     }
   });
 
+  it("counts the lots of changed orders as well", () => {
+    const most = Number.MAX_SAFE_INTEGER; // 16 digits: no usual record
+    const needed = (first: number, second: number): number => {
+      const fs = new MemoryFileSystem();
+      const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, snapshotEvery: 1_000 });
+      ["Asha", "Ravi"].forEach((participant, k) => ex.submit({ type: "NewLimit", orderId: k + 1, participant, side: "Buy", price: 10, qty: 1 } as never));
+      [first, second].forEach((newQty, k) => ex.submit({ type: "Amend", orderId: k + 1, newQty } as never));
+      ex.submit({ type: "Amend", orderId: 1, newPrice: 9 } as never);
+      return recover(fs, DIR).watch.needed();
+    };
+    expect([needed(most, most), needed(most - 2, 1), needed(5, 6)]).toEqual([74, 74, 0]);
+  });
+
   it("gives a reader the same records as the long way, and the owners that count", () => {
     for (let seed = 1; seed <= 20; seed++) {
       for (const every of [20, 60, 1000]) {
@@ -125,10 +152,14 @@ describe("the short way of recovery", () => {
         const list = seen(fs);
         const owner = new Map<number, ParticipantId>();
         expect(list.map(([e, length]) => [e, length])).toEqual(linesOf(fs).map((l) => [(parseEventLine(l) as { value: SequencedEvent }).value, l.length + 1]));
-        const { state } = recover(fs, DIR);
-        for (const [{ command }, , who] of list) {
+        const { state, from } = recover(fs, DIR);
+        const upTo = from === "empty" ? 0 : Number(/\d+/.exec(from)?.[0]);
+        const { book } = recover(withLog(fs, linesOf(fs).slice(0, upTo).map((l) => `${l}\n`).join("")), DIR, { acceptLoss: true }).state;
+        for (const [{ seq, command }, , who] of list) {
           if ("participant" in command) owner.set(command.orderId, command.participant);
           else if (who !== undefined && "orderId" in command) expect(who).toBe(state.book.ownerOf(command.orderId));
+          // What the snapshot knows is known at once, so nobody has to remember these questions until the end.
+          if (seq <= upTo && "orderId" in command && !("participant" in command)) expect(who).toBe(book.ownerOf(command.orderId));
         }
       }
     }
