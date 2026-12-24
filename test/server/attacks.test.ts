@@ -423,6 +423,8 @@ describe("one client that takes too much", () => {
     // Whoever hangs up while he is in line leaves no place behind.
     const gone = Array.from({ length: 30 }, () => call("GET", "/api/log?after=0", { token, signal: AbortSignal.timeout(15) }).catch(() => undefined));
     await Promise.all(gone);
+    // The server hears of it a moment later. A place that is never given back would keep this at 503 for ever.
+    await expect.poll(async () => (await call("GET", "/api/log?after=0", { token })).status, { timeout: 5_000 }).toBe(200);
     for (let i = 0; i < 5; i++) expect((await call("GET", "/api/log?after=0", { token })).status).toBe(200);
   });
 });
