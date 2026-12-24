@@ -57,7 +57,7 @@ function useRemoteSession(trader: string | undefined, onRefused: (why: string) =
     void join(trader).then((r) => {
       if (stop.signal.aborted) return;
       if (!r.ok) return onRefused(r.error);
-      const next = new RemoteSession(r.value, operatorKey(), broken);
+      const next = new RemoteSession(r.value, operatorKey(), broken, () => onRefused("You were signed out. Somebody has used this name on another computer, or has signed out everywhere."));
       setSession(next);
       return next.follow(stop.signal);
     });
@@ -107,6 +107,7 @@ export function App() {
   const [trader, setTrader] = useState<string | undefined>(readTrader);
   const [tab, setTab] = useState<Tab>("trade");
   const [refused, setRefused] = useState<string | undefined>();
+  const [elsewhere, setElsewhere] = useState<string | undefined>(); // what has become of "sign out elsewhere"
   const sampleEvents = useMemo(loadSampleEvents, []);
   const sampleCheckpoints = useMemo(loadSampleCheckpoints, []);
   const [shared, setShared] = useState<boolean | undefined>(); // undefined: not known yet
@@ -116,6 +117,7 @@ export function App() {
     writeTrader(name);
     setTrader(name);
     setRefused(why);
+    setElsewhere(undefined);
   };
   // Without a server there is one exchange per tab, started from the sample log so the book has liquidity.
   const own = useMemo(() => (shared === false ? new LiveSession(sampleEvents) : undefined), [shared, sampleEvents]);
@@ -152,6 +154,16 @@ export function App() {
           >
             Sign out
           </button>
+          {session instanceof RemoteSession && (
+            <button
+              type="button"
+              className="btn small ghost"
+              title="All other browsers with this name have to sign in again, and only this one can"
+              onClick={() => void session.signOutElsewhere().then((r) => setElsewhere(r.ok ? "Done" : r.error))}
+            >
+              {elsewhere ?? "Sign out elsewhere"}
+            </button>
+          )}
         </div>
       </header>
       <main>

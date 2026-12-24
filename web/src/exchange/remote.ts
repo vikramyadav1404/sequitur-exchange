@@ -4,6 +4,7 @@
 
 import type { EngineState } from "../../../src/engine/engine.js";
 import { err, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
+import { Membership, type Ask, type TokenStore } from "../../../src/server/membership.js";
 import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
 import { compose, deliver, type Answer } from "../../../src/server/sender.js";
@@ -21,33 +22,34 @@ export async function findServer(): Promise<boolean> {
 
 // The token proves that a name is ours (src/server/names.ts). It stays in this browser, so the name can be used again.
 const tokenKey = (name: string) => `sequitur.token.${name}`;
-function stored(name: string): string | undefined {
-  try {
-    return localStorage.getItem(tokenKey(name)) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Take a name on the server. The error is the server's reason, for example that somebody else has it. */
-export async function join(name: string): Promise<Result<string>> {
-  const token = stored(name);
-  try {
-    const res = await fetch("api/join", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(token === undefined ? { name } : { name, token }),
-    });
-    const r = (await res.json()) as JoinReply | Problem;
-    if ("error" in r) return err(r.error);
+const store: TokenStore = {
+  read: (name) => {
     try {
-      localStorage.setItem(tokenKey(name), r.token);
+      return localStorage.getItem(tokenKey(name)) ?? undefined;
     } catch {
-      // the name is ours until this page is closed
+      return undefined;
     }
-    return ok(r.token);
+  },
+  write: (name, token) => {
+    try {
+      localStorage.setItem(tokenKey(name), token);
+    } catch {
+      // Then the name is ours until the page is closed.
+    }
+  },
+};
+const ask: Ask = async (path, body, token) => {
+  const headers = { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }) };
+  return (await (await fetch(path, { method: "POST", headers, body: JSON.stringify(body) })).json()) as JoinReply | Problem;
+};
+const UNREACHABLE = "the server can't be reached";
+
+/** Take a name on the server, or come back to one that we have. */
+export async function join(name: string): Promise<Result<Membership>> {
+  try {
+    return await Membership.join(name, { ask, store, now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) });
   } catch {
-    return err("the server can't be reached");
+    return err(UNREACHABLE);
   }
 }
 
@@ -90,9 +92,11 @@ export class RemoteSession extends MarketView {
    * the one that can't be taken. It is missing if the server has another log now.
    */
   constructor(
-    private readonly token: string,
+    private readonly member: Membership,
     private readonly operator: string | undefined,
     private readonly onBroken: (why: string, event?: number) => void,
+    /** The server does not take our token any more, and does not give us a new one. */
+    private readonly onSignedOut: () => void,
   ) {
     super();
     this.canChangePhase = operator !== undefined;
@@ -116,8 +120,11 @@ export class RemoteSession extends MarketView {
         const known = this.connection === "live" ? this.online : 0;
         // Not from the browser's cache: it would hold back the same request of a second window until the first one has
         // its answer.
-        const res = await fetch(`api/log?${this.where()}&online=${known}`, { headers: this.headers(), signal, cache: "no-store" });
+        await this.member.renewInTime();
+        const token = this.member.current();
+        const res = await fetch(`api/log?${this.where()}&online=${known}`, { headers: this.headers(token), signal, cache: "no-store" });
         const r = (await res.json()) as LogReply | Problem;
+        if ("why" in r && r.why === "not signed in" && !(await this.member.renew(token))) return this.leave();
         if ("why" in r && r.why === "other log") return this.stop(r.error);
         if ("error" in r) throw new Error(r.error);
         pause = 0;
@@ -173,10 +180,23 @@ export class RemoteSession extends MarketView {
 
   /** Send the command once. Throws if there is no answer, or one that is not from the server, like the error page of a tunnel. */
   private async post(text: string, signal: AbortSignal): Promise<Answer> {
-    const res = await fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(), body: text, signal });
+    const res = await this.member.send((token) => fetch(`api/orders?${this.where()}`, { method: "POST", headers: this.headers(token), body: text, signal }));
     const body = (await res.json()) as OrderReply | Problem;
     if ("lines" in body) this.take(body);
     return { status: res.status, body };
+  }
+
+  /** Make every other token of this name worthless. */
+  async signOutElsewhere(): Promise<Result<void>> {
+    return this.member.signOutElsewhere().catch(() => err(UNREACHABLE));
+  }
+
+  private leave(): void {
+    this.stopped = true;
+    this.connection = "stopped";
+    this.end();
+    this.onSignedOut();
+    this.changed();
   }
 
   private where(): string {
@@ -184,10 +204,10 @@ export class RemoteSession extends MarketView {
     return `after=${after}&crc=${crc}`;
   }
 
-  private headers(): Record<string, string> {
+  private headers(token: string): Record<string, string> {
     return {
       "content-type": "application/json",
-      authorization: `Bearer ${this.token}`,
+      authorization: `Bearer ${token}`,
       ...(this.operator === undefined ? {} : { "x-operator": this.operator }),
     };
   }
