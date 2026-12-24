@@ -23,3 +23,8 @@ reports/mutation/
 # OCaml build output and a local opam switch
 ocaml/_build/
 ocaml/_opam/
+
+# secrets of a market that was kept somewhere else than in data/
+names.key
+operator.link
+!test/fixtures/**
