@@ -251,11 +251,13 @@ browser applies it to its own copy and asks again.
 The server runs on one thread, and every command is handled from the check to the answer before the next one starts, so
 there is one order of events without any locks.
 
-## 11. Three machines (a design, not built)
+## 11. Three machines
 
-[cluster.md](cluster.md) is about the market on three machines (`src/cluster`, D83). The first design for it,
-[three-machines.md](three-machines.md), says how the market would survive a machine that burns: one main, two helpers that copy
-its log, and an operator who changes the main. `src/machines` is the model behind it (D61).
+[cluster.md](cluster.md) is about the market on three machines: what is in `src/cluster`, how an order gets confirmed, and what an
+operator has to do (D83 to D86).
+
+Before that there was a design, which was only modelled and not built in this way: [three-machines.md](three-machines.md). It has one
+main, two helpers that copy its log, and an operator who changes the main. `src/machines` is the model behind it (D61).
 - `model.ts`: `next()` lists everything that can happen in a situation, and what it breaks. Every rule can be left out.
 - `search.ts`: goes through all situations, breadth first, so the first mistake that it finds has a shortest story. It keeps
   every situation as a text, for each one the number of the situation before it, and which of its next steps it was. The

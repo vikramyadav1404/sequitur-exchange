@@ -615,7 +615,7 @@ incoming order, U = order ids accepted so far.
 
 ## Known limitations
 
-- Single process, single symbol.
+- One symbol. One process runs the whole market, on a single machine or on each of three.
 - The server has names with tokens, not accounts: nobody proves who they are, and only the operator can replace a lost token. It speaks
   plain HTTP, so TLS is the task of the host or tunnel in front of it. Its limits are for each address, so they do not stop somebody
   with very many. Nobody from outside has examined it ([docs/security.md](docs/security.md)).

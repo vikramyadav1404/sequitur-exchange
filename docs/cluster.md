@@ -30,7 +30,7 @@ The words of Raft are used here; three-machines.md has others: leader = main, fo
 | received | the leader has it in its memory |
 | persisted | it is in the journal of a machine, and fsync has returned |
 | replicated | it is persisted on a second machine |
-| committed | the leader **knows** that, and an entry of its own term at or behind it is replicated as well. From now on it can't get lost |
+| committed | the leader **knows** that, and an entry of its own term at or behind it is replicated as well. From now on it survives the loss of any one machine |
 | applied | it is in the log of this machine, and its engine has seen it |
 | confirmed | the sender has his answer. The leader gives it after it has applied the entry |
 
@@ -67,8 +67,11 @@ The operator asks a machine to lead. It asks the others first if they would vote
 and asks in earnest. A machine votes once in a term, and only for somebody whose journal is not older than its own: a newer last term, or the same and
 not fewer entries. One other vote is enough. Then it writes an entry of its own; when that is committed, everything before it is, too, and it takes orders.
 
-So **the operator can't do anything wrong here**. A machine that has less than what is committed gets no votes. If two operators ask two machines at the
+So **with `lead` the operator can't lose a confirmed order**. A machine that has less than what is committed gets no votes. If two operators ask two machines at the
 same time, at most one of them wins in each term.
+
+**`lead --alone` can.** It needs no votes, so what only the two others had is gone. That is why it is refused unless both others say that they are new. But every
+empty folder says that, also one that somebody has emptied by mistake. It is for the first start, and for the day when [two machines have burned at once](#two-machines-have-burned-at-once).
 
 ### The fence
 

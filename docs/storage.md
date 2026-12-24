@@ -105,7 +105,8 @@ as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.
 
 ## What is not covered
 
-- **A disk that dies.** There is one copy. A backup has to be on another disk, and the design for three machines is not built (D62).
+- **A disk that dies.** With one machine there is one copy, and a backup has to be on another disk. Three machines have three
+  copies ([cluster.md](cluster.md), D83).
 - **A log that is gone, empty, or ends too early, before there is a snapshot or a mark that shows it.** The server writes a snapshot
   at every normal stop, and one of the two after every thousandth event. Until the first one a log without its end looks like a shorter market.
 - **A sector at the very end of the log that is wiped**, if what is missing would fit into one record: it looks like an unfinished

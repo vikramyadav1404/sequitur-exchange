@@ -741,6 +741,7 @@ for the operator, and what it costs. No server code belongs to it.
 - **The document can't drift away from the model.** The tests compare its rules and stories with what the model says today, and
   go through the operator's guide step by step in the model (`test/machines/design.test.ts`). What it says about calls, files
   and costs is not checked by anything.
+- **Later** three machines were built, in another way in two points: D83 and D84.
 - What it says about Raft, PostgreSQL and etcd's library is only what their own pages say; the links are in the document.
 
 ## D63 - Recovery refuses a damaged log and keeps what it cuts off (extends D40, D41 and D49)
