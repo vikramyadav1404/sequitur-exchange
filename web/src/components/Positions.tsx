@@ -36,3 +36,29 @@ export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: s
     </table>
   );
 }
+
+/** For a page that has not seen every trade: only what everybody has. */
+export function Lots({ rows, me }: { rows: readonly (readonly [string, number])[]; me: string }) {
+  if (rows.length === 0) return <p className="muted">Nobody has a position.</p>;
+  return (
+    <table className="table positions">
+      <thead>
+        <tr>
+          <th>Trader</th>
+          <th>Position</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([who, lots]) => (
+          <tr key={who} className={who === me ? "me" : undefined}>
+            <td>{who === me ? `${who} (you)` : who}</td>
+            <td className={lots > 0 ? "bid-text" : "ask-text"}>
+              {lots > 0 ? "+" : ""}
+              {lots}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

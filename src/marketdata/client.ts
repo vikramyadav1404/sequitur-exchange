@@ -14,6 +14,15 @@ export class MarketDataClient {
   /** The latest indicative auction price, if the closing auction published one (D43). */
   indicative: Indicative | undefined;
 
+  /** Of the trades only so many of the last ones are kept, at most twice as many. All of them, if nothing is said. */
+  constructor(private readonly keepTrades = Infinity) {}
+
+  /** Begin with a book that is there already, before the first message. */
+  beginWith(book: L2Book): void {
+    for (const [p, q] of book.bids) this.bids.set(p, q);
+    for (const [p, q] of book.asks) this.asks.set(p, q);
+  }
+
   apply(msg: FeedMessage): Result<void> {
     if (this.gap !== undefined) return err(`stale: ${this.gap}`);
     if (msg.seq !== this.lastSeq + 1) {
@@ -24,6 +33,7 @@ export class MarketDataClient {
     switch (msg.type) {
       case "Trade":
         this.trades.push(msg);
+        if (this.trades.length >= 2 * this.keepTrades) this.trades.splice(0, this.keepTrades);
         break;
       case "L2Update": {
         const side = msg.side === "Buy" ? this.bids : this.asks;

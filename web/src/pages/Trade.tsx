@@ -6,7 +6,7 @@ import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
 import { MarketPhase } from "../components/MarketPhase.js";
 import { OnItsWay } from "../components/OnItsWay.js";
-import { Positions } from "../components/Positions.js";
+import { Lots, Positions } from "../components/Positions.js";
 import { Queue } from "../components/Queue.js";
 import {
   amendCommand,
@@ -32,9 +32,11 @@ type Props = {
   readonly session: MarketView;
   readonly trader: string;
   readonly sampleCheckpoints: readonly Checkpoint[];
+  /** Replay every event since the first one, if this page has begun with a state. */
+  readonly onLoadAll: () => void;
 };
 
-export function Trade({ session, trader, sampleCheckpoints }: Props) {
+export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) {
   // The session is mutable (it wraps the engine) and says when it has changed.
   const version = useSyncExternalStore(session.subscribe, session.version);
   const [side, setSide] = useState<Side>("Buy");
@@ -56,7 +58,9 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
       l2,
       snapshot: session.snapshot(),
       trades: session.trades(),
-      hash: session.stateHash(),
+      hash: session.hashNow(),
+      lastPrice: session.lastPrice(),
+      lots: session.knowsAll ? undefined : session.lots(),
       lastSeq: session.lastSeq(),
       mine: session.openOrders(trader),
       recent: session.history.slice(-8).reverse(),
@@ -70,7 +74,6 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
     };
   }, [session, trader, version]);
 
-  const lastTrade = view.trades[view.trades.length - 1];
   const expected = new Map(sampleCheckpoints.map((c) => [c.seq as number, c.stateHash]));
 
   /** Send a command and show the engine's answer. Returns a text if there is no answer to show. */
@@ -131,7 +134,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
     <div className="page">
       {session.onItsWay && <OnItsWay sent={session.onItsWay} />}
       <div className="stats">
-        <Stat label="Last trade" value={lastTrade ? lastTrade.price : "–"} />
+        <Stat label="Last trade" value={view.lastPrice ?? "–"} />
         <Stat label="Best bid" value={view.bestBid ?? "–"} tone="bid" />
         <Stat label="Best ask" value={view.bestAsk ?? "–"} tone="ask" />
         <Stat label="Spread" value={view.bestBid !== undefined && view.bestAsk !== undefined ? view.bestAsk - view.bestBid : "–"} />
@@ -248,7 +251,7 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
               current={view.phaseName}
               indicative={view.indicative}
               trader={trader}
-              suggestedReference={lastTrade?.price}
+              suggestedReference={view.lastPrice}
               lastSeq={view.lastSeq}
               mayChange={session.canChangePhase}
               busy={sending}
@@ -306,22 +309,34 @@ export function Trade({ session, trader, sampleCheckpoints }: Props) {
 
         <div className="col">
           <Panel title="Trade prices">
-            <PriceChart trades={view.trades} />
+            <PriceChart trades={view.trades} {...(session.knowsAll ? {} : { empty: "Too few trades since this page was opened." })} />
           </Panel>
           <Panel title="Trades">
-            <TradesTape trades={view.trades} rows={8} />
+            <TradesTape trades={view.trades} rows={8} {...(session.knowsAll ? {} : { empty: "No trades since this page was opened." })} />
           </Panel>
-          <Panel title="Positions" aside={<span className="muted small">FIFO, ticks × lots</span>}>
-            <Positions rows={view.positions} me={trader} />
+          <Panel title="Positions" aside={<span className="muted small">{session.knowsAll ? "FIFO, ticks × lots" : "lots"}</span>}>
+            {view.lots === undefined ? <Positions rows={view.positions} me={trader} /> : <Lots rows={view.lots} me={trader} />}
           </Panel>
-          <Panel title="State hash" aside={<span className="muted small">seq {view.lastSeq}</span>}>
-            <Hash value={view.hash} />
+          <Panel title="State hash" aside={<span className="muted small">seq {view.hash.seq}</span>}>
+            <Hash value={view.hash.hash} />
             {session instanceof RemoteSession && (
-              <p className="hint">
-                {session.checked() === 0
-                  ? "This page replays the server's log. The first comparison with the server's hash is still to come."
-                  : `This page replays the server's log. After event ${session.checked()} it had the same hash as the server.`}
-              </p>
+              <>
+                <p className="hint">
+                  {session.checked() === 0
+                    ? "This page replays the server's log. The first comparison with the server's hash is still to come."
+                    : `This page replays the server's log. After event ${session.checked()} it had the same hash as the server.`}
+                </p>
+                {session.given !== undefined && (
+                  <p className="hint">
+                    It began with the server's state after event {session.given.seq}, not with the first event. So the first {session.given.seq} events were not checked here, and what somebody has paid
+                    for his position is not known.{" "}
+                    <button type="button" className="btn small ghost" onClick={onLoadAll}>
+                      Replay all of them
+                    </button>
+                  </p>
+                )}
+                {session.hasCompared() && <p className="hint">All events since the first one were replayed here, and they give the state that the server had given before.</p>}
+              </>
             )}
             <ul className="checkpoints">
               {(session instanceof LiveSession ? session.checkpoints() : []).slice(-5).map((c) => {

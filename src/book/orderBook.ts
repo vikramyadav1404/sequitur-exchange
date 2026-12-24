@@ -285,6 +285,11 @@ export class OrderBook implements Book {
     return true;
   }
 
+  /** The same for `count` ids from `from` on. Throws if one of them is used. */
+  reserveRange(from: OrderId, count: number, participant: ParticipantId): void {
+    if (count > 0) this.usedIds.addRange(from, count, participant);
+  }
+
   /** Add an auction limit order at the tail of its level WITHOUT matching (the book may become crossed). */
   auctionRest(cmd: NewLimit): Output[] {
     if (!this.reserveId(cmd.orderId, cmd.participant)) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
@@ -379,6 +384,13 @@ export class OrderBook implements Book {
     });
   }
 
+  /** What is on offer at every price, best price first: the price, and all lots of its orders. O(levels). */
+  totals(side: Side): (readonly [Price, number])[] {
+    const out: (readonly [Price, number])[] = [];
+    this.sideBook(side).levels.walk((price, level) => (out.push([price, level.totalQty]), true));
+    return out;
+  }
+
   /** `sum` plus the lots that one participant has resting on one side, without the order `except`. */
   openQty(who: ParticipantId, side: Side, except: number | undefined, sum = 0): number {
     this.sideBook(side).levels.walk((_price, level) => {
@@ -409,6 +421,16 @@ export class OrderBook implements Book {
   /** Visit every id that was ever accepted, in ascending order, with its participant. */
   eachId(visit: (id: OrderId, who: ParticipantId) => void): void {
     this.usedIds.each(visit);
+  }
+
+  /** The same ids as ranges: the first one, and how many. */
+  eachRange(visit: (from: OrderId, count: number) => void): void {
+    this.usedIds.eachRange(visit);
+  }
+
+  /** The largest id that was ever accepted; 0 if there is none. */
+  largestId(): number {
+    return this.usedIds.largest();
   }
 
   /** How many ids were ever accepted. */

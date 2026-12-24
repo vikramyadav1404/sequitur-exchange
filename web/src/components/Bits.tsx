@@ -24,9 +24,9 @@ export function Stat({ label, value, tone }: { label: string; value: ReactNode; 
   );
 }
 
-export function TradesTape({ trades, rows = 10 }: { trades: readonly Trade[]; rows?: number }) {
+export function TradesTape({ trades, rows = 10, empty = "No trades yet." }: { trades: readonly Trade[]; rows?: number; empty?: string }) {
   const shown = trades.slice(-rows).reverse();
-  if (shown.length === 0) return <p className="muted">No trades yet.</p>;
+  if (shown.length === 0) return <p className="muted">{empty}</p>;
   return (
     <table className="table">
       <thead>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "./components/Bits.js";
-import { findServer, join, operatorKey, RemoteSession } from "./exchange/remote.js";
+import { findServer, join, operatorKey, RemoteSession, type Given } from "./exchange/remote.js";
 import { LiveSession, loadSampleCheckpoints, loadSampleEvents, type MarketView } from "./exchange/session.js";
 import { CrashTest } from "./pages/CrashTest.js";
 import { Login } from "./pages/Login.js";
@@ -35,7 +35,7 @@ const TABS: readonly (readonly [Tab, string])[] = [
   ["real", "Real data"],
 ];
 
-type Remote = { readonly session: RemoteSession | undefined; readonly stuck: string | undefined };
+type Remote = { readonly session: RemoteSession | undefined; readonly stuck: string | undefined; readonly loadAll: () => void };
 
 /**
  * The server's market for this trader. If the copy can't go on, a new one starts with an empty market. If that one stops at
@@ -46,6 +46,7 @@ function useRemoteSession(trader: string | undefined, onRefused: (why: string) =
   const [stuck, setStuck] = useState<string | undefined>();
   const [round, setRound] = useState(0);
   const stoppedAt = useRef<number | undefined>(undefined);
+  const compareWith = useRef<{ readonly trader: string; readonly given: Given } | undefined>(undefined);
   useEffect(() => {
     if (trader === undefined) return;
     const stop = new AbortController();
@@ -57,7 +58,7 @@ function useRemoteSession(trader: string | undefined, onRefused: (why: string) =
     void join(trader).then((r) => {
       if (stop.signal.aborted) return;
       if (!r.ok) return onRefused(r.error);
-      const next = new RemoteSession(r.value, operatorKey(), broken, () => onRefused("You were signed out. Somebody has used this name on another computer, or has signed out everywhere."));
+      const next = new RemoteSession(r.value, operatorKey(), broken, () => onRefused("You were signed out. Somebody has used this name on another computer, or has signed out everywhere."), compareWith.current?.trader === trader ? compareWith.current.given : undefined);
       setSession(next);
       return next.follow(stop.signal);
     });
@@ -66,7 +67,13 @@ function useRemoteSession(trader: string | undefined, onRefused: (why: string) =
       setSession(undefined);
     };
   }, [trader, round]);
-  return { session, stuck };
+  /** Begin again with the first event, and compare the state that the server has given with the one that the log gives. */
+  const loadAll = () => {
+    if (trader === undefined || session?.given === undefined) return;
+    compareWith.current = { trader, given: session.given };
+    setRound((n) => n + 1);
+  };
+  return { session, stuck, loadAll };
 }
 
 function Stuck({ why }: { why: string }) {
@@ -168,7 +175,7 @@ export function App() {
       </header>
       <main>
         {tab === "trade" && remote.stuck !== undefined && <Stuck why={remote.stuck} />}
-        {tab === "trade" && remote.stuck === undefined && session && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} />}
+        {tab === "trade" && remote.stuck === undefined && session && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} onLoadAll={remote.loadAll} />}
         {tab === "replay" && <Replay sampleEvents={sampleEvents} sampleCheckpoints={sampleCheckpoints} />}
         {tab === "crash" && <CrashTest />}
         {tab === "real" && <RealData />}

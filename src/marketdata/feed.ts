@@ -60,6 +60,9 @@ export function aggregateL2(snap: BookSnapshot): L2Book {
   return { bids: agg(snap.bids), asks: agg(snap.asks) };
 }
 
+/** The same straight from the book, without a copy of its orders. */
+export const levelsOf = (book: { totals(side: Side): L2Book["bids"] }): L2Book => ({ bids: book.totals("Buy"), asks: book.totals("Sell") });
+
 export class FeedPublisher {
   private nextSeq = 1;
 
@@ -95,16 +98,32 @@ export class FeedPublisher {
   }
 }
 
+/** Is every price better than the next one? */
+function isBestFirst(side: Side, levels: L2Book["bids"]): boolean {
+  for (let i = 1; i < levels.length; i++) if (better(side, (levels[i] as [Price, number])[0], (levels[i - 1] as [Price, number])[0]) || levels[i]?.[0] === levels[i - 1]?.[0]) return false;
+  return true;
+}
+const better = (side: Side, a: Price, b: Price): boolean => (side === "Buy" ? a > b : a < b);
+
 /** Levels whose total changed (new total, 0 if removed), best price first. */
 function diffLevels(side: Side, before: L2Book["bids"], after: L2Book["bids"]): (readonly [Price, number])[] {
-  const old = new Map(before);
-  const now = new Map(after);
-  const prices = [...new Set([...old.keys(), ...now.keys()])];
-  prices.sort((x, y) => (side === "Buy" ? y - x : x - y)); // bids high -> low, asks low -> high
+  const inOrder = (levels: L2Book["bids"]) => (isBestFirst(side, levels) ? levels : [...new Map(levels)].sort(([x], [y]) => (side === "Buy" ? y - x : x - y)));
+  const [old, now] = [inOrder(before), inOrder(after)];
   const changed: (readonly [Price, number])[] = [];
-  for (const p of prices) {
-    const q = now.get(p) ?? 0;
-    if ((old.get(p) ?? 0) !== q) changed.push([p, q]);
+  // Go through both at the same time: this runs after every event, and nearly all levels are the same.
+  for (let i = 0, k = 0; i < old.length || k < now.length; ) {
+    const [o, n] = [old[i], now[k]];
+    if (n === undefined || (o !== undefined && better(side, o[0], n[0]))) {
+      if ((o as [Price, number])[1] !== 0) changed.push([(o as [Price, number])[0], 0]);
+      i++;
+    } else if (o === undefined || o[0] !== n[0]) {
+      if (n[1] !== 0) changed.push(n);
+      k++;
+    } else {
+      if (o[1] !== n[1]) changed.push(n);
+      i++;
+      k++;
+    }
   }
   return changed;
 }

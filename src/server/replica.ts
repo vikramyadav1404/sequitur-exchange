@@ -8,9 +8,24 @@ import { err, ok, type Output, type Result, type SequencedEvent } from "../domai
 import { crcOf, START, type Cursor, type LogReply } from "./protocol.js";
 
 export class Replica {
-  private state: EngineState = initialState();
-  private cursor: Cursor = START;
+  private state: EngineState;
+  private cursor: Cursor;
   private checkedAt = 0;
+  /** The first event that this copy has replayed itself. */
+  readonly begunAfter: number;
+
+  /**
+   * From the first event on, or from a state that the server has given (D81). `expected` is such a state's hash: a copy that has all events
+   * compares its own after the same event, and then it is known that the state was right.
+   */
+  constructor(
+    from?: { readonly state: EngineState; readonly cursor: Cursor },
+    private readonly expected?: { readonly seq: number; readonly stateHash: string },
+  ) {
+    this.state = from?.state ?? initialState();
+    this.cursor = from?.cursor ?? START;
+    this.begunAfter = this.cursor.after;
+  }
 
   current(): EngineState {
     return this.state;
@@ -41,6 +56,7 @@ export class Replica {
       this.state = r.state;
       this.cursor = { after: seq, crc: crcOf(line) };
       each(e.value, r.outputs);
+      if (this.expected?.seq === seq && stateHash(this.state) !== this.expected.stateHash) return err(`the state that the server has given for event ${seq} was not the one that the log gives`);
       if (reply.check?.seq !== seq) continue;
       if (stateHash(this.state) !== reply.check.stateHash) return err(`this copy differs from the server after event ${seq}`);
       this.checkedAt = seq;

@@ -10,7 +10,7 @@ import { LiveExchange } from "../../../src/exchange/liveExchange.js";
 import { PositionProjection, type PositionReport } from "../../../src/projection/positions.js";
 import { FileLogWriter, parseLog } from "../../../src/log/eventLog.js";
 import { MemoryFileSystem } from "../../../src/storage/fs.js";
-import { aggregateL2, FeedPublisher, type FeedMessage, type Indicative, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
+import { FeedPublisher, levelsOf, type FeedMessage, type Indicative, type L2Book, type Trade } from "../../../src/marketdata/feed.js";
 import { MarketDataClient } from "../../../src/marketdata/client.js";
 import { firstMismatch, replayEvents, stateHash, type Checkpoint, type ReplayResult } from "../../../src/replay/replay.js";
 import { systemClock } from "../../../src/sequencer/sequencer.js";
@@ -39,6 +39,11 @@ import sampleLogText from "../../../examples/sample.ndjson?raw";
 import sampleCheckpointsText from "../../../examples/sample.checkpoints.ndjson?raw";
 
 export const CHECKPOINT_EVERY = 25;
+
+/** So many of the last events, and of the last trades, are kept for the page; at most twice as many. The log has all of them. */
+const KEEP = 1000;
+/** With more ids than this the state hash takes long enough to hold up the page after every event. */
+const MANY_IDS = 20_000;
 
 export type HistoryEntry = {
   readonly event: SequencedEvent;
@@ -104,12 +109,14 @@ export abstract class MarketView {
   abstract readonly shared: boolean;
   /** May this trader move the market to another phase? */
   abstract readonly canChangePhase: boolean;
+  /** The last events. */
   readonly history: HistoryEntry[] = [];
   /** At most one command is on its way at a time. Without a server there never is one. */
   onItsWay: OnItsWay | undefined;
 
   private readonly publisher = new FeedPublisher();
-  private readonly client = new MarketDataClient();
+  private readonly client = new MarketDataClient(KEEP);
+  private hashed: { readonly seq: number; readonly hash: string } | undefined;
   private readonly positionsProjection = new PositionProjection(); // rebuilt from events + outputs only (D35)
   private levels: L2Book = { bids: [], asks: [] }; // the book after the last event
   private readonly listeners = new Set<() => void>();
@@ -134,23 +141,35 @@ export abstract class MarketView {
   /** Take in one event that the engine has just handled. */
   protected record(event: SequencedEvent, outputs: readonly Output[], owner: string): HistoryEntry {
     const before = this.levels;
-    this.levels = aggregateL2(this.current().book.snapshot());
+    this.levels = levelsOf(this.current().book);
     // During the closing auction the feed also publishes the indicative uncross (D43).
     const feed = this.publisher.publish(event, outputs, before, this.levels, indicative(this.current()));
-    this.positionsProjection.apply(event, outputs);
+    if (this.knowsAll) this.positionsProjection.apply(event, outputs);
     for (const m of feed) {
       const r = this.client.apply(m);
       if (!r.ok) throw new Error(r.error); // the feed is built in-process, so a gap would be a bug
     }
     const entry: HistoryEntry = { event, outputs, feed, owner };
     this.history.push(entry);
+    if (this.history.length >= 2 * KEEP) this.history.splice(0, KEEP);
     return entry;
+  }
+
+  /** This view does not begin with the first event but with the current state (D81). */
+  protected beginHere(): void {
+    this.knowsAll = false;
+    this.levels = levelsOf(this.current().book);
+    this.client.beginWith(this.levels);
+  }
+
+  /** What the engine did with event `seq`, if that is not long ago. */
+  protected entryOf(seq: number): HistoryEntry | undefined {
+    return this.history[seq - (this.history[0]?.event.seq ?? 0)];
   }
 
   /** The next id nobody has used. Ids are never reused (D8). */
   nextOrderId(): number {
-    const used = this.current().book.usedIdList();
-    return (used[used.length - 1] ?? 0) + 1;
+    return this.current().book.largestId() + 1;
   }
 
   snapshot(): BookSnapshot {
@@ -170,8 +189,22 @@ export abstract class MarketView {
     return this.current().lastSeq;
   }
 
-  stateHash(): string {
-    return stateHash(this.current());
+  /**
+   * The state hash and the event that it is after. In a market with very many orders it is an older one: the hash goes over the numbers of
+   * all of them.
+   */
+  hashNow(): { readonly seq: number; readonly hash: string } {
+    const state = this.current();
+    if (this.hashed === undefined || (this.hashed.seq !== state.lastSeq && state.book.idCount() <= MANY_IDS)) this.hashed = { seq: state.lastSeq, hash: stateHash(state) };
+    return this.hashed;
+  }
+  protected hashIs(seq: number, hash: string): void {
+    this.hashed = { seq, hash };
+  }
+
+  /** The price of the last trade, also of one that this page has not seen. */
+  lastPrice(): number | undefined {
+    return this.current().risk.lastTradePrice;
   }
 
   /** The market phase (D42). */
@@ -188,9 +221,17 @@ export abstract class MarketView {
     return this.phase().kind === "ClosingAuction" ? this.client.indicative : undefined;
   }
 
+  /** Has this view seen every event? Without the first ones nobody can say what somebody has paid for his position. */
+  knowsAll = true;
+
   /** Position, average entry and realised PnL per participant (FIFO lots, D35). */
   positions(): PositionReport[] {
     return this.positionsProjection.report();
+  }
+
+  /** Only the positions, as the engine has them. They are always known. */
+  lots(): [string, number][] {
+    return [...this.current().risk.positions].sort(([a], [b]) => (a < b ? -1 : 1));
   }
 
   /** Resting orders whose engine participant is `participant`. */

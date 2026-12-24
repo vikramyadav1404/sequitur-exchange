@@ -23,6 +23,7 @@ import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, t
 import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
+import { encodeState, type StateReply } from "./startState.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
@@ -148,6 +149,7 @@ export class Market {
    * was used last; such a name is not there for ever.
    */
   private readonly taken = new Map<string, number>();
+  private start: StateReply | undefined;
   private closed = false;
   private failed = false;
 
@@ -392,6 +394,20 @@ export class Market {
     if (from.after === 0 && end === this.last()) this.check();
     const check = this.checks.filter((c) => c.seq <= end).at(-1);
     return { lines, last: this.last(), online: this.online(), ...(check === undefined || check.seq <= from.after ? {} : { check }) };
+  }
+
+  /**
+   * The state for a client that does not want all of the log (D81). It can be a little old: then the client gets the rest as events. So
+   * many clients that come together, or one that comes again and again, do not make the server compute it every time.
+   */
+  startState(): StateReply {
+    const state = this.exchange.current();
+    const old = this.start === undefined ? Infinity : state.lastSeq - this.start.after;
+    if (this.start === undefined || old > Math.max(MAX_LINES, checkEvery(state.book.idCount()))) {
+      this.check();
+      this.start = encodeState(state, crcOf(this.history.lines(state.lastSeq, 1)[0] as string), (this.checks.at(-1) as Checkpoint).stateHash);
+    }
+    return this.start;
   }
 
   /** Resolves when there is an event after `after`, when somebody new comes, when `signal` is aborted, or when the market closes. */

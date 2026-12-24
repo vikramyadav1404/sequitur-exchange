@@ -7,7 +7,9 @@ import { err, ok, type EngineCommand, type Result, type SequencedEvent } from ".
 import { Membership, type Ask, type TokenStore } from "../../../src/server/membership.js";
 import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
+import { decodeState } from "../../../src/server/startState.js";
 import { compose, deliver, type Answer } from "../../../src/server/sender.js";
+import { stateHash } from "../../../src/replay/replay.js";
 import { MarketView, type HistoryEntry, type OnItsWay } from "./session.js";
 
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
@@ -42,6 +44,13 @@ const ask: Ask = async (path, body, token) => {
   const headers = { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }) };
   return (await (await fetch(path, { method: "POST", headers, body: JSON.stringify(body) })).json()) as JoinReply | Problem;
 };
+/**
+ * With more events than this a page does not replay all of them before it shows the market. It begins with the state that the server gives
+ * (D81), and whoever wants to can still have every event replayed and compared.
+ */
+const MANY_EVENTS = 20_000;
+/** A state that the server has given, to be compared when all events before it are replayed. */
+export type Given = { readonly seq: number; readonly stateHash: string };
 const UNREACHABLE = "the server can't be reached";
 
 /** Take a name on the server, or come back to one that we have. */
@@ -79,10 +88,13 @@ export class RemoteSession extends MarketView {
   online = 0;
   /** Events that this copy does not have yet. */
   behind = 0;
-  private readonly copy = new Replica();
+  private copy: Replica;
+  /** The state that this page has begun with, if it did not begin with the first event. */
+  given: Given | undefined;
   /** The ref of the command that is on its way, and whom to tell when the log has it. */
   private waitsFor: { readonly ref: string; readonly found: (seq: number) => void } | undefined;
   private stopped = false;
+  private hashedAt = 0;
   private end: () => void = () => {};
   /** Resolves when this copy can't go on. */
   private readonly ended = new Promise<"ended">((resolve) => (this.end = () => resolve("ended")));
@@ -97,13 +109,21 @@ export class RemoteSession extends MarketView {
     private readonly onBroken: (why: string, event?: number) => void,
     /** The server does not take our token any more, and does not give us a new one. */
     private readonly onSignedOut: () => void,
+    /** Replay every event since the first one, and compare the state after one of them with what the server has given before. */
+    private readonly compareWith?: Given,
   ) {
     super();
+    this.copy = new Replica(undefined, compareWith);
     this.canChangePhase = operator !== undefined;
   }
 
   current(): EngineState {
     return this.copy.current();
+  }
+
+  /** All events were replayed here, and the state that the server had given was the one that they give. */
+  hasCompared(): boolean {
+    return this.compareWith !== undefined && this.copy.position().after >= this.compareWith.seq;
   }
 
   /** The last event after which this copy had the same state hash as the server. */
@@ -114,6 +134,7 @@ export class RemoteSession extends MarketView {
   /** Follow the server's log until `signal` is aborted. If the connection is lost, try again and go on from the same event. */
   async follow(signal: AbortSignal): Promise<void> {
     let pause = 0;
+    if (this.compareWith === undefined) await this.beginWithState(signal);
     while (!signal.aborted && !this.stopped) {
       try {
         // 0 is never right, because we are there: the first answer after a lost connection comes at once.
@@ -137,6 +158,24 @@ export class RemoteSession extends MarketView {
         pause = Math.min(4_000, Math.max(500, pause * 2));
         await new Promise((resolve) => setTimeout(resolve, pause));
       }
+    }
+  }
+
+  /** If the market is old, ask for its state. Whatever goes wrong with that, the log from the first event on is always right. */
+  private async beginWithState(signal: AbortSignal): Promise<void> {
+    try {
+      const status = (await (await fetch("api/status", { signal, cache: "no-store" })).json()) as StatusReply;
+      if (!(status.last > MANY_EVENTS)) return;
+      const res = await fetch("api/state", { headers: this.headers(this.member.current()), signal, cache: "no-store" });
+      if (!res.ok) return;
+      const start = decodeState(await res.json());
+      if (!start.ok) return console.error(start.error);
+      this.copy = new Replica(start.value);
+      this.given = { seq: start.value.state.lastSeq, stateHash: stateHash(start.value.state) };
+      this.hashIs(this.given.seq, this.given.stateHash);
+      this.beginHere();
+    } catch {
+      // The next request says if the server can be reached.
     }
   }
 
@@ -174,7 +213,7 @@ export class RemoteSession extends MarketView {
 
   /** What the engine did with event `seq`. */
   private entry(seq: number): Result<HistoryEntry> {
-    const entry = this.history[seq - 1];
+    const entry = this.entryOf(seq);
     return entry === undefined ? err(`This is event ${seq}. The page is still catching up.`) : ok(entry);
   }
 
@@ -222,6 +261,7 @@ export class RemoteSession extends MarketView {
     });
     this.online = r.online;
     this.behind = Math.max(0, r.last - this.copy.position().after);
+    if (this.copy.checked() > this.hashedAt && r.check !== undefined) this.hashIs((this.hashedAt = this.copy.checked()), r.check.stateHash);
     if (!done.ok) this.stop(done.error, this.copy.position().after + 1);
     this.changed();
   }

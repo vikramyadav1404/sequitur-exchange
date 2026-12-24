@@ -20,6 +20,7 @@ export class Owners {
   private readonly names: ParticipantId[] = []; // owner -> name
   private readonly numbers = new Map<ParticipantId, number>(); // name -> owner + 1
   private count = 0;
+  private last = 0;
 
   get size(): number {
     return this.count;
@@ -45,6 +46,47 @@ export class Owners {
     if (Array.isArray(block)) block.push(place, owner);
     else block[place] = owner;
     this.count++;
+    this.last = Math.max(this.last, id);
+  }
+
+  /** The same for `count` ids, one after the other from `from` on. */
+  addRange(from: OrderId, count: number, who: ParticipantId): void {
+    const owner = this.numberOf(who);
+    for (let id = from as number; id < from + count; ) {
+      const key = Math.floor(id / BLOCK);
+      const place = id - key * BLOCK;
+      const end = Math.min(BLOCK, place + from + count - id);
+      if (end - place <= MOST_PAIRS / 4) {
+        for (let i = place; i < end; i++) this.add((key * BLOCK + i) as OrderId, who);
+      } else {
+        let block = this.blocks.get(key) ?? [];
+        if (Array.isArray(block)) this.blocks.set(key, (block = asArray(block)));
+        const used = block.subarray(place, end).findIndex((o) => o !== 0);
+        if (used !== -1) throw new Error(`order id ${key * BLOCK + place + used} is used twice`);
+        block.fill(owner, place, end);
+        this.count += end - place;
+        this.last = Math.max(this.last, key * BLOCK + end - 1);
+      }
+      id += end - place;
+    }
+  }
+
+  /** Visit all ids as ranges of neighbours, in ascending order. */
+  eachRange(visit: (from: OrderId, count: number) => void): void {
+    let from = 0;
+    let count = 0;
+    this.each((id) => {
+      if (id === from + count) return void count++;
+      if (count > 0) visit(from as OrderId, count);
+      from = id;
+      count = 1;
+    });
+    if (count > 0) visit(from as OrderId, count);
+  }
+
+  /** The largest id; 0 if there is none. */
+  largest(): number {
+    return this.last;
   }
 
   /** Visit all ids in ascending order. */
@@ -67,6 +109,7 @@ export class Owners {
     for (const who of this.names) copy.numberOf(who);
     for (const [key, block] of this.blocks) copy.blocks.set(key, block.slice());
     copy.count = this.count;
+    copy.last = this.last;
     return copy;
   }
 

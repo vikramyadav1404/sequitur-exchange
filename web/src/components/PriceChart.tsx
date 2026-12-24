@@ -1,11 +1,11 @@
 import type { Trade } from "../../../src/marketdata/feed.js";
 
-type Props = { readonly trades: readonly Trade[]; readonly last?: number };
+type Props = { readonly trades: readonly Trade[]; readonly last?: number; readonly empty?: string };
 
 /** Trade prices in the order they happened. */
-export function PriceChart({ trades, last = 60 }: Props) {
+export function PriceChart({ trades, last = 60, empty = "Not enough trades yet." }: Props) {
   const shown = trades.slice(-last);
-  if (shown.length < 2) return <p className="muted">Not enough trades yet.</p>;
+  if (shown.length < 2) return <p className="muted">{empty}</p>;
 
   const w = 520;
   const h = 150;

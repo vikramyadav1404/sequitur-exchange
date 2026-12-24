@@ -3,6 +3,7 @@
 //   GET  /                                  the web app, one HTML file
 //   GET  /api/status                        -> {"market":"sequitur","last":123,"online":2}
 //   POST /api/join    {"name":"Vikram"}     -> {"participant":"Vikram","token":"..."}   with "token": come back to a name
+//   GET  /api/state                         -> the engine's state after one of the last events (src/server/startState.ts, D81)
 //   GET  /api/log?after=120&crc=cbf43926    -> {"lines":["{\"v\":3,\"seq\":121,...}",...],"last":123,"online":2,"check":{...}}
 //   POST /api/orders?after=120&crc=cbf43926 -> the same and "seq", the place of this command in the log
 //        {"type":"NewLimit","side":"Buy","price":100,"qty":5}   {"type":"Cancel","orderId":7}   (fields as in the log)
@@ -107,7 +108,7 @@ export type HttpOptions = {
 /** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
 const pack = promisify(gzip);
 
-type Reply = { readonly status: number; readonly body: object; readonly sent?: () => void }; // `sent` is called when the answer is packed and on its way
+type Reply = { readonly status: number; readonly body: object; readonly sent?: () => void; readonly again?: boolean }; // `sent` is called when the answer is packed and on its way; `again`: the same object will be asked for again
 const NOTHING: Reply = { status: 200, body: {} }; // for somebody who has gone
 const no = (why: Why, error: string): Reply => ({ status: STATUS[why], body: { why, error } });
 const reply = <T extends object>(a: Answer<T>): Reply => (a.ok ? { status: 200, body: a.value } : no(a.why, a.error));
@@ -128,6 +129,8 @@ export function createMarketServer(o: HttpOptions): Server {
   const orders = new Budgets(limits.orders, now, 1);
   const waitingOf = { trader: new Places(limits.waitingPerTrader), client: new Places(limits.waitingPerClient) };
   const bulk = { line: new Queue(limits.bulk.atOnce, limits.bulk.inLine), client: new Places(limits.bulk.perClient) };
+
+  const packed = new WeakMap<object, { readonly text: Buffer; readonly small: Buffer }>();
 
   const refuse = (why: "full" | "too fast", error: string): Reply => {
     o.onLimit?.(error);
@@ -153,6 +156,11 @@ export function createMarketServer(o: HttpOptions): Server {
       }
       case "GET /api/log":
         return log(req, res, url, who);
+      case "GET /api/state": {
+        if (who.trader === undefined && !openLog) return no("not signed in", ONLY_TRADERS);
+        if (url.search !== "") return no("bad request", "this address has no fields");
+        return (await inBulkLine(res, who.client, () => ({ status: 200, body: market.startState(), again: true }))) ?? refuse("full", "too many clients are loading the log");
+      }
       case "POST /api/join": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
@@ -179,7 +187,7 @@ export function createMarketServer(o: HttpOptions): Server {
   const log = async (req: IncomingMessage, res: ServerResponse, url: URL, { client, trader }: Caller): Promise<Reply> => {
     const from = cursor(url);
     if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
-    if (trader === undefined && !openLog) return no("not signed in", "only traders can read the log of this market: take a name first");
+    if (trader === undefined && !openLog) return no("not signed in", ONLY_TRADERS);
     if (trader !== undefined) market.see(trader);
     if (!market.knows(from)) return no("other log", "this server has another log: start again from 0");
     if (isFar(from)) {
@@ -286,9 +294,12 @@ export function createMarketServer(o: HttpOptions): Server {
       })
       .then(async (r) => {
         try {
-          const text = Buffer.from(JSON.stringify(r.body));
+          const known = r.again === true ? packed.get(r.body) : undefined;
+          const text = known?.text ?? Buffer.from(JSON.stringify(r.body));
           const later: Record<string, string> = r.status === 429 || r.status === 503 ? { "retry-after": "1" } : {};
-          send(req, res, r.status, JSON_TYPE, text, text.length > 1_000 && wantsZip(req) ? await pack(text) : undefined, later);
+          const small = known?.small ?? (text.length > 1_000 && wantsZip(req) ? await pack(text) : undefined);
+          if (r.again === true && small !== undefined) packed.set(r.body, { text, small });
+          send(req, res, r.status, JSON_TYPE, text, small, later);
         } finally {
           r.sent?.();
         }
@@ -310,6 +321,7 @@ export function createMarketServer(o: HttpOptions): Server {
   return server;
 }
 
+const ONLY_TRADERS = "only traders can read the log of this market: take a name first";
 const NEEDS_TOKEN = "send the token that /api/join gave you";
 const fields = (x: unknown): { readonly [name: string]: unknown } => Object(x) as { [name: string]: unknown };
 
