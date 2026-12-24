@@ -218,3 +218,47 @@ describe.runIf(posix)("a system that allows few open files", () => {
     expect((await serve(dir)).printed()).toContain("events recovered");
   }, 90_000);
 });
+
+describe("a machine of a cluster (D83 to D85)", () => {
+  const run = (cli: string, ...args: string[]) => spawnSync(process.execPath, [join(root, `dist/cli/${cli}.js`), ...args], { encoding: "utf8", env, timeout: 30_000 });
+
+  it("has files of its own that nobody overwrites, and starts only with the right ones", async () => {
+    const out = join(root, "keys");
+    const ports = [await freePort(), await freePort(), await freePort()];
+    const init = run("cluster", "init", "--nodes", ports.map((p) => `127.0.0.1:${p}`).join(), "--out", out);
+    expect([init.status, readdirSync(out).sort()]).toEqual([0, ["1", "2", "3", "operator"]]);
+    const file = join(out, "1/cluster.json");
+    if (posix) expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(init.stdout).not.toContain((JSON.parse(readFileSync(file, "utf8")) as { keys: Record<string, string[]> }).keys["2"]?.[0]);
+    expect(run("cluster", "init", "--nodes", "a:1,b:1,c:1", "--out", out).stderr).toContain("is not empty");
+    expect(run("cluster", "init", "--nodes", "a:1,b:1").stderr).toContain("a cluster has three machines");
+
+    const dir = newDir();
+    const port = await freePort();
+    const p = spawn(process.execPath, [program, "--cluster", file, "--dir", dir, "--first", "--no-house", "--port", String(port)], { env });
+    running.add(p);
+    let printed = "";
+    p.stdout.on("data", (d) => (printed += d));
+    await expect.poll(() => printed, { timeout: 20_000 }).toContain("machine 1 of");
+    const config = join(out, "operator/cluster.json");
+    const state = run("cluster", "state", "--config", config);
+    expect([state.status, state.stdout]).toEqual([1, expect.stringMatching(/machine 1: follower[\s\S]*machine 2: NO ANSWER[\s\S]*NO LEADER/)]);
+    // Alone it can't lead, whatever the operator says.
+    for (const more of [[], ["--alone"]]) expect(run("cluster", "lead", "1", "--config", config, ...more).stdout).toContain("machine 1 does not lead");
+    await stop(p, "SIGTERM");
+
+    // Nothing else opens this market, and it is not opened as something else.
+    for (const [cli, ...args] of [["serve", "--dir", dir], ["recover", dir], ["simulate", "--dir", dir]] as const) {
+      const r = run(cli, ...args);
+      expect([cli, r.status, r.stderr]).toEqual([cli, 2, expect.stringContaining("belongs to a cluster of three machines")]);
+    }
+    expect(run("serve", "--cluster", file, "--dir", dir, "--first").stderr).toContain("is in a cluster already");
+    expect(run("serve", "--cluster", join(out, "2/cluster.json"), "--dir", dir).stderr).toContain("belongs to machine 1");
+    expect(run("serve", "--cluster", config, "--dir", dir).stderr).toContain("the file of the operator's program");
+    expect(run("serve", "--cluster", file, "--dir", dir, "--durability", "none").stderr).toContain("can only be per-event");
+    if (posix) {
+      chmodSync(file, 0o644);
+      expect(run("serve", "--cluster", file, "--dir", dir).stderr).toContain("other users of this computer can read");
+    }
+  });
+});
