@@ -290,6 +290,44 @@ describe("a new machine", () => {
 });
 
 describe("a machine that was far behind", () => {
+  /** Many orders, and machine 3 hears of them only now and then. */
+  const uneven = (until: (one: Machine, last: Machine) => boolean): [Machine, Machine] => {
+    const [one, two, last] = three(4);
+    for (let k = 0; k < 200 && !until(one, last); k++) {
+      one.order(k % 2 ? "Asha" : "Ravi", buy(90 + (k % 5), 1, { ref: `r${k}` }));
+      two.ask(one);
+      two.ask(one);
+      if (k % 5 === 0) last.follow(one);
+    }
+    if (!until(one, last)) throw new Error("this never came about");
+    return [one, last];
+  };
+
+  it("stays in the cluster if its own journal begins later than the one of the leader (B39)", () => {
+    const base = (m: Machine): number => Number(/"i":(\d+)/.exec(m.fs.read(`${M}/${JOURNAL_NAME}`) as string)?.[1]);
+    const [one, last] = uneven((a, b) => base(b) > base(a));
+    expect(last.member.take(one.member.answer(last.member.askLog()) as LogPiece)).toBe("again");
+    expect(last.member.quarantined()).toBeUndefined();
+    last.follow(one);
+    expect(last.events()).toEqual(one.events());
+  });
+
+  it("takes events only up to one that was changed on its way, and asks for it again", () => {
+    const [one, two, last] = three(4);
+    for (let k = 0; k < 60; k++) {
+      one.order(k % 2 ? "Asha" : "Ravi", buy(90 + (k % 5), 1, { ref: `r${k}` }));
+      two.ask(one);
+      two.ask(one);
+    }
+    const before = last.ledger.last();
+    const piece = one.member.answer(last.member.askLog());
+    if (piece.what !== "piece" || piece.lines === undefined) throw new Error("no piece");
+    const lines = piece.lines.map((l, k) => (k === 7 ? l.replace('"qty":1', '"qty":2') : l));
+    expect([last.member.take({ ...piece, lines }), last.said.at(-1), last.ledger.last()]).toEqual(["log", "bad event", before + 7]);
+    last.follow(one);
+    expect(last.events()).toEqual(one.events());
+  });
+
   it("may vote while it takes events from the leader, but not lead (B42)", () => {
     const [one, two, last] = three(4);
     for (let k = 0; k < 60; k++) {
