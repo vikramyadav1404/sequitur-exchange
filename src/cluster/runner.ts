@@ -111,7 +111,7 @@ export class Runner {
         gone?.removeEventListener("abort", end);
         done();
       };
-      const timer = setTimeout(end, ms);
+      const timer = setTimeout(end, Math.max(0, ms));
       this.sleeping.add(end);
       gone?.addEventListener("abort", end);
     });

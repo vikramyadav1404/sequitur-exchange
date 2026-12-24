@@ -196,7 +196,9 @@ describe("the key file", () => {
     const m = openMarket(fs);
     join(m, "Asha");
     m.submit(ASHA, buy(90, 1));
+    m.submit(HOUSE.maker, buy(80, 1)); // its orders have no claim, but they are not from an older version either
     for (const market of [m, openMarket(fs)] as Market[]) for (const name of ["Asha", "Ravi"]) expect(market.who(oldToken(name))).toBeUndefined();
+    expect(keyFile(fs)).not.toContain("oldTokensUntil");
   });
 
   it("a power cut at any moment of a first command leaves a name with one owner", () => {

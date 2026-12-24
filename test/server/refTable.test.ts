@@ -2,10 +2,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParticipantId } from "../../src/domain/types.js";
+import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { PARTS, RefHash, RefTable } from "../../src/server/refTable.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { buy, join, ManualClock, openMarket } from "../support/server.js";
+import { buy, DIR, join, ManualClock, openMarket } from "../support/server.js";
 
 afterEach(() => void vi.restoreAllMocks());
 
@@ -78,11 +79,13 @@ describe("a market that is opened again", () => {
     const { who: asha } = join(m, "Asha");
     const { who: ravi } = join(m, "Ravi");
     const sent: [ParticipantId, object, boolean, number][] = [];
+    let orders = 0; // each one has a number, with a ref or without one
     const send = (who: ParticipantId, body: object, operator = false) => {
       clock.ms += 1_000;
       const r = m.submit(who, body, operator);
       if (!r.ok) throw new Error(r.error);
-      sent.push([who, body, operator, r.value]);
+      if ((body as { type: string }).type.startsWith("New")) orders++;
+      if ("ref" in body) sent.push([who, body, operator, r.value]);
     };
     const check = () => {
       const last = m.last();
@@ -94,16 +97,21 @@ describe("a market that is opened again", () => {
         expect(m.submit(who, { ...body, extra: 1 }, operator)).toMatchObject({ ok: false, why: "used" });
       }
       expect([m.last(), m.refs().refs]).toEqual([last, sent.length]);
+      clock.ms += 10_000;
+      expect(m.prepare(asha, buy(1, 1))).toMatchObject({ ok: true, value: { command: { orderId: orders + 1 } } });
     };
     for (let round = 0; round < 4; round++) {
       for (const who of [asha, ravi]) {
         const own = m.last();
         send(who, buy(90 + round, 5, { ref: `new-${who}-${round}` }));
-        const orderId = sent.filter(([, body]) => (body as { type: string }).type.startsWith("New")).length;
+        const orderId = orders;
         send(who, { type: "Amend", orderId, newQty: 3, ref: `amend-${who}-${round}` });
+        send(who, { type: "Amend", orderId, newPrice: Number.MAX_SAFE_INTEGER, ref: `far-${who}-${round}` }); // too long a number for the short way
         // Orders that never have an owner in the book: nobody sells for so little, and from the second round on that many lots are refused.
         send(who, { type: "NewFOK", side: "Buy", price: 1, qty: 1, ref: `fok-${who}-${round}` });
         send(who, buy(90 + round, 1_000, { ref: `large-${who}-${round}` }));
+        send(who, buy(80, 1));
+        send(who, buy(80, 1, { postOnly: true, ref: `post-${who}-${round}` })); // the short way leaves these, too
         if (round % 2 === 0) send(who, { type: "Cancel", orderId, ref: `cancel-${who}-${round}` });
         expect(m.last()).toBeGreaterThan(own);
       }
@@ -113,5 +121,18 @@ describe("a market that is opened again", () => {
       m = openMarket(fs, clock);
       check();
     }
+  });
+
+  it("opens also if somebody has once cancelled an order that never was: such a ref belongs to nobody", () => {
+    const fs = new MemoryFileSystem();
+    const { who } = join(openMarket(fs), "Asha"); // the server itself refuses this, but other programs write logs as well
+    const log = DurableExchange.open(fs, DIR, new ManualClock(), { durability: { kind: "per-event" } });
+    log.submit({ type: "NewLimit", orderId: 1, participant: who, side: "Buy", price: 90, qty: 5 } as never, "r1" as never);
+    for (const [ref, more] of [["r2", { type: "Cancel" }], ["r3", { type: "Amend", newPrice: Number.MAX_SAFE_INTEGER }]] as const) log.submit({ orderId: 99, ...more } as never, ref as never);
+    const m = openMarket(fs);
+    expect([m.last(), m.refs().refs]).toEqual([4, 3]);
+    expect(m.submit(who, buy(90, 5, { ref: "r1" }))).toEqual({ ok: true, value: 2 });
+    for (const ref of ["r2", "r3"]) expect(m.submit(who, buy(91, 1, { ref }))).toMatchObject({ ok: true }); // free for her
+    expect(m.last()).toBe(6);
   });
 });

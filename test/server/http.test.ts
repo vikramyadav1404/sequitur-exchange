@@ -3,21 +3,22 @@
 import { once } from "node:events";
 import { connect, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Desk } from "../../src/server/desk.js";
 import { createMarketServer } from "../../src/server/http.js";
 import { RECENT } from "../../src/server/history.js";
 import { HOUSE, type Market } from "../../src/server/market.js";
-import { crcOf, type JoinReply, type LogReply, type OrderReply, type Problem, type StatusReply } from "../../src/server/protocol.js";
+import { crcOf, type ClusterStatus, type JoinReply, type LogReply, type OrderReply, type Problem, type StatusReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { buy, openMarket, sell } from "../support/server.js";
+import { buy, join, openMarket, sell } from "../support/server.js";
 
 const PAGE = `<!doctype html><title>page</title>${"<p>text</p>".repeat(200)}`;
 const JSON_TYPE = { "content-type": "application/json" };
 let stop: (() => void) | undefined;
 afterEach(() => stop?.());
 
-async function start(limits: { waitMs?: number; maxWaiting?: number } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[]; damages: string[] }> {
+async function start(limits: { waitMs?: number; maxWaiting?: number; cluster?: () => ClusterStatus; desk?: Desk } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[]; damages: string[] }> {
   const fs = new MemoryFileSystem();
   const market = openMarket(fs);
   const errors: unknown[] = [];
@@ -88,6 +89,36 @@ describe("the server", () => {
     expect(await c.order(order)).toMatchObject({ seq: 2, last: 3, lines: { length: 1 } }); // and what is new since then
     expect(await c.order({ ...order, qty: 6 })).toEqual({ why: "used", error: "this ref belongs to another command" });
     expect(market.last()).toBe(3);
+  });
+
+  it("says how far the market is, and what its machine does if it is one of a cluster (D83)", async () => {
+    const status = async (base: string): Promise<unknown> => (await fetch(`${base}/api/status`)).json();
+    expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0 });
+    stop?.();
+    const cluster = { machine: 2, role: "follower", leader: 1, term: 3 } as const;
+    expect(await status((await start({ cluster: () => cluster })).base)).toEqual({ market: "sequitur", last: 1, online: 0, cluster });
+  });
+
+  it("hands a request to its desk with everything that proves who has sent it: in a cluster the leader looks at that itself (B41)", async () => {
+    const calls: unknown[][] = [];
+    const desk: Desk = {
+      submit: async (...said) => (calls.push(["submit", ...said]), { ok: false, why: "not confirmed", error: "send it again" }),
+      join: async (...said) => (calls.push(["join", ...said]), { ok: false, why: "no leader", error: "nobody leads" }),
+      revoke: async (...said) => (calls.push(["revoke", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
+    };
+    const { market, base } = await start({ desk });
+    const { token } = join(market, "Asha");
+    const post = async (path: string, body: object, more: object = {}): Promise<unknown[]> => {
+      const res = await fetch(`${base}${path}`, { method: "POST", headers: { ...JSON_TYPE, authorization: `Bearer ${token}`, ...more }, body: JSON.stringify(body) });
+      return [res.status, await res.json(), calls.splice(0)];
+    };
+    const [order, key] = [buy(90, 1, { ref: "r1" }), { "x-operator": "op-key" }];
+    const [again, askAgain, nobody] = [{ why: "not confirmed", error: "send it again" }, { why: "not confirmed", error: "ask again" }, { why: "no leader", error: "nobody leads" }];
+    expect(await post("/api/orders", order)).toEqual([503, again, [["submit", "Asha", order, { token, operator: false }]]]);
+    expect(await post("/api/orders", order, key)).toEqual([503, again, [["submit", "Asha", order, { token, operator: true }]]]);
+    expect(await post("/api/join", { name: "Ravi", token: "old" })).toEqual([503, nobody, [["join", "Ravi", "old"]]]);
+    expect(await post("/api/revoke", {})).toEqual([503, askAgain, [["revoke", "Asha", { token, operator: false }]]]);
+    expect(await post("/api/revoke", { name: "Ravi" }, key)).toEqual([503, askAgain, [["revoke", "Ravi", { token, operator: true }]]]);
   });
 
   it("a client that has everything waits, and gets the next event as soon as it happens", async () => {

@@ -1,0 +1,72 @@
+// Machines of a cluster (D83 to D85) with real connections, in one process. Whatever a test opens here is closed when the test ends.
+
+import { randomBytes } from "node:crypto";
+import { createServer, type AddressInfo } from "node:net";
+import { expect, onTestFinished } from "vitest";
+import { newCluster, type ClusterConfig } from "../../src/cluster/config.js";
+import { listenForPeers, PeerLinks } from "../../src/cluster/link.js";
+import { MarketLedger } from "../../src/cluster/marketLedger.js";
+import { Member, NODES, type NodeNr } from "../../src/cluster/member.js";
+import { Runner, type LeadReply } from "../../src/cluster/runner.js";
+import type { ParticipantId } from "../../src/domain/types.js";
+import { MemoryFileSystem } from "../../src/storage/fs.js";
+
+export const asha = "Asha" as ParticipantId;
+
+const freePort = (): Promise<number> => new Promise((done) => {
+  const s = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = s.address() as AddressInfo;
+    s.close(() => done(port));
+  });
+});
+
+export async function cluster() {
+  const ports = await Promise.all(NODES.map(freePort));
+  const all = newCluster(ports.map((port) => ({ host: "127.0.0.1", port })), (n) => randomBytes(n).toString("hex"));
+  const errors: unknown[] = [];
+  const said: string[] = [];
+  const disks = NODES.map(() => new MemoryFileSystem());
+  const start = (nr: NodeNr, first = false) => {
+    const fs = disks[nr - 1] as MemoryFileSystem;
+    const clock = { now: () => Date.now() };
+    const ledger = MarketLedger.open({ fs, dir: "m", clock, makeKey: () => randomBytes(32).toString("hex") });
+    const config = all[nr] as ClusterConfig;
+    const member = Member.open({ fs, dir: "m", ledger, node: nr, cluster: config.cluster, makeId: () => randomBytes(4).toString("hex"), first });
+    const runner = new Runner({ config, member, ledger, clock, onError: (e) => errors.push(e), say: (what) => said.push(`${nr} ${what}`) });
+    runner.start();
+    onTestFinished(() => runner.close());
+    return { runner, member, ledger, market: ledger.market };
+  };
+  const operator = new PeerLinks(all["operator"] as ClusterConfig);
+  onTestFinished(() => operator.close());
+  const lead = (n: NodeNr, alone = false) => operator.ask(n, "/lead", { alone }, 20_000) as Promise<LeadReply>;
+  /** All three at work, and machine 1 leads. */
+  const three = async () => {
+    const machines = [start(1, true), start(2), start(3)] as const;
+    await expect.poll(() => lead(1, true).then((r) => r.ready), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => machines.map((m) => m.member.state().role), { timeout: 10_000 }).toEqual(["leader", "follower", "follower"]);
+    return machines;
+  };
+  /** Speak to the others as machine `nr`, without its program. */
+  const as = (nr: NodeNr): PeerLinks => {
+    const links = new PeerLinks(all[nr] as ClusterConfig);
+    onTestFinished(() => links.close());
+    return links;
+  };
+  /** Answer the others as machine `nr`, without its program. An error is an answer, too: it says that it was no question. */
+  const play = async (nr: NodeNr, answer: (q: never, path: string) => unknown): Promise<void> => {
+    const config = all[nr] as ClusterConfig;
+    const server = listenForPeers(config, async (_, path, body) => answer(body as never, path), () => {});
+    onTestFinished(() => (server.close(), server.closeAllConnections()));
+    await new Promise<void>((done, fail) => server.once("error", fail).listen(config.nodes[nr].port, "127.0.0.1", done));
+  };
+  return { all, errors, said, disks, start, operator, lead, three, as, play };
+}
+export type Running = ReturnType<Awaited<ReturnType<typeof cluster>>["start"]>;
+
+/** Asha's token, and what she needs to send commands. */
+export const signIn = async (m: Running) => {
+  const joined = await m.runner.desk.join("Asha", undefined);
+  if (!joined.ok) throw new Error(joined.error);
+  return { token: joined.value.token, operator: false };
+};

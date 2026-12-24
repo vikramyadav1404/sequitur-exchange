@@ -2,74 +2,19 @@
 // Real processes with networks and disks of their own were tried by hand; docs/cluster.md says how.
 
 import { randomBytes } from "node:crypto";
-import { createServer, type AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
-import { newCluster, type ClusterConfig } from "../../src/cluster/config.js";
-import { listenForPeers, PeerLinks } from "../../src/cluster/link.js";
+import { describe, expect, it } from "vitest";
+import type { ClusterConfig } from "../../src/cluster/config.js";
+import { listenForPeers } from "../../src/cluster/link.js";
 import { MarketLedger } from "../../src/cluster/marketLedger.js";
-import { Member, NODES, type NodeNr, type Question, type State } from "../../src/cluster/member.js";
-import { Runner, type LeadReply } from "../../src/cluster/runner.js";
+import { Member, type Question, type State } from "../../src/cluster/member.js";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
+import { asha, cluster, signIn } from "../support/cluster.js";
 import { buy } from "../support/server.js";
-
-const asha = "Asha" as ParticipantId;
-const open: (() => void)[] = [];
-afterEach(() => open.splice(0).forEach((f) => f()));
-
-const freePort = (): Promise<number> => new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => {
-    const { port } = s.address() as AddressInfo;
-    s.close(() => done(port));
-  });
-});
-
-async function cluster() {
-  const ports = await Promise.all(NODES.map(freePort));
-  const all = newCluster(ports.map((port) => ({ host: "127.0.0.1", port })), (n) => randomBytes(n).toString("hex"));
-  const errors: unknown[] = [];
-  const said: string[] = [];
-  const disks = NODES.map(() => new MemoryFileSystem());
-  const start = (nr: NodeNr, first = false) => {
-    const fs = disks[nr - 1] as MemoryFileSystem;
-    const clock = { now: () => Date.now() };
-    const ledger = MarketLedger.open({ fs, dir: "m", clock, makeKey: () => randomBytes(32).toString("hex") });
-    const config = all[nr] as ClusterConfig;
-    const member = Member.open({ fs, dir: "m", ledger, node: nr, cluster: config.cluster, makeId: () => randomBytes(4).toString("hex"), first });
-    const runner = new Runner({ config, member, ledger, clock, onError: (e) => errors.push(e), say: (what) => said.push(`${nr} ${what}`) });
-    runner.start();
-    open.push(() => runner.close());
-    return { runner, member, ledger, market: ledger.market };
-  };
-  const operator = new PeerLinks(all["operator"] as ClusterConfig);
-  open.push(() => operator.close());
-  const lead = (n: NodeNr, alone = false) => operator.ask(n, "/lead", { alone }, 20_000) as Promise<LeadReply>;
-  /** All three at work, and machine 1 leads. */
-  const three = async () => {
-    const machines = [start(1, true), start(2), start(3)] as const;
-    await expect.poll(() => lead(1, true).then((r) => r.ready), { timeout: 10_000 }).toBe(true);
-    await expect.poll(() => machines.map((m) => m.member.state().role), { timeout: 10_000 }).toEqual(["leader", "follower", "follower"]);
-    return machines;
-  };
-  /** Speak to the others as machine `nr`, without its program. */
-  const as = (nr: NodeNr): PeerLinks => {
-    const links = new PeerLinks(all[nr] as ClusterConfig);
-    open.push(() => links.close());
-    return links;
-  };
-  return { all, errors, said, disks, start, operator, lead, three, as };
-}
-type Machine = ReturnType<Awaited<ReturnType<typeof cluster>>["start"]>;
-/** Asha's token, and what she needs to send commands. */
-const asha1 = async (m: Machine) => {
-  const joined = await m.runner.desk.join("Asha", undefined);
-  if (!joined.ok) throw new Error(joined.error);
-  return { token: joined.value.token, operator: false };
-};
 
 describe("three machines with real connections", () => {
   it("begin, take orders at every machine, change the leader, and refuse what is not allowed", async () => {
-    const { all, errors, start, operator, lead } = await cluster();
+    const { errors, start, operator, lead, as } = await cluster();
     const [one, two, last] = [start(1, true), start(2), start(3)];
     expect(await lead(2, true)).toMatchObject({ leader: false, why: [expect.stringContaining("is new")] });
     await expect.poll(() => lead(1, true).then((r) => r.ready || r.why), { timeout: 10_000 }).toEqual(expect.anything());
@@ -90,8 +35,7 @@ describe("three machines with real connections", () => {
     expect(await two.runner.desk.submit("Ravi" as ParticipantId, buy(100, 1, { ref: "x" }), proof)).toMatchObject({ ok: false, why: "not signed in" });
 
     // Only the operator can ask for a leader, nobody can speak for another machine, and only questions are questions.
-    const links = new PeerLinks(all["2"] as ClusterConfig);
-    open.push(() => links.close());
+    const links = as(2);
     const hello = two.member.hello();
     await expect(links.ask(1, "/lead", {}, 2_000)).rejects.toThrow("nothing at this address");
     await expect(links.ask(1, "/member", { ...hello, from: 3, what: "who" }, 2_000)).rejects.toThrow("not a question of this machine");
@@ -123,7 +67,7 @@ describe("a machine at work", () => {
     expect(await lead(2, true)).toMatchObject({ leader: false, ready: false, why: [expect.stringContaining("both others have to answer, and to say that they are new")] });
     // Machine 3 was away while something happened. The others have more, and say so.
     last.runner.close();
-    const proof = await asha1(one);
+    const proof = await signIn(one);
     expect((await one.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     one.runner.close();
     two.runner.close();
@@ -142,7 +86,7 @@ describe("a machine at work", () => {
     const { lead, three, start } = await cluster();
     const [one, , last] = await three();
     last.runner.close();
-    const proof = await asha1(one);
+    const proof = await signIn(one);
     expect((await one.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     const behind = start(3);
     behind.member.lose();
@@ -167,7 +111,7 @@ describe("a machine at work", () => {
     silent.listen((all["2"] as ClusterConfig).nodes[2].port, "127.0.0.1");
     expect(await lead(1, true).then((r) => r.leader)).toBe(true);
     await expect.poll(() => last.member.state().role, { timeout: 10_000 }).toBe("follower");
-    const proof = await asha1(one);
+    const proof = await signIn(one);
     await expect.poll(() => [one.market.last(), one.member.committedTo()], { timeout: 5_000 }).toEqual([1, one.member.lastEntry().i]);
     const at = one.member.lastEntry();
     const question = () => ({ ...two.hello(), term: 1, what: "entries", nr: "n", at, commit: one.member.committedTo(), joined: true });
@@ -205,7 +149,7 @@ describe("a machine at work", () => {
   it("takes back a name's tokens everywhere, whoever is asked, and lets nobody do that for somebody else", async () => {
     const { three } = await cluster();
     const [one, two, last] = await three();
-    const proof = await asha1(two);
+    const proof = await signIn(two);
     expect((await two.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     const ravi = await last.runner.desk.join("Ravi", undefined);
     const stranger = { token: ravi.ok ? ravi.value.token : "", operator: false };
@@ -224,7 +168,7 @@ describe("a machine at work", () => {
   it("ends if its disk fails, and tells nobody that something is confirmed", async () => {
     const { three, errors, disks } = await cluster();
     const [one] = await three();
-    const proof = await asha1(one);
+    const proof = await signIn(one);
     (disks[0] as MemoryFileSystem).failNextFsync = true;
     const answer = one.runner.desk.submit(asha, buy(100, 1), proof).then((a) => a.ok, () => "no answer");
     await expect.poll(() => errors.length, { timeout: 3_000 }).toBeGreaterThan(0);
