@@ -949,3 +949,26 @@ within his limit. They are not for somebody who is beyond it, which happens when
 | A version of the rules in the log | the format of the log would change, and both rules would have to be kept in both engines for ever |
 | Go on without a word | a trader was told "refused", and after the update his order is in the book |
 | Always accept an order that makes the position smaller | a sell of 100 against a position of 10 is no reduction |
+
+## D71 - A third market in the tests, written from the rules only
+The two engines, the reference book and the reference auction were written by the same person with the same reading of the rules. B26 was in
+all of them, so no comparison between them could show it. Three more kinds of checks do not depend on what the engines have in common:
+- **A plain market** (`test/model/plainMarket.ts`): the whole market a second time, from SPEC.md and this file. It imports nothing, so not
+  even a type or a constant can be wrong in both. It has one list of orders and counts in bigints. `test/model/plainMarket.test.ts` compares every
+  answer and, every few events, the whole state. A difference is printed as a short list of commands.
+- **From the outside** (`test/model/outside.test.ts`): what anybody can check who sees only commands, answers and the public state. No lot
+  appears or disappears, nobody is passed over, nobody gets beyond a limit, a refused command changes nothing, and **every refusal by the
+  risk gate is right**. That last question had not been asked before B26.
+- **Related markets** (`test/model/related.test.ts`): other names, every price higher, every quantity times 1000, buyers and sellers exchanged,
+  refused commands in between, another clock, a restart after every event. The answers have to be related in the same way. This
+  needs no right answer from anywhere ([metamorphic testing](https://doi.org/10.1145/3143561)).
+- **Another mix of commands** (`src/sim/marketMix.ts`): limits that are lowered in the middle, many traders, narrow and wide books, whole
+  days. The logs of D54 set a limit now and then, but seldom below what somebody has. `npm run ocaml:diff` uses both.
+- **What it can't do**: it is random testing, not a proof. And the plain market was written after the engine and with knowledge of it, so a
+  sentence that is read wrongly in the same way again would still go unnoticed. People who write a program independently from each other tend
+  to make mistakes in the same places ([Knight and Leveson](https://www.cs.washington.edu/homes/leveson/critics.pdf)).
+
+| Rejected | Why |
+|---|---|
+| Only more seeds for the checks that exist | a mistake that both sides have does not show, however many logs there are |
+| The plain market as part of `src/` | nothing in the program may use it, or it is not independent any more |

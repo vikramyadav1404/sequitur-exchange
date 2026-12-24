@@ -1,0 +1,105 @@
+// The engine against a third market that was written from the rules only (D71). MODEL_LOGS=20000 runs more logs than usual.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { marketMix } from "../../src/sim/marketMix.js";
+import { initialState, stepInPlace } from "../../src/engine/engine.js";
+import { valid } from "../../src/sim/commands.js";
+import { Rand } from "../../src/sim/rand.js";
+import { randomCommands } from "../../src/sim/logText.js";
+import { LARGE_EVENTS } from "../../src/sim/largeEvents.js";
+import { orderId, participantId, price, qty, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
+import { checkCommands, engineCommandsArb } from "../gen/commands.js";
+import { firstDifference, mustAgree } from "./compare.js";
+import { PlainMarket, type Json } from "./plainMarket.js";
+
+const LOGS = Number(process.env["MODEL_LOGS"] ?? 400);
+const EVENTS = 200;
+/** Up to 12 small orders and one close, at prices next to each other. */
+function smallAuction(seed: number, more = 0): EngineCommand[] {
+  const rand = new Rand(seed);
+  const near = () => valid(price(rand.int(98, 102)));
+  const orders = Array.from({ length: rand.int(2, 12) }, (_, i): EngineCommand => {
+    const order = { orderId: valid(orderId(i + 1)), participant: valid(participantId(`T${rand.int(1, 6)}`)), side: rand.pick(["Buy", "Sell"] as const), qty: valid(qty(more + rand.int(1, 3))) };
+    return rand.chance(15) ? { type: "NewMarket", ...order } : { type: "NewLimit", ...order, price: near() };
+  });
+  return [{ type: "PhaseChange", to: "AuctionInput", referencePrice: near(), bandPercent: rand.pick([2, 100]) }, ...orders, { type: "PhaseChange", to: "Closed" }];
+}
+
+/** Which rule of D43 finds the price, counted here a third time: volume and imbalance at every price from 1 to 200. */
+function rulesNeeded(commands: readonly EngineCommand[]): "volume" | "imbalance" | "side" | "reference price" {
+  const orders = commands.flatMap((c) => (c.type === "NewMarket" || c.type === "NewLimit" ? [{ side: c.side, qty: c.qty, price: c.type === "NewLimit" ? c.price : undefined }] : []));
+  const prices = [...new Set(orders.flatMap((o) => (o.price === undefined ? [] : [o.price])))];
+  const at = prices.map((p) => {
+    const lots = (side: string, takes: (limit: number) => boolean) => orders.filter((o) => o.side === side && (o.price === undefined || takes(o.price))).reduce((n, o) => n + o.qty, 0);
+    const [demand, supply] = [lots("Buy", (limit) => limit >= p), lots("Sell", (limit) => limit <= p)];
+    return { volume: Math.min(demand, supply), surplus: demand - supply };
+  });
+  const most = at.filter((x) => x.volume === Math.max(...at.map((y) => y.volume)));
+  const even = most.filter((x) => Math.abs(x.surplus) === Math.min(...most.map((y) => Math.abs(y.surplus))));
+  if (most.length === 1) return "volume";
+  if (even.length === 1) return "imbalance";
+  return new Set(even.map((x) => Math.sign(x.surplus))).size === 1 && even[0]?.surplus !== 0 ? "side" : "reference price";
+}
+
+const seeds = Array.from({ length: LOGS }, (_, i) => i + 1);
+
+describe("the plain market", { timeout: 3_600_000 }, () => {
+  it("shares nothing with the program: it imports nothing, and nothing in src/ knows it", () => {
+    const text = readFileSync("test/model/plainMarket.ts", "utf8");
+    expect(text).not.toMatch(/^\s*import\b|\bimport\(|\brequire\(/m);
+    const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
+    expect(files.length).toBeGreaterThan(40);
+    expect(files.filter((f) => readFileSync(`src/${f}`, "utf8").includes("plainMarket"))).toEqual([]);
+  });
+
+  it("gives the same outputs and states as the engine for the random logs of the simulator", () => {
+    for (const seed of seeds) mustAgree(randomCommands(seed, EVENTS), `randomCommands(${seed}, ${EVENTS})`);
+  });
+
+  it("the same for markets that differ more: limits that are lowered, many traders, deep and wide books, whole days", () => {
+    for (const seed of seeds) mustAgree(marketMix(seed, EVENTS), `marketMix(${seed}, ${EVENTS})`);
+  });
+
+  it("the same for thousands of small closing auctions, where many prices trade the same volume", () => {
+    let ties = 0; // auctions in which rule 4 of D43 decides: the same volume and the same imbalance on both sides
+    for (let seed = 1; seed <= LOGS * 20; seed++) {
+      const commands = smallAuction(seed);
+      mustAgree(commands, `smallAuction(${seed})`);
+      if (rulesNeeded(commands) === "reference price") ties++;
+    }
+    expect(ties).toBeGreaterThan(LOGS / 10);
+  });
+
+  it("the same trades in auctions whose totals are above 2^53, where only the volume in the answer is rounded (B28)", () => {
+    for (let seed = 1; seed <= LOGS * 5; seed++) {
+      const commands = smallAuction(seed, Number.MAX_SAFE_INTEGER - 3);
+      const model = new PlainMarket();
+      const wanted = commands.flatMap((c) => model.step(c as unknown as Json));
+      let state = initialState();
+      const given = commands.flatMap((command, i) => {
+        const r = stepInPlace(state, { seq: (i + 1) as SeqNo, ts: 0, command });
+        state = r.state;
+        return r.outputs;
+      });
+      const rounded = JSON.parse(JSON.stringify(wanted, (_key, v: unknown) => (typeof v === "bigint" ? Number(v) : v))) as unknown;
+      expect(given, `smallAuction(${seed}, 2^53 - 4)`).toEqual(rounded);
+    }
+  });
+
+  it("the same with very large quantities, as long as their total is below 2^53", () => {
+    const lots = Math.floor(Number.MAX_SAFE_INTEGER / (EVENTS * 300 * 5));
+    for (const seed of seeds.slice(0, LOGS / 4)) mustAgree(marketMix(seed, EVENTS, lots), `marketMix(${seed}, ${EVENTS}, ${lots})`);
+  });
+
+  it("the same for the commands of the property tests, which are made as short as possible if they differ (property)", () => {
+    checkCommands<EngineCommand>(engineCommandsArb(80, true), (commands) => {
+      const d = firstDifference(commands, 1);
+      if (d !== undefined) throw new Error(`event ${d.event}, ${d.what}: engine ${d.engine}, model ${d.model}`);
+    });
+  });
+
+  it("the same for one event with many outputs", () => {
+    for (const [name, make] of Object.entries(LARGE_EVENTS)) mustAgree(make(60), name);
+  });
+});

@@ -2,12 +2,15 @@
 // OCaml, so it takes part in `npm run ocaml:diff`, not here. Here a changed TypeScript engine plays the other one.
 
 import { describe, expect, it } from "vitest";
+import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { encodeEvent, encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { canonicalReplay } from "../../src/replay/canonical.js";
-import { checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
+import { limitsFor } from "../../src/risk/riskGate.js";
+import { checkMix, checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
 import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
+import { marketMix } from "../../src/sim/marketMix.js";
 import { Rand } from "../../src/sim/rand.js";
-import { LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand } from "../../src/domain/types.js";
+import { LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
 import { amend, buy, cancel, fokBuy, iocSell, marketBuy, must, postBuy, sell, withStp } from "../support/builders.js";
 
 const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
@@ -34,6 +37,33 @@ function inV1(c: EngineCommand): EngineCommand {
   const { postOnly: _postOnly, ...limit } = rest;
   return { ...limit, participant: LEGACY_PARTICIPANT };
 }
+
+describe("the other mix of commands", () => {
+  const mixes = () => seeds.slice(0, 100).map((seed) => marketMix(seed, 200));
+
+  it("the same seed gives the same commands, and many of its limits are below what somebody already has", () => {
+    expect(marketMix(5, 200)).toEqual(mixes()[4]);
+    expect(new Set(mixes().map((c) => JSON.stringify(c))).size).toBe(100);
+    expect(new Set(mixes().flat().map((c) => c.type))).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange"]));
+    const lowered = mixes().filter((commands) => {
+      let state = initialState();
+      return commands.some((command, i) => {
+        state = stepInPlace(state, { seq: (i + 1) as SeqNo, ts: 0, command }).state;
+        const { risk } = state;
+        return [...risk.positions].some(([who, lots]) => Math.abs(lots) > (limitsFor(risk.config, who).maxAbsPosition ?? Infinity));
+      });
+    });
+    expect(lowered.length).toBeGreaterThan(50);
+  });
+
+  it("a mistake of the other engine is found in it, too", () => {
+    expect(checkMix(3, 60, canonicalReplay)).toBeUndefined();
+    const wrong = (text: string, every: number) => canonicalReplay(text, every).replace(/"reason":"risk: position limit"/g, '"reason":"none"');
+    const found = seeds.slice(0, 40).flatMap((seed) => checkMix(seed, 60, wrong) ?? []);
+    expect(found.length).toBeGreaterThan(5);
+    expect(Math.min(...found.map((r) => r.commands?.length ?? Infinity))).toBeLessThanOrEqual(2);
+  });
+});
 
 describe("random logs", () => {
   it("the same seed gives the same log, another seed another one", () => {

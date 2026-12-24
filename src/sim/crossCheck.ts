@@ -4,6 +4,7 @@ import type { EngineCommand, SeqNo } from "../domain/types.js";
 import { encodeEvent } from "../log/eventLog.js";
 import { canonicalReplay } from "../replay/canonical.js";
 import { randomCommands, randomLog } from "./logText.js";
+import { marketMix } from "./marketMix.js";
 import { shrinkList } from "./shrink.js";
 
 /** Replays a log text and returns what it printed, with the state hash after every `every`-th event. */
@@ -35,7 +36,16 @@ export type SeedResult = Difference & {
 /** Compare both engines on the random log of one seed. */
 export function checkSeed(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
   const commands = randomCommands(seed, events);
-  const text = randomLog(seed, commands);
+  return check(commands, randomLog(seed, commands), other);
+}
+
+/** The same for the other mix of commands (D71), in a log as our own writer makes it. */
+export function checkMix(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
+  const commands = marketMix(seed, events);
+  return check(commands, plainLog(commands), other);
+}
+
+function check(commands: readonly EngineCommand[], text: string, other: OtherEngine): SeedResult | undefined {
   const difference = compareReplays(text, other);
   if (difference === undefined) return undefined;
   const differs = (cs: readonly EngineCommand[]) => compareReplays(plainLog(cs), other) !== undefined;

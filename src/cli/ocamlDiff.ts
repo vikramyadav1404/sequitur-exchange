@@ -2,14 +2,14 @@
 //    or: npm run ocaml:diff -- <log>                                       only this log
 // Replays every log with this engine and with the OCaml one (ocaml/), there once with the real order book and once
 // with the reference book, and compares what they print, byte for byte (D54). By default 200 logs from seed 1 with
-// 200 events each, and then a few events with very many outputs (D65). Exit code 1 if anything differs. Needs OCaml: see
-// docs/ocaml.md.
+// 200 events each, from both mixes of random commands (D71), and then a few events with very many outputs (D65).
+// Exit code 1 if anything differs. Needs OCaml: see docs/ocaml.md.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { checkMix, checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
 import { LARGE_EVENTS } from "../sim/largeEvents.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { fail, intFlag, parseArgs } from "./args.js";
@@ -42,6 +42,8 @@ const ocaml =
     return r.stdout; // after a damaged record the exit code is 1, but everything before it is printed
   };
 const ENGINES = [["real", ocaml()], ["reference", ocaml("--reference")]] as const;
+const MIXES = [["", checkSeed], [", the other mix", checkMix]] as const;
+const CHECKS = MIXES.flatMap(([mix, checkOne]) => ENGINES.map(([book, engine]) => [mix, checkOne, book, engine] as const));
 
 let failed = 0;
 function report(what: string, book: string, d: Difference): void {
@@ -73,10 +75,10 @@ try {
     } else console.log(`${SAMPLE}: all ${saved.length} saved checkpoint(s) match`);
 
     for (let seed = start; seed < start + logs; seed++) {
-      for (const [book, engine] of ENGINES) {
-        const r = checkSeed(seed, events, engine);
+      for (const [mix, checkOne, book, engine] of CHECKS) {
+        const r = checkOne(seed, events, engine);
         if (r === undefined) continue;
-        report(`seed ${seed}`, book, r);
+        report(`seed ${seed}${mix}`, book, r);
         if (r.commands === undefined) console.log("the same commands written by our own log writer give no difference: it is about how a record is written");
         else console.log(`shortest list of commands found that still differs (${r.commands.length} of ${events}):\n${r.commands.map((c) => `  ${JSON.stringify(c)}`).join("\n")}`);
         console.log(`run it again: npm run ocaml:diff -- --logs 1 --seed ${seed} --events ${events}`);

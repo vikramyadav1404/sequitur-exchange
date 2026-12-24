@@ -218,6 +218,21 @@ comparison itself.
 | O5 | An engine that forgets one rule is found, and the commands are shrunk to the ones that show it | `test/sim/crossCheck.test.ts` > "finds an engine that forgets one rule, and shrinks the commands to the ones it needs" |
 | O6 | A log that is not damaged is valid to the end and gives back its commands, in every version and spelling | `test/sim/crossCheck.test.ts` > "a log that is not damaged is valid to the end and gives back its commands, in every version and spelling" |
 
+## Checks that do not depend on the engine (D71)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| X1 | A second market, written from the rules and with exact integers, gives the same answers and states | `test/model/plainMarket.test.ts` > "the same for markets that differ more: limits that are lowered, many traders, deep and wide books, whole days" |
+| X2 | It shares no code with the program | `test/model/plainMarket.test.ts` > "shares nothing with the program: it imports nothing, and nothing in src/ knows it" |
+| X3 | The same for small auctions, where every rule for a tie is needed (D43) | `test/model/plainMarket.test.ts` > "the same for thousands of small closing auctions, where many prices trade the same volume" |
+| X4 | No lot is lost, nobody with priority is passed over, nobody gets beyond a limit, and every refusal is right | `test/model/outside.test.ts` > "no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s" |
+| X5 | Names of traders and numbers of orders decide nothing | `test/model/related.test.ts` > "names of traders and numbers of orders change nothing but themselves, even if later orders have smaller numbers" |
+| X6 | Continuous trading treats buyers and sellers alike | `test/model/related.test.ts` > "buyers and sellers exchanged, and the prices turned over: continuous trading knows no side that is better" |
+| X7 | Only differences of prices and proportions of quantities matter there | `test/model/related.test.ts` > "every quantity and every limit times 1000" |
+| X8 | A refused command changes nothing for the ones after it | `test/model/related.test.ts` > "commands that are refused in between change nothing for the others, and every order can be sent twice" |
+| X9 | The time and the reference of a command decide nothing | `test/model/related.test.ts` > "the time and the reference of a command change nothing" |
+| X10 | A market that is written down and read again after every event goes on in the same way (D40) | `test/model/related.test.ts` > "a market that is written down and read again after every event goes on in the same way" |
+
 ## Model rules (TLA+, D51)
 
 Checked by TLC in every reachable state of the model, within its bounds (`npm run tla`).

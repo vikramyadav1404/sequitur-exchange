@@ -85,6 +85,7 @@ valid.
 - **Random logs** (`src/sim/logText.ts`): one seed gives one log with every type of command, risk limits and whole
   auctions; with small numbers, or with prices and quantities close to 2^53; with records of version 1, 2 and 3;
   some spelled in an unusual way (`1.0`, `10e-1`, `"\u0042uy"`, other field order).
+- **Another mix** (`src/sim/marketMix.ts`, D71): limits that are lowered in the middle, few or many traders, narrow and wide books.
 - **Damage**: half of the random logs are cut off, have a flipped bit, a wrong value, a field that is written
   twice, or records that are missing, repeated or swapped. Both engines must stop at the same byte.
 

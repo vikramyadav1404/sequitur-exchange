@@ -327,7 +327,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
   than at 101, so D43 says 101. The engine took 100. OCaml took 101.
 - **Root cause**: demand and supply were added up as numbers. 2^53 and 2^53 + 1 are the same number after rounding, so there seemed to be a
   tie. That totals are rounded was known (D54), but not that a decision depends on one. The reference of the auction had the same sums.
-- **Fix**: both count in bigints. The volume in the answer is still a number, and rounded up there; the price and the trades are not.
+- **Fix**: both count in bigints. The volume in the answer is still a number and can be rounded; the price and the trades are not.
 - **Covered by**: `test/auction/uncross.test.ts` (U12, and random auctions with orders close to 2^53 - 1).
 
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
