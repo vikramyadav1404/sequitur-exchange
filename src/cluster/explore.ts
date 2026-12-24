@@ -39,9 +39,15 @@ class Lines implements Ledger {
   line(seq: number): string {
     return this.all()[seq - 1] as string;
   }
+  lines(first: number, n: number): string[] {
+    return this.all().slice(first - 1, first - 1 + n);
+  }
   apply(line: string): void {
     this.fs.append(`${DIR}/log`, `${line}\n`);
     this.fs.fsync(`${DIR}/log`);
+  }
+  applyAll(lines: readonly string[]): void {
+    for (const line of lines) this.apply(line);
   }
   note(): void {}
   notes(): string {

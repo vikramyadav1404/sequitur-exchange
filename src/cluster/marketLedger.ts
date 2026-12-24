@@ -33,10 +33,20 @@ export class MarketLedger implements Ledger {
   line(seq: number): string {
     return this.market.lineOf(seq);
   }
+  lines(first: number, n: number): string[] {
+    return n === 0 ? [] : this.market.linesOf(first, n);
+  }
   apply(line: string): void {
     const event = parseEventLine(line);
     if (!event.ok) throw new Error(`a committed event can't be read: ${event.error}`);
     this.market.apply(event.value);
+  }
+  applyAll(lines: readonly string[]): void {
+    this.market.applyAll(lines.map((line) => {
+      const event = parseEventLine(line);
+      if (!event.ok) throw new Error(`a committed event can't be read: ${event.error}`);
+      return event.value;
+    }));
   }
   note(line: string): void {
     this.market.acceptName(line);

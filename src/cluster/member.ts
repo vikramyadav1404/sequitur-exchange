@@ -19,6 +19,7 @@
 
 import type { Result } from "../domain/types.js";
 import { err, ok } from "../domain/types.js";
+import { isRecord } from "../log/eventLog.js";
 import { joinPath, writeWhole, type FileSystem } from "../storage/fs.js";
 import { encodeEntry, follows, Journal, parseEntry, type Base, type Entry, type Kind, type Place } from "./journal.js";
 
@@ -34,8 +35,12 @@ export interface Ledger {
   last(): number;
   /** Event `seq`, as it is in the log. */
   line(seq: number): string;
+  /** At most `n` events from `first` on. */
+  lines(first: number, n: number): string[];
   /** The next event. It is durable when this returns. */
   apply(line: string): void;
+  /** The next ones. All of them are durable when this returns, but not one after the other. */
+  applyAll(lines: readonly string[]): void;
   /** A line for `names.key`. The same one can come again after a restart. */
   note(line: string): void;
   /** Everything that notes have made, for a new machine, and the other way round. */
@@ -390,9 +395,8 @@ export class Member {
     // Somebody can be ahead of a new leader that has not applied everything yet. Then there is nothing to say against it now.
     const isPart = q.after === 0 || q.after > ledger.last() || ledger.line(q.after) === q.line;
     const base = this.journal.base();
-    const lines: string[] = [];
     // Not beyond the base: what comes there is in the journal, with its terms.
-    if (isPart) for (let seq = q.after + 1; seq <= base.seq && lines.length < LOG_PIECE; seq++) lines.push(ledger.line(seq));
+    const lines = isPart ? ledger.lines(q.after + 1, Math.max(0, Math.min(LOG_PIECE, base.seq - q.after))) : [];
     return { ...this.hello(), what: "piece", nr: q.nr, lines: isPart ? lines : undefined, base, notes: ledger.notes(), check: ledger.check() };
   }
 
@@ -502,13 +506,12 @@ export class Member {
   private takeLog({ lines, base, notes, from, check }: LogPiece): "again" | "log" {
     const { ledger } = this.o;
     if (lines === undefined) return this.quarantine(`the log of machine ${from} does not have event ${ledger.last()} of this machine, or it has another one there`);
-    for (const line of lines) {
-      const e = parseEntry(encodeEntry({ i: 1, t: 1, kind: "event", text: line }));
-      if (!e.ok || e.value.seq !== ledger.last() + 1) {
-        this.o.say?.("bad event", { from, behind: ledger.last(), why: e.ok ? `it is event ${e.value.seq}` : e.error });
-        return "log";
-      }
-      ledger.apply(line);
+    // A changed one is noticed by its checksum. What comes before it is good.
+    const bad = lines.findIndex((line, k) => !isRecord(line, ledger.last() + 1 + k));
+    ledger.applyAll(bad === -1 ? lines : lines.slice(0, bad));
+    if (bad !== -1) {
+      this.o.say?.("bad event", { from, behind: ledger.last() });
+      return "log";
     }
     if (check !== undefined) this.compare(check, from);
     if (this.saved.quarantine !== undefined) return "again";

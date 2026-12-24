@@ -1216,7 +1216,7 @@ The machines decide together what is confirmed, so nobody else may take part. TL
 - **A search over the real code** goes through every order of steps within small bounds (`explore.ts`). It found in seconds what 20,000 runs had not (B40).
 - **A TLA+ model** has every message by itself, late, doubled or lost (docs/tla.md).
 - **New machines get events and not a snapshot.** They run all of them and compare the state, so nothing has to be believed. A snapshot would save about a second for a million
-  events, and the log has to be there anyway.
+  events, and the log has to be there anyway. A piece of them gets one fsync at its end: the machine does not count before it has all, and nobody hears of them earlier.
 - **A machine that differs is not repaired.** It stops, because nobody knows why it differs.
 - **A damaged journal is never cut** where something was complete: the machine may have promised it. Cutting there is how other systems have lost confirmed data
   (Alagappan and others, 2018). Only a write that a crash has cut short is dropped, and nobody was told of that.

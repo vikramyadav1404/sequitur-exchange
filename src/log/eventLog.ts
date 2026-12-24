@@ -153,6 +153,8 @@ export type Durability = { readonly kind: "none" } | { readonly kind: "per-event
  */
 export class FileLogWriter implements LogWriter {
   private sinceSync = 0;
+  private waits = false;
+  private readonly held: string[] = []; // lines of `together` that are not in the file yet
   constructor(
     private readonly path: string,
     private readonly fs: FileSystem = nodeFs,
@@ -165,14 +167,30 @@ export class FileLogWriter implements LogWriter {
   }
   append(event: SequencedEvent): void {
     const line = encodeEvent(event);
-    this.fs.append(this.path, `${line}\n`, this.end?.length);
+    if (this.waits) this.held.push(`${line}\n`);
+    else this.fs.append(this.path, `${line}\n`, this.end?.length);
     if (this.end !== undefined) this.end = afterRecord(this.end, line);
     this.sinceSync++;
+    if (this.waits) return;
     if (this.durability.kind === "per-event" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
+  }
+  /** Everything that `work` appends is one write with one fsync at its end, whatever the policy is. Only for events that nobody hears of before that. */
+  together<T>(work: () => T): T {
+    this.waits = true;
+    try {
+      return work();
+    } finally {
+      this.waits = false;
+      this.flush();
+    }
   }
   /** fsync now if anything was appended since the last fsync. */
   flush(): void {
     if (this.sinceSync === 0) return;
+    if (this.held.length > 0) {
+      const text = this.held.splice(0).join("");
+      this.fs.append(this.path, text, this.end === undefined ? undefined : this.end.length - text.length);
+    }
     this.fs.fsync(this.path);
     this.sinceSync = 0;
   }

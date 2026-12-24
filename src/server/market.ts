@@ -341,15 +341,24 @@ export class Market {
 
   /** The next event of a cluster, which is committed. It is durable and applied when this returns (D83). */
   apply(event: SequencedEvent): void {
-    this.write(() => {
-      this.exchange.take(event);
-      this.took(event);
-    });
+    this.applyAll([event]);
+  }
+  /** The same for many, which are durable together at the end. */
+  applyAll(events: readonly SequencedEvent[]): void {
+    this.write(() =>
+      this.exchange.takeAll(() => {
+        const last = events.at(-1)?.seq ?? 0;
+        for (const event of events) {
+          this.exchange.take(event);
+          this.took(event, last);
+        }
+      }),
+    );
     this.wakeAll();
   }
 
   /** The event is in the log and applied. */
-  private took(event: SequencedEvent): void {
+  private took(event: SequencedEvent, last: number = event.seq): void {
     const { command } = event;
     if ("orderId" in command) this.commands.nextId = Math.max(this.commands.nextId, command.orderId + 1);
     const { book } = this.exchange.current();
@@ -357,7 +366,9 @@ export class Market {
     if (who !== undefined) this.taken.set(who.toLowerCase(), Infinity); // for good, also after a restart
     this.history.add(encodeEvent(event));
     if (event.ref !== undefined) this.commands.add(who ?? OPERATOR, event.ref, event.seq);
-    if (event.seq % checkEvery(book.idCount()) === 0) this.check();
+    // Of many events that come together only the newest hash is of use: nobody asks for the others.
+    const every = checkEvery(book.idCount());
+    if (event.seq % every === 0 && event.seq + every > last) this.check();
   }
 
   /** What `names.key` needs before the first command of this trader is in the log; undefined if it is there. */
@@ -551,6 +562,9 @@ export class Market {
   /** Event `seq` as it is in the log. */
   lineOf(seq: number): string {
     return this.history.lines(seq, 1)[0] as string;
+  }
+  linesOf(first: number, n: number): string[] {
+    return this.history.lines(first, n);
   }
   stateNow(): EngineState {
     return this.exchange.current();

@@ -71,6 +71,11 @@ export class DurableExchange {
     });
   }
 
+  /** Many of them, with one fsync at the end (D86): for a machine that gets old events from another one and does not count before it has them. */
+  takeAll(work: () => void): void {
+    this.unlessStopped(() => this.writer.together(work));
+  }
+
   /** The event is in the log now. */
   private follow(event: SequencedEvent): { event: SequencedEvent; outputs: Output[] } {
     const r = stepInPlace(this.state, event);
