@@ -561,3 +561,29 @@ fixed order. The older tests notice all of these.
 | `recovery.ts` | a second reading of the log more often than needed | it takes longer and comes to the same state |
 | `uncross.ts` | `<` or `<=` in `least`, `greatest` and `size` | two equal numbers: either one is right |
 | `uncross.ts` | the sorting of the limits left out | the engine gives them sorted; `uncross` does not take that for granted |
+
+### Names, limits and settings (D75 to D77): `names.ts`, `limits.ts`, `strictJson.ts`, `config.ts`, `membership.ts`
+
+These five files were tested with changes in every line. The other files of the server were tested the other way round: 33 protections were taken out, one
+at a time, among them every fix from B31 to B36.
+
+What was found and is covered now:
+- the limit for all connections together could be left out: in the test one client had them all, and his own limit was reached first;
+- a claim that was in the file already did not have to be written again when the name got a new owner. After a restart the old token would have been good;
+- the counters did not have to forget anybody, so new clients would have shared one budget for ever;
+- a place in the line for long answers could end before the answer was packed. No test failed, but a measurement did not fit. Now one does.
+
+Remaining, **equivalent** or only about memory and speed:
+| Where | Mutant | Why |
+|---|---|---|
+| `names.ts` | everything about `forget` | it only frees memory: a token brings its claim back in any case |
+| `names.ts` | read the first line of the file as a claim, too | a key is no JSON object |
+| `names.ts` | another text for a part of a token that is missing | then there are not four parts |
+| `names.ts` | `keep` writes the claim every time | the market asks for it only once for each name |
+| `names.ts` | a claim from an older version is not "kept" | then it is written once more |
+| `limits.ts` | look for clients to forget at every request | slower |
+| `limits.ts` | keep a counter at 0 | memory |
+| `limits.ts` | parts of the patterns for addresses | the texts that they would let through are no addresses |
+| `config.ts` | the longer explanation in a message | a text |
+| `membership.ts` | send `token: undefined` | JSON leaves it out |
+| `membership.ts` | ask a second time with the same token | the answer is the same |
