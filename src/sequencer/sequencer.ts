@@ -41,8 +41,14 @@ export class Sequencer {
     const ts = this.clock.now();
     if (!Number.isSafeInteger(ts)) throw new Error(`clock returned a non-integer time: ${ts}`);
     const event: SequencedEvent = { seq: (this.lastSeq + 1) as SeqNo, ts, ...(ref === undefined ? {} : { ref }), command };
+    this.take(event);
+    return event;
+  }
+
+  /** The next event, which has its number and its time already. */
+  take(event: SequencedEvent): void {
+    if (event.seq !== this.lastSeq + 1) throw new Error(`event ${event.seq} can't come after event ${this.lastSeq}`);
     this.log.append(event); // log first: an event exists only once it is durable
     this.lastSeq = event.seq;
-    return event;
   }
 }

@@ -37,15 +37,20 @@ export function loadKey(fs: FileSystem, dir: string, make: () => string): string
 
 /** A new key, in place of the old one with all of its claims: every token of this market is worthless then. */
 export function newKey(fs: FileSystem, dir: string, make: () => string): string {
-  const path = joinPath(dir, KEY_NAME);
   const key = make();
+  replaceNames(fs, dir, key);
+  return key;
+}
+
+/** The whole file, from another machine of the same cluster (D85), or a new key. */
+export function replaceNames(fs: FileSystem, dir: string, text: string): void {
+  const path = joinPath(dir, KEY_NAME);
   const part = `${path}.part`; // renamed when it is complete, so a power cut can't leave half a key
   fs.create(part);
-  fs.append(part, key);
+  fs.append(part, text);
   fs.fsync(part);
   fs.rename(part, path);
   fs.fsyncDir(dir);
-  return key;
 }
 
 /** Compare two secrets without telling by the time it takes how much of them is equal. */
@@ -61,6 +66,8 @@ type Said = { readonly name: ParticipantId; readonly claim: number; readonly mad
 
 export type NamesOptions = {
   readonly now?: () => number;
+  /** A whole number from 1 up to, but not including, `below`. Nobody may be able to guess it; only a simulation brings its own. */
+  readonly random?: (below: number) => number;
   /** Write a line behind the key, durably. */
   readonly save?: (line: string) => void;
 };
@@ -70,22 +77,25 @@ export class Names {
   private readonly claims = new Map<string, Claim>();
   private oldUntil = 0;
   private readonly now: () => number;
+  private readonly random: (below: number) => number;
   private readonly save: (line: string) => void;
 
   constructor(
     private readonly key: string,
-    { now = Date.now, save = () => {} }: NamesOptions = {},
+    { now = Date.now, save = () => {}, random = (below) => randomInt(1, below) }: NamesOptions = {},
   ) {
+    this.random = random;
     this.now = now;
     this.save = save;
   }
 
   /** The names of a market directory. `used`: the ones with a command in the log. */
-  static open(fs: FileSystem, dir: string, make: () => string, used: Iterable<ParticipantId>, now: () => number): Names {
+  static open(fs: FileSystem, dir: string, make: () => string, used: Iterable<ParticipantId>, now: () => number, random?: (below: number) => number): Names {
     const key = loadKey(fs, dir, make);
     const path = joinPath(dir, KEY_NAME);
     const names = new Names(key, {
       now,
+      ...(random === undefined ? {} : { random }),
       save: (line) => {
         fs.append(path, `\n${line}`);
         fs.fsync(path);
@@ -117,24 +127,44 @@ export class Names {
   /** Somebody takes this name now. Tokens of an earlier claim are worthless from here on. */
   claim(name: ParticipantId): void {
     const kept = this.claims.get(name.toLowerCase())?.kept === true;
-    this.set(name, randomInt(1, 2 ** 48 - 1), kept);
+    this.set(name, this.random(2 ** 48 - 1), kept);
   }
 
   /** Before the first command of this name gets into the log: from then on the name is his for good, also after a restart. */
   keep(name: ParticipantId): void {
     const claim = this.claims.get(name.toLowerCase());
     if (claim?.kept === true) return;
-    this.set(name, claim?.number ?? randomInt(1, 2 ** 48 - 1), true);
+    this.set(name, claim?.number ?? this.random(2 ** 48 - 1), true);
+  }
+
+  /** What `keep` would write for this name; undefined if it is there already. For a cluster, where all machines have to write it (D85). */
+  lineToKeep(name: ParticipantId): string | undefined {
+    const claim = this.claims.get(name.toLowerCase());
+    return claim?.kept === true ? undefined : JSON.stringify({ name, claim: claim?.number ?? this.random(2 ** 48 - 1) });
+  }
+  /** What `revoke` would write. */
+  lineToRevoke(name: ParticipantId): string {
+    return JSON.stringify({ name, claim: this.random(2 ** 48 - 1) });
+  }
+  /** Such a line, once it is certain that every machine will have it. */
+  accept(line: string): void {
+    this.save(line);
+    this.take(line);
   }
 
   /** Make every token of this name worthless, also after a restart. */
   revoke(name: ParticipantId): void {
-    this.set(name, randomInt(1, 2 ** 48 - 1), true);
+    this.set(name, this.random(2 ** 48 - 1), true);
   }
 
   private set(name: ParticipantId, number: number, kept: boolean): void {
     if (kept) this.save(JSON.stringify({ name, claim: number }));
     this.claims.set(name.toLowerCase(), { number, kept });
+  }
+
+  /** The names whose claims are in the file, in lower case. */
+  kept(): string[] {
+    return [...this.claims].flatMap(([name, c]) => (c.kept ? [name] : []));
   }
 
   /** Nobody has this name (in lower case) any more. */

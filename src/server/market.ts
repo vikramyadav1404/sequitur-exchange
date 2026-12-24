@@ -17,9 +17,10 @@ import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Dur
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, type RecoverOptions } from "../storage/recovery.js";
 import type { QuickRecord } from "../log/quickRecord.js";
+import type { EngineState } from "../engine/engine.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, type SequencedEvent } from "../domain/types.js";
+import { participantId, ref, type EngineCommand, type OrderId, type ParticipantId, type PhaseName, type Ref, type SequencedEvent } from "../domain/types.js";
 import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
@@ -65,7 +66,7 @@ const NOBODYS: readonly ParticipantId[] = [LEGACY_PARTICIPANT, HOUSE.maker, HOUS
 const isNobody = (name: ParticipantId): boolean => NOBODYS.some((n) => n.toLowerCase() === name.toLowerCase());
 
 /** The first event of a new market: risk limits, so that one trader can't spoil it for the others (D32). */
-const LIMITS = {
+export const LIMITS = {
   type: "ConfigSet",
   config: {
     collarTicks: 20,
@@ -83,13 +84,28 @@ export type MarketOptions = {
   readonly durability?: Durability; // default: every event is on the disk before it is answered
   readonly snapshotEvery?: number;
   readonly snapshotGrowth?: number; // D69
+  /** This is the market of one machine of a cluster: events and names come from the leader, and nothing is written here by itself (D83). */
+  readonly inCluster?: boolean;
+  /** Only for a simulation: see `NamesOptions`. */
+  readonly random?: (below: number) => number;
 };
+
+/** A command that may be written into the log, with the place of an earlier one that was the same, if there was one. */
+export type Prepared = { readonly known: number } | { readonly command: EngineCommand; readonly ref: Ref | undefined; readonly sender: string; readonly newId: boolean };
+/** What the leader of a cluster has written down, and what is not in the market yet. */
+export type Ahead = { readonly nextId: number; find(sender: string, ref: string): { readonly seq: number; readonly command: EngineCommand } | undefined };
 
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
 const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet"];
 /** All operators together count as one more sender. No trader can have this name. */
 const OPERATOR = "";
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+
+/** Would `body` give this command? A new order has got its orderId and participant from the server. */
+function isSame(first: EngineCommand, body: Record<string, unknown>): boolean {
+  const again = parseCommand("participant" in first ? { orderId: first.orderId, participant: first.participant, ...body } : body);
+  return again.ok && JSON.stringify(again.value) === JSON.stringify(first);
+}
 
 /** What has to be known about the commands in the log, collected while recovery goes through it. */
 class Commands {
@@ -158,6 +174,7 @@ export class Market {
   private telling: NodeJS.Timeout | undefined;
   private start: StateReply | undefined;
   private closed = false;
+  private openNames: ((used: readonly ParticipantId[]) => Names) | undefined;
   private failed = false;
 
   /** Recover the market in `dir`, or start a new one there. */
@@ -176,15 +193,19 @@ export class Market {
     };
     const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
-    const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now());
+    const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
     const market = new Market(exchange, names, o.clock, history, commands);
-    if (market.last() === 0) market.submit(HOUSE.maker, LIMITS, true);
+    if (o.inCluster === true) {
+      market.openNames = (used) => Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
+      market.reserveKept();
+    }
+    if (market.last() === 0 && o.inCluster !== true) market.submit(HOUSE.maker, LIMITS, true);
     return market;
   }
 
   private constructor(
     private readonly exchange: DurableExchange,
-    private readonly names: Names,
+    private names: Names,
     private readonly clock: Clock,
     private readonly history: History,
     private readonly commands: Commands,
@@ -225,12 +246,17 @@ export class Market {
 
   /** Make all tokens of a name worthless, for example because one was stolen, and give a new one to whoever asked for this. */
   revoke(who: ParticipantId): Answer<JoinReply> {
-    // Orders are under the name as its owner writes it, and the operator may write it differently.
-    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase()) ?? who;
-    if (isNobody(name) || !this.taken.has(name.toLowerCase())) return refuse("bad request", "nobody has this name");
+    const name = this.nameFor(who);
+    if (name === undefined) return refuse("bad request", "nobody has this name");
     this.write(() => this.names.revoke(name));
     this.wakeAll(); // whoever waits with an old token is told now
     return { ok: true, value: { participant: name, token: this.names.token(name) } };
+  }
+
+  /** Orders are under the name as its owner writes it, and the operator may write it differently. Undefined if nobody has it. */
+  private nameFor(who: ParticipantId): ParticipantId | undefined {
+    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase()) ?? who;
+    return isNobody(name) || !this.taken.has(name.toLowerCase()) ? undefined : name;
   }
 
   /** Is the owner of a good token really the one who has the name? If nobody has it, he has it from now on. */
@@ -299,6 +325,75 @@ export class Market {
    * answer is the seq of the first one, whatever has changed since then (D59).
    */
   submit(who: ParticipantId, sent: unknown, operator = false): Answer<number> {
+    const p = this.prepare(who, sent, operator);
+    if (!p.ok) return p;
+    if ("known" in p.value) return { ok: true, value: p.value.known };
+    const { command, ref: own } = p.value;
+    const seq = this.write(() => {
+      if ("participant" in command && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) this.names.keep(who);
+      const { event } = this.exchange.submit(command, own);
+      this.took(event);
+      return event.seq;
+    });
+    this.wakeAll();
+    return { ok: true, value: seq };
+  }
+
+  /** The next event of a cluster, which is committed. It is durable and applied when this returns (D83). */
+  apply(event: SequencedEvent): void {
+    this.write(() => {
+      this.exchange.take(event);
+      this.took(event);
+    });
+    this.wakeAll();
+  }
+
+  /** The event is in the log and applied. */
+  private took(event: SequencedEvent): void {
+    const { command } = event;
+    if ("orderId" in command) this.commands.nextId = Math.max(this.commands.nextId, command.orderId + 1);
+    const { book } = this.exchange.current();
+    const who = "participant" in command ? command.participant : "orderId" in command ? book.ownerOf(command.orderId) : undefined;
+    if (who !== undefined) this.taken.set(who.toLowerCase(), Infinity); // for good, also after a restart
+    this.history.add(encodeEvent(event));
+    if (event.ref !== undefined) this.commands.add(who ?? OPERATOR, event.ref, event.seq);
+    if (event.seq % checkEvery(book.idCount()) === 0) this.check();
+  }
+
+  /** What `names.key` needs before the first command of this trader is in the log; undefined if it is there. */
+  lineToKeep(who: ParticipantId): string | undefined {
+    return isNobody(who) ? undefined : this.names.lineToKeep(who);
+  }
+  /** What makes all tokens of a name worthless, and the name as its owner writes it. */
+  lineToRevoke(who: ParticipantId): Answer<{ readonly name: ParticipantId; readonly line: string }> {
+    const name = this.nameFor(who);
+    return name === undefined ? refuse("bad request", "nobody has this name") : { ok: true, value: { name, line: this.names.lineToRevoke(name) } };
+  }
+  /** Such a line, once it is committed. */
+  acceptName(line: string): void {
+    this.write(() => this.names.accept(line));
+    this.reserveKept();
+    this.wakeAll();
+  }
+  /** The file with the names has become another one (D85). */
+  readNames(): void {
+    if (this.openNames !== undefined) this.names = this.openNames([...this.exchange.current().book.participants()].filter((name) => !isNobody(name)));
+    this.reserveKept();
+  }
+  /** In a cluster a name with a claim in the file is taken for good: a new claim for it would only be on one machine. */
+  private reserveKept(): void {
+    for (const name of this.names.kept()) this.taken.set(name, Infinity);
+  }
+  /** A new token for somebody who has proved who he is. */
+  tokenFor(name: ParticipantId): JoinReply {
+    return { participant: name, token: this.names.token(name) };
+  }
+
+  /**
+   * Check a command, as `submit` does, but write nothing. `ahead`: what is on its way into the log. A command that is there already is
+   * `known` with the place that it will have.
+   */
+  prepare(who: ParticipantId, sent: unknown, operator = false, ahead?: Ahead): Answer<Prepared> {
     if (this.closed) return refuse("stopped", "the server is closing");
     if (!isObject(sent)) return refuse("bad request", "a command is a JSON object");
     const { ref: given, ...body } = sent;
@@ -308,15 +403,17 @@ export class Market {
     if (isControl && !operator) return refuse("not allowed", "only the operator of this server can do this");
     const sender = isControl ? OPERATOR : who;
     const before = own === undefined ? undefined : this.commands.find(sender, own.value, (seq) => this.isFrom(seq, sender, own.value));
+    const flying = own === undefined ? undefined : ahead?.find(sender, own.value);
+    if (flying !== undefined) return isSame(flying.command, body) ? { ok: true, value: { known: flying.seq } } : refuse("used", "this ref belongs to another command");
     // This comes before the limit and everything else that can refuse: the sender must not be told "refused" about a
     // command that is in the log.
-    if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: before } : refuse("used", "this ref belongs to another command");
+    if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: { known: before } } : refuse("used", "this ref belongs to another command");
 
     if (!this.withinLimit(who)) return refuse("too fast", `at most ${PER_SECOND} commands a second`);
     let raw: Record<string, unknown> = body;
     if (NEW_ORDERS.includes(body["type"])) {
       if ("orderId" in body || "participant" in body) return refuse("bad request", "the server gives a new order its orderId and participant");
-      raw = { ...body, orderId: this.commands.nextId, participant: who };
+      raw = { ...body, orderId: ahead?.nextId ?? this.commands.nextId, participant: who };
     } else if (!isControl && "orderId" in body) {
       const owner = this.exchange.current().book.ownerOf(body["orderId"] as OrderId);
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
@@ -324,20 +421,7 @@ export class Market {
     }
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
-    const seq = this.write(() => {
-      if (!isControl && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) {
-        this.names.keep(who);
-        this.taken.set(who.toLowerCase(), Infinity);
-      }
-      const { event } = this.exchange.submit(command.value, own?.value);
-      if (raw !== body) this.commands.nextId++;
-      this.history.add(encodeEvent(event));
-      if (own !== undefined) this.commands.add(sender, own.value, event.seq);
-      if (event.seq % checkEvery(this.exchange.current().book.idCount()) === 0) this.check();
-      return event.seq;
-    });
-    this.wakeAll();
-    return { ok: true, value: seq };
+    return { ok: true, value: { command: command.value, ref: own?.value, sender, newId: raw !== body } };
   }
 
   /**
@@ -373,6 +457,11 @@ export class Market {
     return (by ?? OPERATOR) === sender;
   }
 
+  /** The number of the next new order. */
+  nextId(): number {
+    return this.commands.nextId;
+  }
+
   /** What the refs need in memory. */
   refs(): { readonly refs: number; readonly bytes: number } {
     return this.commands.size();
@@ -381,10 +470,7 @@ export class Market {
   /** Is event `seq` what somebody gets who sends `body`? A new order has got its orderId and participant from the server. */
   private isCommand(seq: number, body: Record<string, unknown>): boolean {
     const event = parseEventLine(this.history.lines(seq, 1)[0] as string);
-    if (!event.ok) return false;
-    const first = event.value.command;
-    const again = parseCommand("participant" in first ? { orderId: first.orderId, participant: first.participant, ...body } : body);
-    return again.ok && JSON.stringify(again.value) === JSON.stringify(first);
+    return event.ok && isSame(event.value.command, body);
   }
 
   private withinLimit(who: ParticipantId): boolean {
@@ -458,6 +544,22 @@ export class Market {
 
   private wakeAll(): void {
     for (const wake of [...this.sleeping]) wake();
+  }
+
+  // ---------- for the other machines of a cluster ----------
+
+  /** Event `seq` as it is in the log. */
+  lineOf(seq: number): string {
+    return this.history.lines(seq, 1)[0] as string;
+  }
+  stateNow(): EngineState {
+    return this.exchange.current();
+  }
+  newestCheck(): Checkpoint | undefined {
+    return this.checks.at(-1);
+  }
+  checkAt(seq: number): Checkpoint | undefined {
+    return this.checks.find((c) => c.seq === seq);
   }
 
   // ---------- views ----------

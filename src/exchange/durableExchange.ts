@@ -60,18 +60,28 @@ export class DurableExchange {
 
   /** Log first (durable per the policy), then apply. Any error is thrown and stops the exchange. */
   submit(command: EngineCommand, ref?: Ref): { event: SequencedEvent; outputs: Output[] } {
+    return this.unlessStopped(() => this.follow(this.sequencer.sequence(command, ref)));
+  }
+
+  /** An event that has its place and its time already, because another machine has given them to it (D83). It has to be the next one. */
+  take(event: SequencedEvent): Output[] {
     return this.unlessStopped(() => {
-      const event = this.sequencer.sequence(command, ref);
-      const r = stepInPlace(this.state, event);
-      this.state = r.state;
-      this.recovered.watch.see(event);
-      const { snapshotEvery: every, snapshotGrowth: growth = 0 } = this.opts;
-      if (every !== undefined && event.seq % every === 0) {
-        if (event.seq >= this.lastSnapshot * (1 + growth)) this.snapshot();
-        else this.moveMark();
-      }
-      return { event, outputs: r.outputs };
+      this.sequencer.take(event);
+      return this.follow(event).outputs;
     });
+  }
+
+  /** The event is in the log now. */
+  private follow(event: SequencedEvent): { event: SequencedEvent; outputs: Output[] } {
+    const r = stepInPlace(this.state, event);
+    this.state = r.state;
+    this.recovered.watch.see(event);
+    const { snapshotEvery: every, snapshotGrowth: growth = 0 } = this.opts;
+    if (every !== undefined && event.seq % every === 0) {
+      if (event.seq >= this.lastSnapshot * (1 + growth)) this.snapshot();
+      else this.moveMark();
+    }
+    return { event, outputs: r.outputs };
   }
 
   /** Write a snapshot of the current state now. Returns its file name. */

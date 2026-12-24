@@ -76,6 +76,8 @@ const STATUS: Record<Why, number> = {
   damaged: 503,
   full: 503,
   stopped: 503,
+  "no leader": 503,
+  "not confirmed": 503,
 };
 
 export type HttpOptions = {
