@@ -8,6 +8,10 @@ import { readText } from "./support/text.js";
 
 /** These lists stay short, whatever the market does. */
 const SHORT = [
+  "src/cli/cluster.ts: Math.max(0, ...known.map(", // three machines, here and in src/cluster
+  "src/cluster/config.ts: all.push(...(", // the keys of one pair in a file that the operator writes
+  "src/cluster/runner.ts: Math.max(0, ...this.heardFrom.values(",
+  "src/cluster/simulator.ts: Math.max(...this.machines.map(",
   "src/machines/model.ts: Math.max(...m.has",
   "src/machines/model.ts: Math.max(...others(",
   "src/machines/model.ts: Math.max(...w.machines.map(",
