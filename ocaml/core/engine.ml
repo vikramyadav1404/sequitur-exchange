@@ -203,7 +203,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     in
     let state, outputs =
       match command with
-      | Order command -> order_command state command
+      | Order command -> order_command { state with risk = Risk.after_sending state.risk command } command
       | Set_config config -> ({ state with risk = { state.risk with config } }, [])
       | Change_phase change -> change_phase state change ~seq
     in

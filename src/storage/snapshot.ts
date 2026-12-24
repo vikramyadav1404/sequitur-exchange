@@ -82,7 +82,7 @@ export const LARGE = 1 << 16;
  * The rules that this version answers by, as the number of the decision that has changed them last. A snapshot with it was made by a
  * version with the same answers (D73).
  */
-export const RULES = 70;
+export const RULES = 74;
 
 /**
  * Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). With `rules` it is

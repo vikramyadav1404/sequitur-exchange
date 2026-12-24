@@ -330,6 +330,23 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: both count in bigints. The volume in the answer is still a number and can be rounded; the price and the trades are not.
 - **Covered by**: `test/auction/uncross.test.ts` (U12, and random auctions with orders close to 2^53 - 1).
 
+## B29 - REAL: a position above 2^53 lots was rounded, and could be wrong for ever after
+- **Found by**: the review of the numbers after B27 and B28. It was written down as a limitation (D54) until somebody asked what it can do.
+- **Counterexample**: alice, without a limit, sells 2^53 - 1 lots three times and buys all of them back but 2. The engine says that she has
+  nothing. Then her limit is set to 2, and she may sell 1 more. OCaml says -2 and refuses that, and from the third trade on both
+  engines had different state hashes.
+- **Root cause**: a position is a JavaScript number, and nothing stopped it from leaving the range where these are exact.
+- **Fix**: whoever has no limit has the largest one that can be set, 2^53 - 1, in both engines (D74).
+- **Covered by**: `test/risk/riskGate.test.ts` (R10), `test/model/plainMarket.test.ts` (quantities close to 2^53 - 1),
+  `test/storage/otherRules.test.ts` with a market of the older version.
+
+## B30 - REAL: profit and average entry were rounded for large trades
+- **Found by**: the same review.
+- **Counterexample**: 94,906,267 lots bought at 1 and sold at 94,906,268: a profit of 9,007,199,515,875,289, shown as ...288.
+- **Root cause**: a price times lots can be above 2^53 long before a position is. The file said "no floats anywhere".
+- **Fix**: bigints in `src/projection/positions.ts`. This is a report beside the engine; no decision depended on it.
+- **Covered by**: `test/projection/projections.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

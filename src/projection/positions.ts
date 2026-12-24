@@ -1,5 +1,5 @@
 // POSITIONS + PnL PROJECTION (D35). Pure: a fold over (events, outputs), so it can be rebuilt from
-// the log alone (replay the log, then fold). No floats anywhere.
+// the log alone (replay the log, then fold). No floats anywhere: prices times lots can be above 2^53, so they are bigints (B29).
 //
 // Accounting: FIFO lots. Every fill opens lots or closes the oldest open lots of the other direction.
 // - position:        signed lots (+ long, - short)
@@ -15,16 +15,16 @@ import type { Output, ParticipantId, SequencedEvent, Side } from "../domain/type
 
 type Lot = { readonly price: number; qty: number }; // qty > 0; the direction is the position's sign
 
-type Account = { position: number; lots: Lot[]; realised: number };
+type Account = { position: number; lots: Lot[]; realised: bigint };
 
 export type PositionReport = {
   readonly participant: ParticipantId;
   readonly position: number;
-  readonly avgEntry: { readonly num: number; readonly den: number } | null; // num / den ticks, reduced
-  readonly realisedPnl: number; // ticks x lots
+  readonly avgEntry: { readonly num: bigint; readonly den: bigint } | null; // num / den ticks, reduced
+  readonly realisedPnl: bigint; // ticks x lots
 };
 
-const gcd = (a: number, b: number): number => (b === 0 ? Math.abs(a) : gcd(b, a % b));
+const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b)); // of numbers that are not negative
 
 export class PositionProjection {
   private readonly owners = new Owners(); // every accepted order id -> participant
@@ -52,7 +52,7 @@ export class PositionProjection {
   private trade(who: ParticipantId, signed: number, price: number): void {
     let a = this.accounts.get(who);
     if (a === undefined) {
-      a = { position: 0, lots: [], realised: 0 };
+      a = { position: 0, lots: [], realised: 0n };
       this.accounts.set(who, a);
     }
     let left = Math.abs(signed);
@@ -61,7 +61,7 @@ export class PositionProjection {
     while (left > 0 && a.position !== 0 && Math.sign(a.position) !== dir) {
       const lot = a.lots[0] as Lot;
       const q = Math.min(left, lot.qty);
-      a.realised += (a.position > 0 ? price - lot.price : lot.price - price) * q;
+      a.realised += BigInt(a.position > 0 ? price - lot.price : lot.price - price) * BigInt(q);
       lot.qty -= q;
       if (lot.qty === 0) a.lots.shift();
       a.position += dir * q;
@@ -78,10 +78,10 @@ export class PositionProjection {
     return [...this.accounts.entries()]
       .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
       .map(([participant, a]) => {
-        const cost = a.lots.reduce((n, l) => n + l.price * l.qty, 0);
-        const den = Math.abs(a.position);
-        const g = den === 0 ? 1 : gcd(cost, den);
-        return { participant, position: a.position, avgEntry: den === 0 ? null : { num: cost / g, den: den / g }, realisedPnl: a.realised };
+        const cost = a.lots.reduce((n, l) => n + BigInt(l.price) * BigInt(l.qty), 0n);
+        const den = BigInt(Math.abs(a.position));
+        const g = den === 0n ? 1n : gcd(cost, den);
+        return { participant, position: a.position, avgEntry: den === 0n ? null : { num: cost / g, den: den / g }, realisedPnl: a.realised };
       });
   }
 }
@@ -95,6 +95,6 @@ export function projectPositions(events: readonly SequencedEvent[], outputs: rea
 
 /** "+3 @ 301/3 (100.33)" - readable, but the exact value is the fraction. */
 export function showPosition(r: PositionReport): string {
-  const avg = r.avgEntry === null ? "flat" : r.avgEntry.den === 1 ? `@ ${r.avgEntry.num}` : `@ ${r.avgEntry.num}/${r.avgEntry.den}`;
+  const avg = r.avgEntry === null ? "flat" : r.avgEntry.den === 1n ? `@ ${r.avgEntry.num}` : `@ ${r.avgEntry.num}/${r.avgEntry.den}`;
   return `${r.participant}: ${r.position > 0 ? "+" : ""}${r.position} ${avg}, realised ${r.realisedPnl}`;
 }

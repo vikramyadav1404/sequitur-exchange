@@ -24,10 +24,10 @@ const SNAPSHOT = snapshotName(7);
 const contents = (fs: MemoryFileSystem) => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
 
 /** The files of that market, as `change` leaves them. */
-function oldMarket(change: (name: string, text: string) => string | undefined = (_name, text) => text): MemoryFileSystem {
+function oldMarket(change: (name: string, text: string) => string | undefined = (_name, text) => text, from = FIXTURE, snapshot = SNAPSHOT): MemoryFileSystem {
   const fs = new MemoryFileSystem();
-  for (const name of [LOG_NAME, SNAPSHOT]) {
-    const text = change(name, name === LOG_NAME ? readText(`${FIXTURE}/${name}`) : readFileSync(`${FIXTURE}/${name}`, "utf8"));
+  for (const name of [LOG_NAME, snapshot]) {
+    const text = change(name, name === LOG_NAME ? readText(`${from}/${name}`) : readFileSync(`${from}/${name}`, "utf8"));
     if (text === undefined) continue;
     fs.create(`${DIR}/${name}`);
     fs.append(`${DIR}/${name}`, text);
@@ -72,7 +72,7 @@ describe("a market with answers of an older version", () => {
     const r = recover(fs, DIR);
     expect(r.decidedAnew).toEqual({ count: 2, first: [5, 6] });
     expect(recoveryNotes(r)).toEqual([
-      "2 order(s) are accepted now that a version before D70 refuses, the first one in event 5: if it ran this market then, their senders were told otherwise",
+      "2 order(s) get another answer now than from an older version (D70, D74), the first one in event 5: if it ran this market then, their senders were told otherwise",
     ]);
     const old = readSnapshot(oldMarket(), `${DIR}/${SNAPSHOT}`);
     expect(old.ok && old.value.state.book.restingCount()).toBe(1); // only the last order, which was large enough
@@ -161,6 +161,43 @@ describe("a snapshot of a market whose position limit came late", () => {
     old.create(`${DIR}/${snapshotName(3)}`);
     old.append(`${DIR}/${snapshotName(3)}`, now.read(`${DIR}/${snapshotName(3)}`) as string);
     expect(() => recover(old, DIR)).toThrow(OtherRulesError);
+  });
+});
+
+// test/fixtures/market-before-d74 was made by the version before D74. Alice has sold 2^53 - 1 lots there, and then 5 more: event 3, and
+// Bob has bought them: event 4. That version had rounded both positions.
+describe("a market with a position above 2^53 - 1 lots", () => {
+  const older = (change?: (name: string, text: string) => string | undefined) => oldMarket(change, "test/fixtures/market-before-d74", snapshotName(5));
+
+  it("is refused as long as there is a snapshot of it, and nothing is changed", () => {
+    const fs = older();
+    const before = contents(fs);
+    expect(() => recover(fs, DIR)).toThrow(OtherRulesError);
+    expect(() => recover(fs, DIR)).toThrow("gives other answers than the one that ran this market, from event 3 on. No file was changed.\n");
+    expect(contents(fs)).toEqual(before);
+  });
+
+  it("without the snapshot it opens with exact positions, and says which orders are refused now", () => {
+    const r = recover(older((name, text) => (name === LOG_NAME ? text : undefined)), DIR);
+    expect(r.decidedAnew).toEqual({ count: 2, first: [3, 4] });
+    expect(Object.fromEntries(r.state.risk.positions)).toEqual({ alice: -Number.MAX_SAFE_INTEGER, bob: Number.MAX_SAFE_INTEGER });
+  });
+
+  it("a market with so many lots is compared with its log once, and then its snapshot says by which rules it was made", () => {
+    const large = Number.MAX_SAFE_INTEGER;
+    const fs = madeByOld([buy(1, 100, large, "alice"), buy(2, 90, 1, "bob"), cancel(1), buy(3, 100, large, "alice")], []);
+    const open = () => DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" } });
+    expect([open().recovered.compared, open().recovered.compared]).toEqual([true, false]);
+    // With one lot less than that nothing can have been rounded.
+    const few = madeByOld([buy(1, 100, large - 1, "alice"), buy(2, 90, 1, "bob"), cancel(1)], []);
+    expect(recover(few, DIR).compared).toBe(false);
+  });
+
+  it("a snapshot of the version in between is good enough, if only a position limit came late", () => {
+    const fs = madeByOld([buy(1, 100, 5, "alice"), sell(2, 100, 5, "bob"), { type: "ConfigSet", config: { maxAbsPosition: 5 } }, cancel(9)], []);
+    const { state, logEnd } = recover(fs, DIR);
+    writeSnapshot(fs, DIR, state, logEnd.sum, undefined, 70);
+    expect(recover(fs, DIR).compared).toBe(false);
   });
 });
 

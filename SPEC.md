@@ -103,6 +103,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | K13 | Whoever is beyond a limit can come back in steps of any size, and gets no further away (D70) | `test/risk/riskGate.test.ts` > "R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away" |
 | K14 | An amended order counts with its new lots in place of the old ones (D32, D70) | `test/risk/riskGate.test.ts` > "an amended order counts with its new lots and not with its old ones; one that asks for less can still be too much" |
 | K15 | The position limit is exact for every limit up to 2^53 - 1 (D70) | `test/risk/riskGate.test.ts` > "is exact at the largest limit, where the open lots alone are more than a number can hold" |
+| K16 | Whoever has no position limit has the largest one, 2^53 - 1, so every position is exact (D74) | `test/risk/riskGate.test.ts` > "R10. without a limit nobody gets beyond 2^53 - 1 lots, so every position stays exact" |
 
 ## Projection rules (positions and PnL, rebuilt from the log)
 
@@ -114,6 +115,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | P4 | The sum of all positions is always zero (property) | `test/projection/projections.test.ts` > "the sum of all positions is always zero" |
 | P5 | Replay gives the same positions every time; they match the risk gate's positions (property) | `test/projection/projections.test.ts` > "replay gives the same positions every time, and they match the risk gate's positions" |
 | P6 | A rejected duplicate id does not change the id's owner; amend fills count for the amended order's owner | `test/projection/projections.test.ts` > "a rejected duplicate id does not change who owns that id; an amend that trades counts for the amended order's owner" |
+| P7 | Profit and average entry are exact, also where a price times lots is above 2^53 | `test/projection/projections.test.ts` > "is exact also where a price times lots is above 2^53 (B30)" |
 
 ## Durability and recovery rules
 
@@ -170,6 +172,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D49 | Orders that an older version refused and this one accepts are named (D70) | `test/storage/otherRules.test.ts` > "without its snapshots it opens with the right rule, and says which orders have another answer now" |
 | D50 | A snapshot of a market whose position limit came late says by which rules it was made; every other one is written as before (D73) | `test/storage/otherRules.test.ts` > "says by which rules it was made; every other one is written as before (D73)" |
 | D51 | Such a market is compared with its log only once after an update, and again if an older version has run it in between (D73) | `test/storage/otherRules.test.ts` > "is compared with the log only once if an older version has written it" |
+| D52 | A market in which an older version has rounded a position is refused if a snapshot has the old state, and named without one (D74) | `test/storage/otherRules.test.ts` > "without the snapshot it opens with exact positions, and says which orders are refused now" |
 
 ## Simulation rules (D48)
 
@@ -227,6 +230,7 @@ comparison itself.
 | X1 | A second market, written from the rules and with exact integers, gives the same answers and states | `test/model/plainMarket.test.ts` > "the same for markets that differ more: limits that are lowered, many traders, deep and wide books, whole days" |
 | X2 | It shares no code with the program | `test/model/plainMarket.test.ts` > "shares nothing with the program: it imports nothing, and nothing in src/ knows it" |
 | X3 | The same for small auctions, where every rule for a tie is needed (D43) | `test/model/plainMarket.test.ts` > "the same for thousands of small closing auctions, where many prices trade the same volume" |
+| X11 | The same with quantities close to 2^53 - 1, position by position (D74) | `test/model/plainMarket.test.ts` > "the same with quantities close to 2^53 - 1, where traders without a limit reach the largest position there is (D74)" |
 | X4 | No lot is lost, nobody with priority is passed over, nobody gets beyond a limit, and every refusal is right | `test/model/outside.test.ts` > "no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s" |
 | X5 | Names of traders and numbers of orders decide nothing | `test/model/related.test.ts` > "names of traders and numbers of orders change nothing but themselves, even if later orders have smaller numbers" |
 | X6 | Continuous trading treats buyers and sellers alike | `test/model/related.test.ts` > "buyers and sellers exchanged, and the prices turned over: continuous trading knows no side that is better" |

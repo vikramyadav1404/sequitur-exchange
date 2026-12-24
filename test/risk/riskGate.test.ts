@@ -164,6 +164,48 @@ describe("the position limit, both sides of it (D32, D70)", () => {
     `);
   });
 
+  it("R10. without a limit nobody gets beyond 2^53 - 1 lots, so every position stays exact", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(
+      engineStory([
+        sell(1, 100, max, "alice"), buy(2, 100, max, "bob"), sell(3, 100, 1, "alice"), buy(4, 100, 1, "bob"),
+        buy(5, 100, 2, "alice"), sell(6, 100, 2, "bob"), sell(7, 101, 2, "alice"), sell(8, 101, 1, "alice"),
+      ]),
+    ).toMatchInlineSnapshot(`
+      "e1. sell #1 9007199254740991@100 [alice]
+         Accepted #1
+         | ASK 100 | #1:9007199254740991
+         | ---------
+      e2. buy #2 9007199254740991@100 [bob]
+         Accepted #2
+         Fill #1 <- #2 9007199254740991@100
+         | (empty book)
+      e3. sell #3 1@100 [alice]
+         Rejected #3 (risk: position limit)
+         | (empty book)
+      e4. buy #4 1@100 [bob]
+         Rejected #4 (risk: position limit)
+         | (empty book)
+      e5. buy #5 2@100 [alice]
+         Accepted #5
+         | ---------
+         | BID 100 | #5:2
+      e6. sell #6 2@100 [bob]
+         Accepted #6
+         Fill #5 <- #6 2@100
+         | (empty book)
+      e7. sell #7 2@101 [alice]
+         Accepted #7
+         | ASK 101 | #7:2
+         | ---------
+      e8. sell #8 1@101 [alice]
+         Rejected #8 (risk: position limit)
+         | ASK 101 | #7:2
+         | ---------
+      positions [["bob",9007199254740989],["alice",-9007199254740989]] last trade 100"
+    `);
+  });
+
   it("is exactly the sentence of D32 for every position, order and rest around the limit", () => {
     for (let position = -12; position <= 12; position++) {
       for (const open of [0, 1, 4]) {

@@ -4,8 +4,8 @@ import type { PositionReport } from "../../../src/projection/positions.js";
 
 const avg = (r: PositionReport): string => {
   if (r.avgEntry === null) return "flat";
-  if (r.avgEntry.den === 1) return String(r.avgEntry.num);
-  return `${r.avgEntry.num}/${r.avgEntry.den} (${(r.avgEntry.num / r.avgEntry.den).toFixed(2)})`;
+  if (r.avgEntry.den === 1n) return String(r.avgEntry.num);
+  return `${r.avgEntry.num}/${r.avgEntry.den} (${(Number(r.avgEntry.num) / Number(r.avgEntry.den)).toFixed(2)})`;
 };
 
 export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: string }) {
@@ -29,7 +29,7 @@ export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: s
               {r.position}
             </td>
             <td>{avg(r)}</td>
-            <td className={r.realisedPnl > 0 ? "ok-text" : r.realisedPnl < 0 ? "bad-text" : undefined}>{r.realisedPnl}</td>
+            <td className={r.realisedPnl > 0n ? "ok-text" : r.realisedPnl < 0n ? "bad-text" : undefined}>{String(r.realisedPnl)}</td>
           </tr>
         ))}
       </tbody>

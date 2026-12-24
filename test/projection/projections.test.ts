@@ -51,6 +51,17 @@ describe("positions projection (D35)", () => {
     ).toEqual(["alice: +1 @ 104, realised 26", "bob: -4 @ 102, realised 0", "carol: +3 @ 110, realised 0"]);
   });
 
+  it("is exact also where a price times lots is above 2^53 (B30)", () => {
+    const [low, high, lots] = [1, 94_906_268, 94_906_267];
+    // The profit is an odd number above 2^53, so no JavaScript number holds it. The average of the last order is not a whole number.
+    expect(positions([sell(1, low, lots, "bob"), buy(2, low, lots, "alice"), buy(3, high, lots, "bob"), sell(4, high, lots, "alice")])).toEqual([
+      "alice: 0 flat, realised 9007199515875289",
+      "bob: 0 flat, realised -9007199515875289",
+    ]);
+    const largest = Number.MAX_SAFE_INTEGER;
+    expect(positions([sell(1, largest, 1, "bob"), sell(2, largest - 1, 1, "bob"), marketBuy(3, 2, "alice")])[0]).toBe("alice: +2 @ 18014398509481981/2, realised 0");
+  });
+
   it("flips from long to short through zero", () => {
     expect(positions([sell(1, 100, 1, "bob"), buy(2, 100, 1, "alice"), buy(3, 95, 3, "bob"), sell(4, 95, 3, "alice")])).toEqual([
       "alice: -2 @ 95, realised -5",

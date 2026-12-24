@@ -7,7 +7,7 @@ import { bandFor, closeAtFor, initialPhase, phaseName, transitionAllowed, type A
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
-import { afterOutputs, checkOrder, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
+import { afterOutputs, checkOrder, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
 import {
   assertNever,
   RejectReason,
@@ -147,15 +147,20 @@ const waitingIn = (phase: TradingPhase): Waiting => (who, side) =>
   phase.kind === "ClosingAuction" ? phase.atAuction.filter((o) => o.participant === who && o.side === side).map((o) => o.qty) : [];
 
 /**
- * The same as `stepInPlace`, and it also says if versions before D70 refused this order although it is accepted now. From such an
- * event on they have another state than this version, for the same log.
+ * The same as `stepInPlace`, and it also says if older versions gave this order another answer: before D70 they refused some that are
+ * accepted now, and before D74 they accepted some that are refused now. From such an event on they have another state than this
+ * version, for the same log.
  */
 export function stepAndCompare(state: EngineState, event: SequencedEvent): StepResult & { readonly decidedAnew: boolean } {
   const { command } = event;
-  const perhaps = "orderId" in command && command.type !== "Cancel" && wasRefusedBefore(state.risk, command, state.book, waitingIn(state.phase));
+  if (!("orderId" in command) || command.type === "Cancel") return { ...stepInPlace(state, event), decidedAnew: false };
+  const acceptedNow = wasRefusedBefore(state.risk, command, state.book, waitingIn(state.phase));
+  const unlimited = hasNoLimit(state.risk, command, state.book);
   const r = stepInPlace(state, event);
   // It can still be refused for another reason, for example in a phase that takes no orders. Then nothing is different.
-  return { ...r, decidedAnew: perhaps && r.outputs.some((o) => (o.type === "Accepted" || o.type === "Amended") && o.orderId === command.orderId) };
+  const answer = r.outputs.find((o) => (o.type === "Accepted" || o.type === "Amended" || o.type === "Rejected") && o.orderId === command.orderId);
+  const decidedAnew = answer?.type === "Rejected" ? unlimited && answer.reason === RejectReason.RiskPosition : acceptedNow && answer !== undefined;
+  return { ...r, decidedAnew };
 }
 
 /** D42/D43: what the closing auction accepts. Nothing matches here; the uncross does that. */

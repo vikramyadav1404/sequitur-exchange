@@ -85,7 +85,7 @@ let levels (orders : resting list) =
 let limits { max_order_qty; max_abs_position } =
   [ option qty max_order_qty; option (fun lots -> Int lots) max_abs_position ]
 
-let risk ({ config; positions; last_trade_price } : Risk.t) =
+let risk ({ config; positions; last_trade_price; sent = _ } : Risk.t) =
   (* The bindings of a map come sorted by participant. *)
   let override (who, own) = List (participant who :: limits own) in
   let overrides = List (List.map override (Participant_map.bindings config.overrides)) in

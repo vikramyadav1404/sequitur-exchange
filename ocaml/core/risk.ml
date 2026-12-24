@@ -1,6 +1,11 @@
 open Types
 
-type t = { config : risk_config; positions : int Participant_map.t; last_trade_price : Price.t option }
+type t = {
+  config : risk_config;
+  positions : int Participant_map.t;
+  last_trade_price : Price.t option;
+  sent : int;
+}
 
 let no_limits = { max_order_qty = None; max_abs_position = None }
 
@@ -9,6 +14,7 @@ let initial =
     config = { collar_ticks = None; default_limits = no_limits; overrides = Participant_map.empty };
     positions = Participant_map.empty;
     last_trade_price = None;
+    sent = 0;
   }
 
 let limits_for config participant =
@@ -32,19 +38,29 @@ let check risk { participant; side; qty; price } ~open_qty =
     | _ -> false
   in
   let above_position_limit () =
-    match limits.max_abs_position with
-    | None -> false
-    | Some limit -> (
-        (* If this order and every open order on the same side filled. A buy order can only break the limit for long
-           positions, and a sell order the one for short ones (D32, D70). *)
-        let lots = open_qty () + Qty.to_int qty in
-        let position = position risk participant in
-        match side with Buy -> position + lots > limit | Sell -> position - lots < -limit)
+    (* Without a limit nobody gets beyond 2^53 - 1 lots, where the TypeScript engine would round (D74). *)
+    let limit = Option.value limits.max_abs_position ~default:largest_int in
+    (* If this order and every open order on the same side filled. A buy order can only break the limit for long
+       positions, and a sell order the one for short ones (D32, D70). *)
+    let beyond lots =
+      let position = position risk participant in
+      match side with Buy -> position + lots > limit | Sell -> position - lots < -limit
+    in
+    (* Nobody has more open than was ever sent, so mostly there is no need to look. *)
+    beyond (risk.sent + Qty.to_int qty) && beyond (open_qty () + Qty.to_int qty)
   in
   if too_big then Some Risk_max_order_qty
   else if outside_collar then Some Risk_price_collar
   else if above_position_limit () then Some Risk_position
   else None
+
+let after_sending risk command =
+  let lots =
+    match command with
+    | New { qty; _ } | Amend { change = New_qty qty | New_price_and_qty (_, qty); _ } -> Qty.to_int qty
+    | Amend { change = New_price _; _ } | Cancel _ -> 0
+  in
+  { risk with sent = min (1 lsl 60) (risk.sent + lots) }
 
 let move positions participant lots =
   let change before =

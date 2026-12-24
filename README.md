@@ -609,9 +609,9 @@ incoming order, U = order ids accepted so far.
 - Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).
-- Every single price and quantity is exact, up to 2^53 - 1, and so are all trades. A total above that (a position, a level in the
-  feed, the volume that an auction reports) is rounded, because JavaScript numbers are doubles. A position limit keeps
-  positions below it. Without one a position that was above it can stay a few lots off. (D54)
+- Every price, quantity and position is exact, up to 2^53 - 1, and so are all trades. An order that would bring a trader beyond that is refused.
+  Only totals over several traders can be above it (a level in the feed, the volume that an auction reports). They are rounded then,
+  because JavaScript numbers are doubles. (D54, D74)
 - The market is on one machine: one log file, and snapshots in the same directory. If the disk dies, the market is gone.
   A design for three machines exists only on paper and as a model ([docs/three-machines.md](docs/three-machines.md), D62).
   The model is checked within small bounds, and it says nothing about code (D61).

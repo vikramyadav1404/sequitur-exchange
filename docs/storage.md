@@ -59,11 +59,12 @@ head -n 9 log.ndjson > old.ndjson && cat log.cut-000000000010 >> old.ndjson
 
 ### If this version gives other answers
 
-Versions before D70 refused some orders that the position limit allows. If a market was run by such a version, and that has happened in
-it, the message says so and names the event. Nothing is damaged. Either go on with the older version, or move the snapshots away and
+Versions before D70 refused some orders that the position limit allows, and versions before D74 rounded positions above 2^53 lots. If a
+market was run by such a version, and that has happened in it, the message says so and names the event. Nothing is damaged. Either go on with the older version, or move the snapshots away and
 start again: then the log is replayed with the right rule, and these orders count as accepted, although their senders were told otherwise.
 
-To find this out, the first start after the update replays the whole log, if a position limit was set after the first event. That can take
+To find this out, the first start after the update replays the whole log, if a position limit was set after the first event, or if
+all orders together were for more than 2^53 lots. That can take
 minutes in a market with a long log and many resting orders. It writes a new snapshot then, and later starts are as fast as before.
 
 ## One program per market

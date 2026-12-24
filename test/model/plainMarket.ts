@@ -146,8 +146,7 @@ export class PlainMarket {
     if (most !== undefined && lots > most) return "risk: order qty above limit";
     const collar = this.config.collarTicks;
     if (collar !== undefined && price !== undefined && this.lastTrade !== null && size(price - this.lastTrade) > collar) return "risk: price outside collar";
-    const max = own?.maxAbsPosition ?? this.config.maxAbsPosition;
-    if (max === undefined) return undefined;
+    const max = own?.maxAbsPosition ?? this.config.maxAbsPosition ?? 2n ** 53n - 1n; // D74
     const position = this.positions.get(who) ?? 0n;
     const open = sum([...this.resting, ...this.waiting].filter((o) => o.who === who && o.side === side && o !== instead).map((o) => o.lots));
     const allowed = side === "Buy" ? position + open + lots <= max : position - open - lots >= -max;

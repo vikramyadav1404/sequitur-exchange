@@ -9,6 +9,7 @@
 //                           for a sell order: position - open sell qty - this qty >= -max
 //                           So nobody gets beyond the limit, even if every open order fills. Whoever is beyond it already
 //                           (because it was lowered) can always come back, in steps of any size (D70).
+//                           Without a limit it is LARGEST_POSITION, so that every position stays exact (D74).
 // Its state (config, positions, last trade price) changes only through logged events, so replay is exact.
 
 import type { OrderBook } from "../book/orderBook.js";
@@ -23,6 +24,9 @@ import {
   type RiskLimits,
   type Side,
 } from "../domain/types.js";
+
+/** 2^53 - 1, the largest limit that can be set. Beyond it numbers are rounded, so it also holds for whoever has no limit (D74). */
+export const LARGEST_POSITION = Number.MAX_SAFE_INTEGER;
 
 export type RiskState = {
   readonly config: RiskConfig;
@@ -76,6 +80,16 @@ function reach(risk: RiskState, r: Request, book: OrderBook, waiting: Waiting): 
   return sum + r.qty;
 }
 
+/**
+ * Is the limit so far away that nobody has to look for his open orders? If every order in the book were his, and as large as the
+ * largest one, he would still be within it. A sum that is too large to be exact is not rounded to one within a limit.
+ */
+function isFar(max: number, risk: RiskState, r: Request, book: OrderBook, waiting: Waiting): boolean {
+  let most = Math.abs(risk.positions.get(r.participant) ?? 0) + book.restingCount() * book.largestQty() + r.qty;
+  for (const lots of waiting(r.participant, r.side)) most += lots;
+  return most <= max;
+}
+
 /** Returns the reject reason, or undefined if the order may go to the book. */
 export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook, waiting = NOBODY_WAITS): RejectReason | undefined {
   const r = requestOf(cmd, book);
@@ -89,8 +103,15 @@ export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBo
   }
 
   // A buy order can only break the limit for long positions, and a sell order the one for short ones (D32, D70).
-  if (limits.maxAbsPosition !== undefined && reach(risk, r, book, waiting) > limits.maxAbsPosition) return RejectReason.RiskPosition;
+  const max = limits.maxAbsPosition ?? LARGEST_POSITION;
+  if (!isFar(max, risk, r, book, waiting) && reach(risk, r, book, waiting) > max) return RejectReason.RiskPosition;
   return undefined;
+}
+
+/** Has this participant no position limit of his own and no general one? Versions before D74 then refused nothing. */
+export function hasNoLimit(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook): boolean {
+  const r = requestOf(cmd, book);
+  return r !== undefined && limitsFor(risk.config, r.participant).maxAbsPosition === undefined;
 }
 
 /**

@@ -15,6 +15,6 @@ export async function takeMarket(dir: string, hint: string): Promise<void> {
 export function recoveryNotes(r: Recovered): string[] {
   const cut = `the last write was not finished: ${r.truncatedChars} character(s) after event ${r.state.lastSeq} were cut off and kept in ${r.keptIn}`;
   const { count, first } = r.decidedAnew;
-  const anew = `${count} order(s) are accepted now that a version before D70 refuses, the first one in event ${first[0]}: if it ran this market then, their senders were told otherwise`;
+  const anew = `${count} order(s) get another answer now than from an older version (D70, D74), the first one in event ${first[0]}: if it ran this market then, their senders were told otherwise`;
   return [...(count === 0 ? [] : [anew]), ...(r.keptIn === undefined ? [] : [cut]), ...r.skippedSnapshots.map((s) => `not used: ${s}`)];
 }

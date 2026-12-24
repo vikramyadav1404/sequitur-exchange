@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { initialState, stepInPlace } from "../../src/engine/engine.js";
+import { replayEvents } from "../../src/replay/replay.js";
 import { valid } from "../../src/sim/commands.js";
 import { Rand } from "../../src/sim/rand.js";
 import { randomCommands } from "../../src/sim/logText.js";
@@ -24,6 +25,13 @@ function smallAuction(seed: number, more = 0): EngineCommand[] {
     return rand.chance(15) ? { type: "NewMarket", ...order } : { type: "NewLimit", ...order, price: near() };
   });
   return [{ type: "PhaseChange", to: "AuctionInput", referencePrice: near(), bandPercent: rand.pick([2, 100]) }, ...orders, { type: "PhaseChange", to: "Closed" }];
+}
+
+/** Two traders without limits of their own, who trade as much as there can be in one order, again and again. */
+function pairs(lots: number): EngineCommand[] {
+  const order = (i: number, who: string, side: "Buy" | "Sell", n: number): EngineCommand => ({ type: "NewLimit", orderId: valid(orderId(1_000 + i)), participant: valid(participantId(who)), side, price: valid(price(100)), qty: valid(qty(n)) });
+  const both = (i: number, seller: string, buyer: string, n: number) => [order(i, seller, "Sell", n), order(i + 1, buyer, "Buy", n)];
+  return [{ type: "PhaseChange", to: "Closed" }, { type: "PhaseChange", to: "PreOpen" }, { type: "PhaseChange", to: "Continuous" }, { type: "ConfigSet", config: {} }, ...both(0, "Y", "Z", lots), ...both(2, "Y", "Z", lots), ...both(4, "Y", "Z", 1), ...both(6, "Z", "Y", lots), ...both(8, "Z", "Y", lots), ...both(10, "Z", "Y", lots)];
 }
 
 /** Which rule of D43 finds the price, counted here a third time: volume and imbalance at every price from 1 to 200. */
@@ -90,6 +98,21 @@ describe("the plain market", { timeout: 3_600_000 }, () => {
   it("the same with very large quantities, as long as their total is below 2^53", () => {
     const lots = Math.floor(Number.MAX_SAFE_INTEGER / (EVENTS * 300 * 5));
     for (const seed of seeds.slice(0, LOGS / 4)) mustAgree(marketMix(seed, EVENTS, lots), `marketMix(${seed}, ${EVENTS}, ${lots})`);
+  });
+
+  it("the same with quantities close to 2^53 - 1, where traders without a limit reach the largest position there is (D74)", () => {
+    const lots = Math.floor(Number.MAX_SAFE_INTEGER / (300 * 5));
+    let refused = 0;
+    for (const seed of seeds) {
+      const commands = marketMix(seed, EVENTS, lots).map((c) => (c.type === "ConfigSet" && seed % 2 === 0 ? { type: c.type, config: { maxOrderQty: Number.MAX_SAFE_INTEGER } } : c));
+      mustAgree(commands, `marketMix(${seed}, ${EVENTS}, ${lots})${seed % 2 === 0 ? " without position limits" : ""}`);
+      const nearly = [...commands.slice(0, 40), ...pairs(Number.MAX_SAFE_INTEGER - (seed % 3))];
+      mustAgree(nearly, `marketMix(${seed}, 40, ${lots}) and pairs(2^53 - ${1 + (seed % 3)})`);
+      const { state, outputs } = replayEvents(nearly.map((command, i) => ({ seq: (i + 1) as SeqNo, ts: 0, command })));
+      expect([...state.risk.positions.values()].every(Number.isSafeInteger)).toBe(true);
+      if (JSON.stringify(outputs).includes("risk: position limit")) refused++;
+    }
+    expect(refused).toBeGreaterThan(LOGS / 2);
   });
 
   it("the same for the commands of the property tests, which are made as short as possible if they differ (property)", () => {

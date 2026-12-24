@@ -18,18 +18,20 @@
 // records in the log, all of it is durable, and nothing is left out without a word. A failed fsync is thrown (D39).
 // 6. Versions before D70 refused some orders that the position limit allows, so the same log can give another state there. Where
 //    that is possible, a snapshot only counts if the log still gives its state. If not, recovery refuses (OtherRulesError). A
-//    snapshot that says that it was made by the rules of today needs no such comparison (D73).
+//    snapshot that says that it was made by the same rules needs no such comparison (D73). The same for markets with so many lots
+//    that older versions have rounded something (D74).
 // Two more things are refused, and no file is changed: a record with the right checksum that this version can't read, because a
 // newer version has written it (UnknownRecordError, D59), and a good record that the engine can't handle (EngineError, D66).
 
 import { initialState, stepAndCompare, type EngineState } from "../engine/engine.js";
 import { afterRecord, EMPTY_LOG, LogScan, type LogEnd } from "../log/eventLog.js";
+import { LARGEST_POSITION } from "../risk/riskGate.js";
 import type { RiskConfig, SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import type { SavedState } from "./largeSnapshot.js";
 import { checksum, eachLine, isText, sameBytes, scanFile } from "./logFile.js";
-import { eventsOf, listMarks, listSnapshots, readSnapshot, RULES, sameState, snapshotSeq } from "./snapshot.js";
+import { eventsOf, listMarks, listSnapshots, readSnapshot, sameState, snapshotSeq } from "./snapshot.js";
 
 export const LOG_NAME = "log.ndjson";
 /** The name of a file with what was cut off the log begins with this; then comes the number of the first record in it. */
@@ -56,17 +58,17 @@ export type Recovered = {
   readonly logProblem: string | undefined; // why the log scan stopped early
   readonly skippedSnapshots: readonly string[]; // snapshot files that were not usable, with the reason
   readonly decidedAnew: DecidedAnew;
-  /** Was a position limit set after the first event? Then a snapshot has to say by which rules it was made (D73). */
-  readonly lateLimit: boolean;
+  /** Whether older versions may give other answers for this log. Has seen all of its events. */
+  readonly watch: RulesWatch;
   /** Was the whole log replayed to find out that the answers in a snapshot are still right? A new snapshot saves the next start that. */
   readonly compared: boolean;
 };
 
-/** Orders among the replayed events that a version before D70 refuses: how many, and the events of the first ones. */
+/** Orders among the replayed events that older versions answer differently (D70, D74): how many, and the events of the first ones. */
 export type DecidedAnew = { readonly count: number; readonly first: readonly number[] };
 const SHOWN = 5;
 
-/** The market was run by a version that has refused orders which this one accepts (D70). Nothing was changed. */
+/** The market was run by a version that gave other answers than this one (D70, D74). Nothing was changed. */
 export class OtherRulesError extends Error {}
 
 /** The log holds a record that is not damaged but that this version does not know. Nothing was changed. */
@@ -98,10 +100,10 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
   /** The checksum over all records up to the event of each snapshot. */
   const sums = new Map(snapshots.map((name) => [snapshotSeq(name), EMPTY_LOG.sum]));
   let start = choose(snapshots);
-  let limitSince = Infinity; // the first event that sets a position limit after somebody may have traded
+  const watch = new RulesWatch();
   const first = follow(fs, logPath, start, (event, line, sum) => {
     if (sums.has(event.seq)) sums.set(event.seq, sum);
-    if (isLateLimit(event)) limitSince = Math.min(limitSince, event.seq);
+    watch.see(event);
     each(event, line);
   });
   const { scan, size, logEnd } = first;
@@ -127,7 +129,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     last = follow(fs, logPath, start, () => {});
     if (last.logEnd.sum !== logEnd.sum) throw new Error(`${logPath} was changed while it was read: another program is writing to it.`);
   }
-  const compared = start?.log !== undefined && start.rules !== RULES && last.from === start.name && limitSince < start.state.lastSeq;
+  const compared = start?.log !== undefined && last.from === start.name && (start.rules ?? 0) < watch.needed(start.state.lastSeq);
   if (compared) {
     // The snapshot has the answers that the traders got. Does the engine still give them? (Its book has gone on: read it again.)
     const { name } = start as Start;
@@ -136,7 +138,9 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
   }
   if (last.failure !== undefined) throw last.failure;
   const anew = last.decidedAnew.first[0];
-  if (start !== undefined && last.from === "empty" && anew !== undefined && anew <= start.state.lastSeq) throw new OtherRulesError(describeOtherRules(dir, start.name, anew));
+  if (start !== undefined && last.from === "empty" && (compared || (anew !== undefined && anew <= start.state.lastSeq))) {
+    throw new OtherRulesError(describeOtherRules(dir, start.name, anew));
+  }
   const { state, from } = last as { state: EngineState; from: string };
   if (start !== undefined && from === "empty") why.set(start.name, "the log next to it gives another state");
 
@@ -166,7 +170,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     keptIn,
     logProblem: scan.stop,
     decidedAnew: last.decidedAnew,
-    lateLimit: limitSince < Infinity,
+    watch,
     compared,
     skippedSnapshots: [
       ...ahead.map((name) => `${name}: lastSeq ${eventsOf(name)} is beyond the log (${good} events)`),
@@ -264,18 +268,37 @@ function freeName(fs: FileSystem, dir: string, base: string, suffix: string): st
 
 const limitsPosition = (c: RiskConfig): boolean => c.maxAbsPosition !== undefined || c.overrides?.some((o) => o.maxAbsPosition !== undefined) === true;
 
-/** Does this event set a position limit after somebody may have traded? Only then can a trader be beyond it (D70). */
-export const isLateLimit = ({ seq, command }: SequencedEvent): boolean => seq > 1 && command.type === "ConfigSet" && limitsPosition(command.config);
+/**
+ * Looks at every event of a log and knows if a version before this one may have given another answer somewhere. That is only possible
+ * - after a position limit was set later than in the first event: only then can a trader be beyond it (D70), or
+ * - after orders for more than 2^53 - 1 lots together: only then was a sum rounded, and only then can the bound of D74 be reached.
+ */
+export class RulesWatch {
+  private limitSince = Infinity;
+  private lots = 0;
+  private lotsSince = Infinity;
 
-function describeOtherRules(dir: string, snapshot: string, seq: number): string {
+  see({ seq, command }: SequencedEvent): void {
+    if (seq > 1 && command.type === "ConfigSet" && limitsPosition(command.config)) this.limitSince = Math.min(this.limitSince, seq);
+    this.lots += "qty" in command ? command.qty : "newQty" in command ? (command.newQty ?? 0) : 0;
+    if (this.lots > LARGEST_POSITION) this.lotsSince = Math.min(this.lotsSince, seq);
+  }
+
+  /** The rules that a snapshot after event `lastSeq` has to be made by, so that its answers are the ones of today. 0: any. */
+  needed(lastSeq = Infinity): number {
+    return this.lotsSince < lastSeq ? 74 : this.limitSince < lastSeq ? 70 : 0;
+  }
+}
+
+function describeOtherRules(dir: string, snapshot: string, seq: number | undefined): string {
   return [
-    `${joinPath(dir, LOG_NAME)}: this version gives other answers than the one that ran this market, from event ${seq} on. No file was changed.`,
-    `  A trader beyond his position limit had sent an order that brings him back towards it. Older versions refused such an order,`,
-    `  and this one accepts it, as the rule says (D32, D70). ${snapshot} has the state with the old answers.`,
-    `  What the traders were told can't be changed by recovery, so this is for you to decide.`,
+    `${joinPath(dir, LOG_NAME)}: this version gives other answers than the one that ran this market${seq === undefined ? "" : `, from event ${seq} on`}. No file was changed.`,
+    `  Older versions refused some orders that bring a trader back towards his position limit, and this one accepts them, as the rule says`,
+    `  (D32, D70). They also rounded sums above 2^53 lots, which can change a position or the price of an auction (D74).`,
+    `  ${snapshot} has the state with the old answers. What the traders were told can't be changed by recovery, so this is for you to decide.`,
     `  - To go on as it was, use the older version for this market.`,
-    `  - To go on with the right rule, move all snapshots (snap-*.json) out of ${dir}. The next start replays the log: then these`,
-    `    orders count as accepted, although their senders were told otherwise.`,
+    `  - To go on with the right rules, move all snapshots (snap-*.json) out of ${dir}. The next start replays the log: then the`,
+    `    answers of this version count, although the senders were told otherwise.`,
   ].join("\n");
 }
 

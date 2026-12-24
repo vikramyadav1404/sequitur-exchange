@@ -96,6 +96,7 @@ export class OrderBook implements Book {
     this.asks = { levels: makeLevelIndex<Level>("Sell", structure) };
   }
   private readonly byId = new Map<OrderId, OrderNode>();
+  private largest = 0; // no order that rests here has more lots; it never gets smaller again
   private usedIds = new Owners(); // every id ever accepted (D8) -> its participant
 
   apply(cmd: Command): Output[] {
@@ -346,6 +347,7 @@ export class OrderBook implements Book {
     else level.tail.next = node;
     level.tail = node;
     level.totalQty += state.remaining;
+    this.largest = Math.max(this.largest, state.remaining);
     this.byId.set(orderId, node);
   }
 
@@ -417,6 +419,11 @@ export class OrderBook implements Book {
   /** How many orders are resting. */
   restingCount(): number {
     return this.byId.size;
+  }
+
+  /** No resting order has more lots than this. */
+  largestQty(): number {
+    return this.largest;
   }
 
   /** Participant of any order ever accepted (also filled or cancelled ones). O(1). For checks outside the book (D32). */

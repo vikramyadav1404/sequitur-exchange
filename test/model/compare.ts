@@ -6,11 +6,14 @@ import { shrinkList } from "../../src/sim/shrink.js";
 import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
 import { exact, PlainMarket, type Json } from "./plainMarket.js";
 
-/** One text for one value: numbers are written out, and the order of the fields does not matter. */
+/**
+ * One text for one value: numbers are written out, and the order of the fields does not matter. Only the volume that an auction
+ * reports is compared as a JavaScript number has it: it is the one total that the engine may round (D54).
+ */
 export function show(x: Json): string {
   if (typeof x === "bigint") return String(x);
   if (Array.isArray(x)) return `[${x.map(show).join(",")}]`;
-  if (typeof x === "object" && x !== null) return `{${Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}:${show(v)}`).join(",")}}`;
+  if (typeof x === "object" && x !== null) return `{${Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}:${k === "volume" ? String(Number(v)) : show(v)}`).join(",")}}`;
   return JSON.stringify(x);
 }
 

@@ -571,10 +571,9 @@ is built and what it covers: [docs/ocaml.md](docs/ocaml.md).
   TypeScript book is O(1) in the usual cases; the port is about being right, so it has the simpler structure.
 - **Damaged logs too**: both readers must keep the same valid prefix. That is why the OCaml JSON reader is written by
   hand: yojson reads more than JSON.
-- **Range**: prices, quantities and ids go from 1 to 2^53 - 1 in both. Totals can be above that. In TypeScript two of them are then
-  rounded: a position, and the volume and the surplus that an auction reports. In OCaml they are exact up to 2^62 - 1. What
-  is traded, and at which price, does not depend on them (B8, B28). A position limit (D33) keeps every position below it. Without one
-  a position that was above 2^53 can stay a few lots off, also after it has come down again.
+- **Range**: prices, quantities and ids go from 1 to 2^53 - 1 in both, and so does every position (D74). Totals over several traders can be
+  above that: the volume and the surplus that an auction reports, and a level in the feed. In TypeScript they are then rounded, in OCaml
+  exact up to 2^62 - 1. What is traded, and at which price, does not depend on them (B8, B28).
 - **Not ported**: writing logs, snapshots, recovery, feeds, PnL, the simulator.
 - **Versions** (dev only, not needed for `npm test`): OCaml 5.2.1, dune 3.25.0, ppx_expect v0.17.2, digestif 1.4.2
   (SHA-256). They are pinned in `ocaml/dune-project`; CI installs them with `ocaml/setup-ocaml@v3`.
@@ -1009,3 +1008,22 @@ market with a long log that was minutes in place of seconds, every time, and onl
 | A new field in the usual format | no older version could read the snapshot any more |
 | Comparing only a part of the log | the first order that was answered differently can be anywhere |
 | A file next to the snapshot | it could be kept while the snapshot is replaced, or the other way round |
+
+## D74 - Without a limit a position still has one: 2^53 - 1 lots (extends D32 and D54)
+D54 let a position of a trader without a limit be rounded above 2^53. That was called a limitation. But a position is part of the state and of
+every later decision about this trader, and a rounded one stays wrong when it has come down again (B29).
+- **Now** `maxAbsPosition` counts as 2^53 - 1 for whoever has no limit. That is the largest limit that can be set, so nothing new has to be
+  explained: the check, the reason ("risk: position limit") and the sentence of D32 are the same. Both engines do it.
+- **What follows**: position and open orders of one side together never leave the range where numbers are exact. So the sums of the check
+  are exact, too, and there is no position that TypeScript and OCaml could disagree about.
+- **What it costs**: the check walks through the book. For a trader without a limit that would be new work for every order. So first it is asked
+  if he would be within his limit even if every order in the book were his and as large as the largest one. That is almost always so.
+- **Old logs**: an order that was accepted beyond this bound is refused now. Recovery notices that as in D70. It only has to look if all orders
+  together were for more than 2^53 - 1 lots, and then it also finds an auction that B28 had priced wrongly.
+- **`rules` in a snapshot** (D73) is 74 now. A market with a late position limit is content with 70.
+
+| Rejected | Why |
+|---|---|
+| Positions as bigints | exact without any bound, but a snapshot has them as JSON numbers, so older versions would read them wrongly, and OCaml has a bound at 2^62 |
+| Refusing a config without a position limit | old logs have none |
+| Writing it down as a limitation, as before | a wrong risk decision is not a limitation |

@@ -280,3 +280,44 @@ let%expect_test "R9. whoever is beyond a limit that was lowered can come back in
        | BID 98 | #8:13
     positions [["alice",-8],["bob",8]] last trade 99
     |}]
+
+let%expect_test "R10. without a limit nobody gets beyond 2^53 - 1 lots, so every position stays exact" =
+  Story.engine
+    [
+      sell 1 100 9007199254740991 ~by:"alice"; buy 2 100 9007199254740991 ~by:"bob"; sell 3 100 1 ~by:"alice";
+      buy 4 100 1 ~by:"bob"; buy 5 100 2 ~by:"alice"; sell 6 100 2 ~by:"bob"; sell 7 101 2 ~by:"alice";
+      sell 8 101 1 ~by:"alice";
+    ];
+  [%expect {|
+    e1. sell #1 9007199254740991@100 [alice]
+       Accepted #1
+       | ASK 100 | #1:9007199254740991
+       | ---------
+    e2. buy #2 9007199254740991@100 [bob]
+       Accepted #2
+       Fill #1 <- #2 9007199254740991@100
+       | (empty book)
+    e3. sell #3 1@100 [alice]
+       Rejected #3 (risk: position limit)
+       | (empty book)
+    e4. buy #4 1@100 [bob]
+       Rejected #4 (risk: position limit)
+       | (empty book)
+    e5. buy #5 2@100 [alice]
+       Accepted #5
+       | ---------
+       | BID 100 | #5:2
+    e6. sell #6 2@100 [bob]
+       Accepted #6
+       Fill #5 <- #6 2@100
+       | (empty book)
+    e7. sell #7 2@101 [alice]
+       Accepted #7
+       | ASK 101 | #7:2
+       | ---------
+    e8. sell #8 1@101 [alice]
+       Rejected #8 (risk: position limit)
+       | ASK 101 | #7:2
+       | ---------
+    positions [["alice",-9007199254740989],["bob",9007199254740989]] last trade 100
+    |}]
