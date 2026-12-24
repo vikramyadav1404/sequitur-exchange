@@ -519,7 +519,7 @@ export class Member {
     // Everything up to the base is here now. What is in the old journal is older than that. The new one takes its place in one step.
     // (If this journal begins later than his, there is nothing in his that is missing here.)
     if (base.i > this.journal.last().i || (base.i >= this.journal.base().i && this.journal.term(base.i) !== base.t)) {
-      if (base.i < this.commit) return this.quarantine(`machine ${from} begins its journal in another history than the one that was committed here`);
+      if (base.i <= this.commit) return this.quarantine(`machine ${from} begins its journal in another history than the one that was committed here`);
       ledger.takeNotes(notes);
       this.journal = Journal.create(this.o.fs, this.o.dir, base);
       this.commit = this.applied = base.i;

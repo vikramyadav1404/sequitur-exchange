@@ -94,11 +94,6 @@ export class LeaderDesk {
     all.forEach(({ done }) => done.forEach((d) => d(false)));
   }
 
-  /** How many entries wait for their confirmation. */
-  onTheirWay(): number {
-    return this.waiting.length;
-  }
-
   private placeOf(seq: number): number {
     return (this.places.get(seq) as { i: number }).i;
   }

@@ -17,12 +17,15 @@ export class Machine {
   member!: Member;
   desk!: LeaderDesk;
   readonly said: string[] = [];
-  constructor(readonly nr: NodeNr, readonly clock: ManualClock, private readonly keep: number | undefined, first = false) {
+  /** The same with everything that was said about it. */
+  readonly lines: object[] = [];
+  /** `isQuiet`: nobody wants to hear what it says. */
+  constructor(readonly nr: NodeNr, readonly clock: ManualClock, private readonly keep: number | undefined, first = false, private readonly isQuiet = false) {
     this.start(first);
   }
   start(first = false): void {
     this.ledger = MarketLedger.open({ fs: this.fs, dir: M, clock: this.clock, makeKey: () => `key of ${this.nr}` });
-    this.member = Member.open({ fs: this.fs, dir: M, ledger: this.ledger, node: this.nr, cluster: "test", makeId: () => `${this.nr}.${++ids}`, first, say: (what) => void this.said.push(what), ...(this.keep === undefined ? {} : { keep: this.keep }) });
+    this.member = Member.open({ fs: this.fs, dir: M, ledger: this.ledger, node: this.nr, cluster: "test", makeId: () => `${this.nr}.${++ids}`, first, ...(this.isQuiet ? {} : { say: (what: string, more?: object) => void (this.said.push(what), this.lines.push({ what, ...more })) }), ...(this.keep === undefined ? {} : { keep: this.keep }) });
     this.desk = new LeaderDesk(this.member, this.ledger.market, this.clock);
   }
   /** A power cut, and a start after it. */
@@ -71,10 +74,10 @@ export class Machine {
   }
 }
 
-/** Three machines at work: the first one leads in term 1, and the market has its first event. */
-export function three(keep?: number): [Machine, Machine, Machine] {
+/** Three machines at work: the first one leads in term 1, and the market has its first event. `keep`: for all of them, or for each one. */
+export function three(keep?: number | readonly number[], isQuiet = false): [Machine, Machine, Machine] {
   const clock = new ManualClock();
-  const all = NODES.map((nr) => new Machine(nr, clock, keep, nr === 1)) as [Machine, Machine, Machine];
+  const all = NODES.map((nr) => new Machine(nr, clock, typeof keep === "object" ? keep[nr - 1] : keep, nr === 1, isQuiet)) as [Machine, Machine, Machine];
   const [one, two, last] = all;
   if (one.member.leadAlone([two.who(), last.who()]) !== undefined) throw new Error("the first start");
   two.hear(one, last);

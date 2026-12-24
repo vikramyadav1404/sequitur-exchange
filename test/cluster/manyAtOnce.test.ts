@@ -28,7 +28,12 @@ it("many events at once are one fsync, and give the same market, files and hashe
   const open = (fs: Counting) => MarketLedger.open({ fs, dir: "m", clock, makeKey: () => "key", snapshotEvery: 150 });
   const [a, b] = [new Counting(), new Counting()];
   const [one, many] = [open(a), open(b)];
+  const none = a.fsyncs;
   lines.forEach((l) => one.apply(l));
+  expect(a.fsyncs - none).toBe(lines.length);
+  expect(() => one.apply("no event")).toThrow("a committed event can't be read");
+  expect(() => one.apply(lines[0] as string)).toThrow(`event 1 can't come after event ${lines.length}`);
+  expect(() => one.applyAll(["no event"])).toThrow("a committed event can't be read");
   const before = b.fsyncs;
   many.applyAll(lines.slice(0, 140));
   expect(b.fsyncs - before).toBe(1);
