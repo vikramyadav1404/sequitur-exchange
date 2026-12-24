@@ -32,7 +32,7 @@ import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
 const args = parseArgs(process.argv.slice(2), ["seconds", "rates", "clients", "history", "dir", "fsync", "mix", "serve", "durability"]);
 const list = (name: string, dflt: string): number[] => (args.flags.get(name) ?? dflt).split(",").map((n) => (Number(n) > 0 ? Number(n) : fail(`--${name} must be numbers with commas between them`)));
 const seconds = intFlag(args, "seconds") ?? 5;
-const TRADERS = 900;
+const TRADERS = 700; // a server has room for 1000 names, and a long history brings some
 
 /** What six requests in a row are. A change and a cancel take an order that rests; if there is none, the request is an order. */
 type Request = "rest" | "trade" | "change" | "cancel" | "status";
@@ -102,7 +102,11 @@ async function start(dir: string): Promise<{ child: ChildProcess; port: number; 
   const { port } = await next<{ port: number }>();
   const usage = () => (child.send("usage"), next<Usage>());
   const tokens: string[] = [];
-  for (let i = 0; i < TRADERS; i++) tokens.push((JSON.parse((await ask(port, "POST", "/api/join", undefined, { name: `T${i}` })).body) as { token: string }).token);
+  for (let i = 0; i < TRADERS; i++) {
+    const { status, body } = await ask(port, "POST", "/api/join", undefined, { name: `Bench-${i}` });
+    if (status !== 200) throw new Error(`trader ${i} can't join: ${body}`);
+    tokens.push((JSON.parse(body) as { token: string }).token);
+  }
   await usage();
   return { child, port, usage, tokens };
 }

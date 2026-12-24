@@ -1,11 +1,13 @@
 // The table of refs (D80): it answers like a Map of all refs, also after a restart, and when hashes are equal.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { PARTS, RefHash, RefTable } from "../../src/server/refTable.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { buy, join, ManualClock, openMarket } from "../support/server.js";
+
+afterEach(() => void vi.restoreAllMocks());
 
 describe("the table of refs", () => {
   it("answers like a Map, while it grows (fixed seed)", () => {
@@ -67,7 +69,9 @@ describe("the table of refs", () => {
 });
 
 describe("a market that is opened again", () => {
-  it("knows every ref of every kind of command, whoever sent it and whether a snapshot has it or not", () => {
+  // With all hashes the same, only the log can tell the refs apart. (For a real server that never happens, but a few equal ones do.)
+  it.each([["", false], [", also if all refs have the same hash", true]])("knows every ref of every kind of command, whoever sent it and whether a snapshot has it or not%s", (_, same) => {
+    if (same) for (const what of ["part", "tag"] as const) vi.spyOn(RefHash.prototype, what).mockReturnValue(7);
     const fs = new MemoryFileSystem();
     const clock = new ManualClock();
     let m = openMarket(fs, clock);

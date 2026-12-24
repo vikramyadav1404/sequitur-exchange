@@ -1,12 +1,12 @@
 // The short way of recovery (D78): what a snapshot stands for is checked, but not parsed again. It has to end exactly like the long way in
 // every case, also when something is wrong. With `each` recovery always goes the long way, so both can be compared.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParticipantId, SequencedEvent } from "../../src/domain/types.js";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { crc32 } from "../../src/log/crc32.js";
 import { encodeEventV2, parseEventLine } from "../../src/log/eventLog.js";
-import * as quickRecord from "../../src/log/quickRecord.js";
+import { QuickRecord } from "../../src/log/quickRecord.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
@@ -49,6 +49,8 @@ const expectSame = (fs: MemoryFileSystem, what: string): string => {
   return outcome(fs, {});
 };
 
+afterEach(() => void vi.restoreAllMocks());
+
 describe("the short way of recovery", () => {
   it("ends like the long way for random markets, wherever the snapshots are", () => {
     for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 60, 1000]) expectSame(market(seed, 60, every), `seed ${seed}, every ${every}`);
@@ -78,19 +80,30 @@ describe("the short way of recovery", () => {
 
   it("really is taken: nothing of the snapshot's part is made into an event, and what comes behind it is", () => {
     const fs = market(3, 60, 40);
-    let events = 0;
-    const { QuickRecord } = quickRecord;
-    const { event } = QuickRecord.prototype;
-    QuickRecord.prototype.event = function (bytes) {
-      events++;
-      return event.call(this, bytes);
+    const made = vi.spyOn(QuickRecord.prototype, "event");
+    const read = vi.spyOn(QuickRecord.prototype, "read");
+    expect(recover(fs, DIR)).toMatchObject({ from: snapshotName(40), replayed: 20 });
+    expect(made.mock.calls.length).toBeLessThanOrEqual(20);
+    expect(made.mock.calls.length).toBeGreaterThan(5);
+    expect(read.mock.calls.length).toBeLessThan(80); // each of the 60 records once, and not all of them again
+  });
+
+  it("counts the lots of the snapshot's part once, so it knows if older versions have rounded something (D74)", () => {
+    const run = (qty: number, price: number): MemoryFileSystem => {
+      const fs = new MemoryFileSystem();
+      const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, snapshotEvery: 12 });
+      for (let i = 1; i <= 12; i++) ex.submit({ type: "NewLimit", orderId: i, participant: "Asha", side: "Buy", price, qty } as never);
+      return fs;
     };
-    try {
-      expect(recover(fs, DIR)).toMatchObject({ from: snapshotName(40), replayed: 20 });
-      expect(events).toBeLessThanOrEqual(20);
-      expect(events).toBeGreaterThan(5);
-    } finally {
-      QuickRecord.prototype.event = event;
+    const needed = (fs: MemoryFileSystem) => [{}, { each: () => {} }].map((options) => recover(fs.copy(), DIR, options).watch.needed());
+    for (const [share, wanted] of [[11, 74], [20, 0]] as const) { // 15 digits: usual records
+      const qty = Math.floor(Number.MAX_SAFE_INTEGER / share);
+      const fs = run(qty, 100);
+      expect(needed(fs)).toEqual([wanted, wanted]);
+      // The same if the short way has seen all of these records before it gives up, because the snapshot is from another log.
+      const other = withLog(fs, read(run(qty, 101)));
+      expect(recover(other.copy(), DIR).from).toBe("empty");
+      expect(needed(other)).toEqual([wanted, wanted]);
     }
   });
 
