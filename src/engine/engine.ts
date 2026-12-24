@@ -101,6 +101,14 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
 
 type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; outputs: Output[] };
 
+/**
+ * Add outputs one by one (D65). As `push(...outputs)` they would be the arguments of one call, and those lie on the stack: one
+ * event can have more outputs than fit there.
+ */
+function emit(m: Mutable, outputs: readonly Output[]): void {
+  for (const o of outputs) m.outputs.push(o);
+}
+
 const reject = (m: Mutable, orderId: OrderId, reason: RejectReason): void => {
   m.outputs.push({ type: "Rejected", orderId, reason });
 };
@@ -110,7 +118,7 @@ function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
   switch (phase.kind) {
     case "Continuous": {
       if (cmd.type === "Cancel") {
-        m.outputs.push(...m.book.apply(cmd)); // cancels are never blocked by risk
+        emit(m, m.book.apply(cmd)); // cancels are never blocked by risk
         return;
       }
       // D32: the gate runs in front of the book; a rejected order never reaches it (and burns no id).
@@ -118,12 +126,12 @@ function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
       const outputs = m.book.apply(cmd);
       m.risk = afterOutputs(m.risk, outputs, takerSide(cmd, outputs), m.book);
-      m.outputs.push(...outputs);
+      emit(m, outputs);
       return;
     }
     case "PreOpen":
     case "Closed":
-      if (cmd.type === "Cancel") m.outputs.push(...m.book.apply(cmd));
+      if (cmd.type === "Cancel") emit(m, m.book.apply(cmd));
       else reject(m, cmd.orderId, RejectReason.WrongPhase);
       return;
     case "ClosingAuction":
@@ -147,7 +155,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
       if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
       const at = phase.atAuction.find((o) => o.orderId === cmd.orderId);
       if (at === undefined) {
-        m.outputs.push(...m.book.apply(cmd)); // a cancel never matches
+        emit(m, m.book.apply(cmd)); // a cancel never matches
         return;
       }
       m.phase = { ...phase, atAuction: phase.atAuction.filter((o) => o !== at) };
@@ -159,7 +167,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
       if (cmd.newPrice !== undefined && (cmd.newPrice < lo || cmd.newPrice > hi)) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
       const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
-      m.outputs.push(...m.book.auctionAmend(cmd)); // at-auction orders are not in the book: "unknown orderId"
+      emit(m, m.book.auctionAmend(cmd)); // at-auction orders are not in the book: "unknown orderId"
       return;
     }
     case "NewLimit": {
@@ -167,7 +175,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
       if (cmd.price < lo || cmd.price > hi) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
       const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
-      m.outputs.push(...m.book.auctionRest(cmd));
+      emit(m, m.book.auctionRest(cmd));
       return;
     }
     case "NewMarket": {
@@ -262,7 +270,7 @@ function runUncross(m: Mutable): void {
   }
   m.risk = afterOutputs(m.risk, outputs, undefined, m.book);
   m.phase = { ...phase, atAuction: [] };
-  m.outputs.push(...outputs);
+  emit(m, outputs);
 }
 
 /** Side of the aggressing order: the new order's side, or the amended order's side (from Amended). */

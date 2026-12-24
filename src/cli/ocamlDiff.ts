@@ -2,19 +2,24 @@
 //    or: npm run ocaml:diff -- <log>                                       only this log
 // Replays every log with this engine and with the OCaml one (ocaml/), there once with the real order book and once
 // with the reference book, and compares what they print, byte for byte (D54). By default 200 logs from seed 1 with
-// 200 events each. Exit code 1 if anything differs. Needs OCaml: see docs/ocaml.md.
+// 200 events each, and then a few events with very many outputs (D65). Exit code 1 if anything differs. Needs OCaml: see
+// docs/ocaml.md.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkSeed, compareReplays, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { LARGE_EVENTS } from "../sim/largeEvents.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { fail, intFlag, parseArgs } from "./args.js";
 
 const RUNNER = join("ocaml", "_build", "default", "bin", "replay.exe");
 const SAMPLE = "examples/sample.ndjson";
 const CHECKPOINTS = "examples/sample.checkpoints.ndjson";
+/** More outputs than a call can have arguments. The reference book is not made for that, so it gets fewer. */
+const MANY = 130_000;
+const FEWER = 300;
 
 const args = parseArgs(process.argv.slice(2), ["logs", "seed", "events"]);
 const [path, ...others] = args.positional;
@@ -77,9 +82,20 @@ try {
         console.log(`run it again: npm run ocaml:diff -- --logs 1 --seed ${seed} --events ${events}`);
       }
     }
+    for (const [name, make] of Object.entries(LARGE_EVENTS)) {
+      for (const [book, engine] of ENGINES) {
+        const n = book === "real" ? MANY : FEWER;
+        const d = compareReplays(plainLog(make(n)), engine, n);
+        if (d !== undefined) report(`large event ${name}, n = ${n}`, book, d);
+      }
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
 if (failed > 0) process.exit(1);
-console.log(path !== undefined ? `${path}: no difference` : `random logs, seeds ${start} to ${start + logs - 1}, ${events} events each: no difference`);
+if (path !== undefined) console.log(`${path}: no difference`);
+else {
+  console.log(`random logs, seeds ${start} to ${start + logs - 1}, ${events} events each: no difference`);
+  console.log(`events with up to ${MANY} outputs (${Object.keys(LARGE_EVENTS).join(", ")}): no difference`);
+}

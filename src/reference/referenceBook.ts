@@ -90,7 +90,7 @@ export class ReferenceBook implements Book {
         this.resting = saved;
         outputs.push({ type: "Cancelled", orderId: cmd.orderId, remainingQty: cmd.qty });
       } else {
-        outputs.push(...trial);
+        for (const o of trial) outputs.push(o);
       }
       return outputs;
     }

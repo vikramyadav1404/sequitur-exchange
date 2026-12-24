@@ -284,6 +284,10 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | R11 | Checkpoints are taken exactly after events whose seq is a multiple of N | `test/replay/replay.prop.test.ts` > "checkpoints are taken exactly at multiples of N" |
 | R12 | usedIds in the hash are sorted whatever order ids arrive in | `test/replay/replay.prop.test.ts` > "usedIds in the hash are sorted even when ids arrive out of order" |
 | R13 | The hash covers the post-only flag of a resting order (D29) | `test/domain/participants.test.ts` > "a resting post-only order hashes differently from a plain limit order" |
+| R14 | An event can have any number of outputs: all of them are there, in order (D65) | `test/engine/largeEvents.test.ts` > "%s: every output is there, in order, and the size of the event does not change what it does" |
+| R15 | The engine can handle every event that the log takes, so a market whose log has a very large one opens again (D65) | `test/engine/largeEvents.test.ts` > "%s: a market whose log has such an event opens again, as often as you like, and goes on" |
+| R16 | No list that grows with the market is spread into a call (D65) | `test/spread.test.ts` > "in the whole program there are only the ones above" |
+| R17 | After a very large event both engines have the same state (D54, D65) | `test/engine/largeEvents.test.ts` > "the state after each of them is the one that the OCaml engine comes to" |
 
 ## Feed rules
 

@@ -26,16 +26,19 @@ export type UncrossResult = {
 };
 
 const sumQty = (os: readonly AuctionOrder[]) => os.reduce((n, o) => n + o.qty, 0);
+// Not Math.min(...ns): there can be more prices than a call can have arguments (D65).
+const least = (ns: readonly number[]) => ns.reduce((a, b) => Math.min(a, b), Infinity);
+const greatest = (ns: readonly number[]) => ns.reduce((a, b) => Math.max(a, b), -Infinity);
 
 /** Which candidate wins (rules 2-4), given the ones with the maximum volume. The reference has its own version. */
 function tieBreak(tied: readonly { price: number; surplus: number }[], referencePrice: number): number {
-  const minAbs = Math.min(...tied.map((c) => Math.abs(c.surplus)));
+  const minAbs = least(tied.map((c) => Math.abs(c.surplus)));
   const left = tied.filter((c) => Math.abs(c.surplus) === minAbs);
   if (left.length === 1) return (left[0] as { price: number }).price;
-  if (left.every((c) => c.surplus > 0)) return Math.max(...left.map((c) => c.price));
-  if (left.every((c) => c.surplus < 0)) return Math.min(...left.map((c) => c.price));
-  const dist = Math.min(...left.map((c) => Math.abs(c.price - referencePrice)));
-  return Math.min(...left.filter((c) => Math.abs(c.price - referencePrice) === dist).map((c) => c.price));
+  if (left.every((c) => c.surplus > 0)) return greatest(left.map((c) => c.price));
+  if (left.every((c) => c.surplus < 0)) return least(left.map((c) => c.price));
+  const dist = least(left.map((c) => Math.abs(c.price - referencePrice)));
+  return least(left.filter((c) => Math.abs(c.price - referencePrice) === dist).map((c) => c.price));
 }
 
 /** `buys`/`sells` are each in priority order: at-auction orders first, then limits best price first, FIFO. */
@@ -71,7 +74,7 @@ export function uncross(buys: readonly AuctionOrder[], sells: readonly AuctionOr
     const sp = supply.get(p) as number;
     return { price: p, volume: Math.min(dp, sp), surplus: dp - sp };
   });
-  const maxVol = Math.max(...scored.map((c) => c.volume));
+  const maxVol = greatest(scored.map((c) => c.volume));
   if (maxVol === 0) return { price: null, volume: 0, surplus: 0, fills: [] };
   const price = tieBreak(scored.filter((c) => c.volume === maxVol), referencePrice) as Price;
   const surplus = (scored.find((c) => c.price === price) as { surplus: number }).surplus;

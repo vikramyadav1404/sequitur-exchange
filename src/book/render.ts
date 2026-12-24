@@ -12,7 +12,7 @@ import type { BookSnapshot, LevelSnapshot } from "../domain/book.js";
  */
 export function renderBook(snap: BookSnapshot): string {
   if (snap.bids.length === 0 && snap.asks.length === 0) return "(empty book)";
-  const width = Math.max(1, ...[...snap.bids, ...snap.asks].map((l) => String(l.price).length));
+  const width = [...snap.bids, ...snap.asks].reduce((n, l) => Math.max(n, String(l.price).length), 1);
   const line = (label: string, l: LevelSnapshot): string =>
     `${label} ${String(l.price).padStart(width)} | ${l.orders.map((o) => `#${o.orderId}:${o.qty}`).join(" ")}`;
 

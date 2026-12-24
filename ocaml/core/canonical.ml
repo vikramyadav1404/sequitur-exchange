@@ -69,18 +69,18 @@ let output o =
 
 let outputs os = print (List (List.map output os))
 
-(** Orders in priority order, grouped by price: [[price, [order, ...]], ...]. *)
-let rec levels (orders : resting list) =
-  match orders with
-  | [] -> []
-  | { price = at; _ } :: _ ->
-      let same_price (o : resting) = Price.equal o.price at in
-      let order (o : resting) =
-        let post_only = if o.post_only then [ String "postOnly" ] else [] in
-        List ([ id o.id; qty o.qty; participant o.participant ] @ post_only)
-      in
-      let level, worse = List.partition same_price orders in
-      List [ price at; List (List.map order level) ] :: levels worse
+(** Orders in priority order, grouped by price: [[price, [order, ...]], ...]. Those with the same price are next to
+    each other, so one walk is enough, however many prices there are. *)
+let levels (orders : resting list) =
+  let order (o : resting) =
+    let post_only = if o.post_only then [ String "postOnly" ] else [] in
+    List ([ id o.id; qty o.qty; participant o.participant ] @ post_only)
+  in
+  let add (o : resting) = function
+    | (at, level) :: worse when Price.equal at o.price -> (at, order o :: level) :: worse
+    | worse -> (o.price, [ order o ]) :: worse
+  in
+  List.fold_right add orders [] |> List.map (fun (at, level) -> List [ price at; List level ])
 
 let limits { max_order_qty; max_abs_position } =
   [ option qty max_order_qty; option (fun lots -> Int lots) max_abs_position ]

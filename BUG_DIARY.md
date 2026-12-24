@@ -263,6 +263,26 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: both options refuse a file with the name `log.ndjson` that is there.
 - **Covered by**: `test/cli/programs.test.ts` > "no program empties the log of a market because it was told to write to that file".
 
+## B22 - REAL: one event with very many outputs stopped the market, and every later start
+- **Found by**: reading what the engine does between the log and its answer, and then trying it with large books. The random
+  tests never had more than a few dozen outputs in one event.
+- **Counterexample**: more resting sell orders than a call can have arguments (about 125,000 in Node), then one market order that
+  takes all of them. `RangeError: Maximum call stack size exceeded`, after the command was logged. From then on the server,
+  `recover` and `replay` failed at this record. The same with an order that cancels as many of its own trader (D30), with the
+  end of an auction, and with an auction that has to choose between as many prices.
+- **Root cause**: `m.outputs.push(...outputs)` in the engine and `Math.max(...)` in the auction. Every item becomes an argument, and
+  all arguments of a call have to fit on the stack.
+- **Fix**: loops (D65).
+- **Covered by**: `test/engine/largeEvents.test.ts`, and `test/spread.test.ts` for the next one who writes such a line.
+
+## B23 - REAL: the OCaml engine needed all memory to write down a book with many prices
+- **Found by**: comparing both engines on the large events of B22. The kernel killed `replay.exe`.
+- **Counterexample**: an auction with 40,000 different prices. Nothing was wrong with the result of a smaller one.
+- **Root cause**: `Canonical.levels` divided all orders that were left into those of the best price and the others, for every price
+  again. Time and memory grew with the square of the number of prices.
+- **Fix**: orders with the same price are next to each other, so one walk over them is enough.
+- **Covered by**: the large events in `npm run ocaml:diff`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

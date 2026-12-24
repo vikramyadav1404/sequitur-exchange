@@ -807,3 +807,25 @@ could both take the old address over (B18).
 | The program `flock` on a descriptor of ours | works on Linux, but Windows does not have it, and a small container may not either |
 | A native module | a dependency that has to be compiled |
 | Only the check of the length | finds the second writer when it writes, but not a recovery next to a server |
+
+## D65 - An event can have any number of outputs: nothing that grows with the market is the arguments of a call
+A command is logged before the engine handles it. So the engine has to be able to handle everything that the log takes:
+otherwise the command is in the log, the exchange stops, and every later start stops at the same place. That happened to events
+with very many outputs, for example one order that takes all of a deep price level, or the end of an auction (B22).
+- **Why**: `list.push(...others)` and `Math.max(...numbers)` make every item an argument. The arguments of a call lie on the
+  stack, and how many fit there depends on the program that runs the code: another thread, another browser or another flag has
+  another limit. So the same log could be fine on one computer and not on the next, which is the one thing that a replay must
+  never be.
+- **Now** the engine, the auction and what is made from outputs go through such lists one item after the other. The order of the
+  outputs is the same, and so is every result that there was before. A market that could not be opened any more opens again,
+  without a change in its log.
+- **`test/spread.test.ts` keeps it that way.** It reads the source, and every spread in the arguments of a call has to be on a
+  short list of ones that stay small.
+- **The OCaml engine gives the same outputs and the same state** for these events (`npm run ocaml:diff`).
+
+| Rejected | Why |
+|---|---|
+| A larger stack for Node | moves the limit, and a browser has its own |
+| A limit on resting orders | a new rule of the market because of a detail of the language |
+| Refuse an event with too many outputs | how many there are is only known after matching, and the log has the command already |
+| Skip a record that the engine can't handle | then this copy of the market differs from the others |
