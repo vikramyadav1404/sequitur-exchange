@@ -92,7 +92,11 @@ describe("the server", () => {
   });
 
   it("says how far the market is, and what its machine does if it is one of a cluster (D83)", async () => {
-    const status = async (base: string): Promise<unknown> => (await fetch(`${base}/api/status`)).json();
+    const status = async (base: string): Promise<unknown> => {
+      const res = await fetch(`${base}/api/status`);
+      expect([res.status, res.headers.get("retry-after")]).toEqual([200, null]);
+      return res.json();
+    };
     expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0 });
     stop?.();
     const cluster = { machine: 2, role: "follower", leader: 1, term: 3 } as const;
@@ -110,6 +114,7 @@ describe("the server", () => {
     const { token } = join(market, "Asha");
     const post = async (path: string, body: object, more: object = {}): Promise<unknown[]> => {
       const res = await fetch(`${base}${path}`, { method: "POST", headers: { ...JSON_TYPE, authorization: `Bearer ${token}`, ...more }, body: JSON.stringify(body) });
+      expect(res.headers.get("retry-after")).toBe("1"); // for all of these it is good to ask again
       return [res.status, await res.json(), calls.splice(0)];
     };
     const [order, key] = [buy(90, 1, { ref: "r1" }), { "x-operator": "op-key" }];
