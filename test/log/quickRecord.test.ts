@@ -54,6 +54,8 @@ describe("the short way", () => {
       '{"v":3,"seq":0,"ts":1,"command":{"type":"Cancel","orderId":1}}', '{"v":3,"seq":03,"ts":1,"command":{"type":"Cancel","orderId":1}}', '{"v":3,"seq":3,"ts":01,"command":{"type":"Cancel","orderId":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"Cancel","orderId":0}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Cancel"}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1,"newQty":0}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1,"newPrice":0,"newQty":5}}', '{"v":3,"seq":,"ts":1,"command":{"type":"Cancel","orderId":1}}',
+      '{"v":3,"seq":3,"ts":,"command":{"type":"Cancel","orderId":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"","orderId":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"","orderId":1,"participant":"a","side":"Buy","price":1,"qty":1}}',
+      '{"v":3,"seq":3,"ts":1,"command":{"type":"","orderId":1,"participant":"a","side":"Buy","qty":1}}',
       '{"v":3,"seq":3,"ts":1,"ref":"","command":{"type":"Cancel","orderId":1}}', `{"v":3,"seq":3,"ts":1,"ref":"${"a".repeat(33)}","command":{"type":"Cancel","orderId":1}}`, '{"v":3,"seq":3,"ts":1,"ref":"a b","command":{"type":"Cancel","orderId":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":" a","side":"Buy","price":1,"qty":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"a ","side":"Buy","price":1,"qty":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"","side":"Buy","price":1,"qty":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"a","side":"Hold","price":1,"qty":1}}',
@@ -61,6 +63,17 @@ describe("the short way", () => {
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimits","orderId":1,"participant":"a","side":"Buy","price":1,"qty":1}}', '{"v":4,"seq":3,"ts":1,"command":{"type":"Cancel","orderId":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Cancel","orderId":1},"x":1}',
     ];
     for (const body of wrong) expect([parseEventLine(withCrc(body)).ok, read(withCrc(body))], body).toEqual([false, undefined]);
+  });
+
+  it("keeps names, but never gives one for another that has the same place", () => {
+    const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
+    const lineOf = (participant: string) => encodeEvent(event({ type: "NewLimit", ...order, participant }));
+    const nameIn = (participant: string) => (read(lineOf(participant)) as { command: { participant: string } }).command.participant;
+    // There are 1024 places, and many more names of two letters: each one after every other of a few, so that all kinds of them meet.
+    const names = letters.flatMap((a) => letters.map((b) => a + b));
+    for (let round = 0; round < 2; round++) for (const name of names) expect(nameIn(name)).toBe(name);
+    // The same with others in the same place on purpose: longer, shorter, and with the same first letters.
+    for (const name of ["a", "ab", "abc", "abd", "xbc", "a".repeat(31), "a".repeat(32), "a".repeat(30) + "b", "ab", "a"]) expect(nameIn(name)).toBe(name);
   });
 
   it("needs the newline and every byte before it", () => {

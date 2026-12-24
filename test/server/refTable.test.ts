@@ -99,8 +99,11 @@ describe("a market that is opened again", () => {
       for (const who of [asha, ravi]) {
         const own = m.last();
         send(who, buy(90 + round, 5, { ref: `new-${who}-${round}` }));
-        const orderId = 1 + sent.filter(([, body]) => !("orderId" in body) && "type" in body && (body as { type: string }).type === "NewLimit").length - 1;
+        const orderId = sent.filter(([, body]) => (body as { type: string }).type.startsWith("New")).length;
         send(who, { type: "Amend", orderId, newQty: 3, ref: `amend-${who}-${round}` });
+        // Orders that never have an owner in the book: nobody sells for so little, and from the second round on that many lots are refused.
+        send(who, { type: "NewFOK", side: "Buy", price: 1, qty: 1, ref: `fok-${who}-${round}` });
+        send(who, buy(90 + round, 1_000, { ref: `large-${who}-${round}` }));
         if (round % 2 === 0) send(who, { type: "Cancel", orderId, ref: `cancel-${who}-${round}` });
         expect(m.last()).toBeGreaterThan(own);
       }

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
 import { crc32 } from "../../src/log/crc32.js";
-import { encodeEvent, encodeEventV2, FileLogWriter, parseEventLine, scanLog } from "../../src/log/eventLog.js";
+import { EMPTY_LOG, encodeEvent, encodeEventV2, FileLogWriter, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -154,6 +154,49 @@ describe("durability policy (D39)", () => {
     expect(seen).toEqual([0, 0, 3, 3, 3]);
     w.flush();
     expect(synced(fs)).toBe(5);
+  });
+
+  it("together: one write with one fsync at the end, whatever the policy is; after that every append is one again", () => {
+    class Watched extends MemoryFileSystem {
+      calls: string[] = [];
+      override append(path: string, data: string, at?: number): void {
+        this.calls.push(`${data.split("\n").length - 1} at ${at}`);
+        super.append(path, data, at);
+      }
+      override fsync(path: string): void {
+        this.calls.push("fsync");
+        super.fsync(path);
+      }
+      since = (): string[] => this.calls.splice(0);
+    }
+    const [one, four] = [1, 4].map((n) => Array.from({ length: n }, (_, i) => `${encodeEvent(ev(i + 1))}\n`).join("").length);
+    for (const [end, places] of [[EMPTY_LOG, [0, one, four]], [undefined, [undefined, undefined, undefined]]] as const) {
+      const fs = new Watched();
+      fs.create("x.log");
+      fs.fsyncDir("");
+      const w = new FileLogWriter("x.log", fs, { kind: "per-event" }, end);
+      w.append(ev(1));
+      expect(fs.since()).toEqual([`1 at ${places[0]}`, "fsync"]);
+      const said = w.together(() => {
+        for (const seq of [2, 3, 4]) w.append(ev(seq));
+        expect([fs.since(), synced(fs)]).toEqual([[], 1]); // nothing of it is there yet
+        return "done";
+      });
+      expect([said, fs.since(), synced(fs)]).toEqual(["done", [`3 at ${places[1]}`, "fsync"], 4]);
+      w.together(() => {});
+      w.flush();
+      expect(fs.since()).toEqual([]);
+      w.append(ev(5));
+      expect(fs.since()).toEqual([`1 at ${places[2]}`, "fsync"]);
+      // What was appended before an error is in the engine already, so it has to be in the log as well.
+      const stop = (): never => {
+        w.append(ev(6));
+        throw new Error("stop");
+      };
+      expect(() => w.together(stop)).toThrow("stop");
+      expect(synced(fs)).toBe(6);
+      expect(scanLog(fs.read("x.log") as string)).toMatchObject({ stop: undefined, events: [1, 2, 3, 4, 5, 6].map((seq) => ({ seq })) });
+    }
   });
 
   it("an fsync error is thrown (fatal), not retried", () => {

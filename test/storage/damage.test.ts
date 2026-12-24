@@ -421,6 +421,16 @@ describe("a second writer (D64)", () => {
     expect(recover(fs, DIR).events.length).toBe(4);
   });
 
+  it("the same for one that writes many events at once", () => {
+    const fs = market(2);
+    const [a, b] = [open(fs), open(fs)];
+    const { event } = a.submit(buy(10, 100, 1));
+    const log = read(fs);
+    expect(() => b.takeAll(() => void b.take({ ...event, command: buy(11, 100, 1) }))).toThrow(/ has \d+ bytes instead of \d+: somebody else has changed it\. Nothing was written\.$/);
+    expect(read(fs)).toBe(log);
+    expect(() => b.submit(buy(12, 100, 1))).toThrow("the exchange stopped after an error");
+  });
+
   it("a log that has become shorter is noticed as well", () => {
     const fs = market(2);
     const ex = open(fs);
