@@ -395,6 +395,11 @@ export class OrderBook implements Book {
     return this.usedIds.get(id);
   }
 
+  /** Everybody who ever had an order accepted. */
+  participants(): Set<ParticipantId> {
+    return new Set(this.usedIds.values());
+  }
+
   /** A resting order's side, price, remaining qty and participant, or undefined. O(1). */
   restingOrder(id: OrderId): { side: Side; price: Price; qty: number; participant: ParticipantId } | undefined {
     const n = this.byId.get(id);

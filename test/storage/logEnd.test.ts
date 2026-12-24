@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { encodeEvent, encodeEventV2, scanLog } from "../../src/log/eventLog.js";
-import { goodRecords, isUnfinishedWrite, LONGEST_RECORD } from "../../src/storage/logEnd.js";
+import { textFile } from "../../src/storage/fs.js";
+import { canBeUnfinished, goodRecords, isUnfinishedWrite, LONGEST_RECORD } from "../../src/storage/logEnd.js";
 import type { EngineCommand, OrderId, ParticipantId, Price, Qty, Ref, SeqNo } from "../../src/domain/types.js";
 import { buy, cancel, sell } from "../support/builders.js";
 
@@ -103,6 +104,23 @@ describe("what no crash leaves behind", () => {
       bigConfig(100).slice(0, 1024) + zeros(900),
     ]) expect(isUnfinishedWrite(rest, 0), JSON.stringify(rest.slice(0, 60))).toBe(false);
     expect(isUnfinishedWrite(zeros(LONGEST_RECORD), 0)).toBe(true); // the limit itself
+  });
+});
+
+describe("canBeUnfinished", () => {
+  it("says the same as isUnfinishedWrite about the end of a file, but reads only the beginning of a long one", () => {
+    const before = record(1);
+    const ends = [
+      record(2).slice(0, -1), record(2), zeros(40), zeros(LONGEST_RECORD), zeros(4 * LONGEST_RECORD), zeros(4 * LONGEST_RECORD + 1), zeros(5_000), "x".repeat(LONGEST_RECORD), "x".repeat(5_000),
+      longest.slice(0, 300), bigConfig(100).slice(0, 1_500), bigConfig(100), bigConfig(100).slice(0, 1_024) + zeros(900), `${bigConfig(100).slice(0, 1_500)}\n${record(3)}`, "\u20ac".repeat(LONGEST_RECORD), "",
+    ];
+    for (const end of ends) {
+      const file = textFile(before + end);
+      let most = 0;
+      const seen = canBeUnfinished({ size: file.size, read: (from, to) => ((most = Math.max(most, Math.min(to, file.size) - from)), file.read(from, to)) }, before.length);
+      expect(seen, JSON.stringify(end.slice(0, 60))).toBe(isUnfinishedWrite(end, before.length));
+      if (!end.includes("ConfigSet")) expect(most).toBeLessThanOrEqual(4 * LONGEST_RECORD);
+    }
   });
 });
 

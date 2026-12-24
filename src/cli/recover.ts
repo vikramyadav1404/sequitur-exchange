@@ -20,7 +20,7 @@ if (dir === undefined || args.positional.length > 1) fail("usage: recover <dir> 
 // Where there is nothing, nothing can change, and nothing should be made either.
 if (nodeFs.list(dir).length > 0) await takeMarket(dir, "Recovery may change its files, so stop that one first.");
 const r = openLog(() => recover(nodeFs, dir, { acceptLoss: args.switches.has("accept-loss") }));
-console.log(`log:       ${r.events.length} valid record(s)${r.truncatedChars > 0 ? `, cut ${r.truncatedChars} char(s) off the end` : ""}`);
+console.log(`log:       ${r.state.lastSeq} valid record(s)${r.truncatedChars > 0 ? `, cut ${r.truncatedChars} char(s) off the end` : ""}`);
 if (r.logProblem !== undefined) console.log(`           stopped at: ${r.logProblem}`);
 if (r.keptIn !== undefined) console.log(`           kept in: ${r.keptIn}`);
 for (const s of r.skippedSnapshots) console.log(`skipped:   ${s}`);

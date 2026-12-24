@@ -15,16 +15,17 @@ export function crc32(text: string): string {
   let c = 0xffffffff;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    if (code > 0x7f) return ofBytes(new TextEncoder().encode(text)); // not in a good record, they are ASCII
+    if (code > 0x7f) return hex(crcOfBytes(new TextEncoder().encode(text))); // not in a good record, they are ASCII
     c = (TABLE[(c ^ code) & 0xff] as number) ^ (c >>> 8);
   }
-  return hex(c);
+  return hex(~c);
 }
 
-function ofBytes(bytes: Uint8Array): string {
-  let c = 0xffffffff;
-  for (const b of bytes) c = (TABLE[(c ^ b) & 0xff] as number) ^ (c >>> 8);
-  return hex(c);
+/** The same checksum as a number, of bytes that may come piece by piece: `before` is the one of all pieces before this one. */
+export function crcOfBytes(bytes: Uint8Array, before = 0): number {
+  let c = ~before;
+  for (let i = 0; i < bytes.length; i++) c = (TABLE[(c ^ (bytes[i] as number)) & 0xff] as number) ^ (c >>> 8);
+  return ~c >>> 0;
 }
 
-const hex = (c: number): string => ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+const hex = (crc: number): string => (crc >>> 0).toString(16).padStart(8, "0");

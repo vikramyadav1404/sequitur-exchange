@@ -8,6 +8,7 @@ const noFs = (name: string) => (): never => {
 
 export const appendFileSync: (...args: unknown[]) => void = noFs("appendFileSync");
 export const readFileSync: (...args: unknown[]) => string = noFs("readFileSync");
+export const readSync: (...args: unknown[]) => number = noFs("readSync");
 export const writeFileSync: (...args: unknown[]) => void = noFs("writeFileSync");
 export const closeSync: (...args: unknown[]) => void = noFs("closeSync");
 export const existsSync: (...args: unknown[]) => boolean = noFs("existsSync");

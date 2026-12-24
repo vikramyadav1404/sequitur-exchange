@@ -7,6 +7,8 @@
 // events that were confirmed. If in doubt, the answer is "damaged": that only costs a question to the operator.
 
 import { parseEventLine } from "../log/eventLog.js";
+import { textFile, type OpenFile } from "./fs.js";
+import { eachLine, LONGEST_TEXT, textOf } from "./logFile.js";
 
 /** The length of the longest record, with its newline, apart from a ConfigSet with limits for many traders. */
 export const LONGEST_RECORD = 323;
@@ -14,6 +16,14 @@ export const LONGEST_RECORD = 323;
 const LONG_CONFIG = /^\{"v":3,"seq":\d+,"ts":-?\d+,(?:"ref":"[\w-]+",)?"command":\{"type":"ConfigSet",[^\0]*$/;
 /** A disk writes this many bytes as a whole or not at all, or a multiple of them. */
 const SECTOR = 512;
+
+/** The same as `isUnfinishedWrite` for everything in the log from byte `at` on, but it reads no more than it has to (D66). */
+export function canBeUnfinished(log: OpenFile, at: number): boolean {
+  const length = log.size - at;
+  // No character has more than four bytes, so this is longer than any record except a ConfigSet, and its beginning says if it is one.
+  if (length > 4 * LONGEST_RECORD && (length > LONGEST_TEXT || !LONG_CONFIG.test(textOf(log.read(at, at + 200))))) return false;
+  return isUnfinishedWrite(textOf(log.read(at, log.size)), at);
+}
 
 /** Can `rest`, which begins at byte `at` of the log, be a write that a crash has cut short? */
 export function isUnfinishedWrite(rest: string, at: number): boolean {
@@ -45,15 +55,17 @@ function inSectors(text: string, at: number): string[] {
   return parts;
 }
 
-/** The records in `rest` that can still be read: how many there are, and the numbers of the first and the last one. */
-export function goodRecords(rest: string): { readonly count: number; readonly first: number; readonly last: number } | undefined {
-  const seqs = rest
-    .split("\n")
-    .slice(0, -1)
-    .flatMap((line) => {
-      const r = parseEventLine(line);
-      return r.ok ? [r.value.seq] : [];
-    });
-  const [first, last] = [seqs[0], seqs.at(-1)];
-  return first === undefined || last === undefined ? undefined : { count: seqs.length, first, last };
+export type GoodRecords = { readonly count: number; readonly first: number; readonly last: number };
+
+/** The records behind a damage that can still be read: how many there are, and the numbers of the first and the last one. */
+export function goodRecordsBehind(log: OpenFile, at: number): GoodRecords | undefined {
+  let found: GoodRecords | undefined;
+  eachLine(log, at, (line) => {
+    const r = line === undefined ? undefined : parseEventLine(line);
+    if (r?.ok === true) found = { count: (found?.count ?? 0) + 1, first: found?.first ?? r.value.seq, last: r.value.seq };
+    return true;
+  });
+  return found;
 }
+
+export const goodRecords = (rest: string): GoodRecords | undefined => goodRecordsBehind(textFile(rest), 0);

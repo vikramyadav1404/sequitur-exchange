@@ -19,6 +19,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import type { ParticipantId } from "../domain/types.js";
+import { DamagedHistoryError } from "./history.js";
 import type { Answer, Market } from "./market.js";
 import { same } from "./names.js";
 import type { Cursor, StatusReply, Why } from "./protocol.js";
@@ -38,6 +39,7 @@ const STATUS: Record<Why, number> = {
   used: 409,
   "other log": 409,
   "too fast": 429,
+  damaged: 503,
   full: 503,
   stopped: 503,
 };
@@ -47,6 +49,8 @@ export type HttpOptions = {
   readonly page: string; // the web app
   readonly operatorKey: string;
   readonly onError: (e: unknown) => void; // something that must not happen, for example a disk that fails
+  /** An old part of the log can't be read any more. The market itself goes on (D67). */
+  readonly onDamage?: (what: string) => void;
   readonly waitMs?: number;
   readonly maxWaiting?: number;
 };
@@ -70,7 +74,7 @@ export function createMarketServer(o: HttpOptions): Server {
         const from = cursor(url);
         if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
         if (who !== undefined) market.see(who);
-        if (market.read(from) === undefined) return no("other log", "this server has another log: start again from 0");
+        if (!market.knows(from)) return no("other log", "this server has another log: start again from 0");
         if (market.waiting() >= (o.maxWaiting ?? MAX_WAITING)) return no("full", "too many clients are waiting");
         const known = url.searchParams.get("online");
         if (known === null || known === String(market.online())) {
@@ -102,8 +106,19 @@ export function createMarketServer(o: HttpOptions): Server {
     if (!r.ok) return no(r.why, r.error);
     // The command is in the log now. A client that does not say where it is, or is wrong about it, only gets the seq.
     const from = url.searchParams.has("after") ? cursor(url) : undefined;
-    const news = (from === undefined ? undefined : market.read(from)) ?? { lines: [], last: market.last(), online: market.online() };
+    const news = (from === undefined ? undefined : readable(() => market.read(from))) ?? { lines: [], last: market.last(), online: market.online() };
     return { status: 200, body: { seq: r.value, ...news } };
+  };
+
+  /** The same for a sender whose command is in the log: that he has to know, also if an old part of the log can't be read. */
+  const readable = <T>(read: () => T): T | undefined => {
+    try {
+      return read();
+    } catch (e) {
+      if (!(e instanceof DamagedHistoryError)) throw e;
+      o.onDamage?.(e.message);
+      return undefined;
+    }
   };
 
   const server = createServer((req, res) => {
@@ -119,6 +134,10 @@ export function createMarketServer(o: HttpOptions): Server {
     }
     answer(req, res, url)
       .catch((e: unknown): Reply => {
+        if (e instanceof DamagedHistoryError) {
+          o.onDamage?.(e.message);
+          return no("damaged", "an old part of the server's log can't be read any more");
+        }
         o.onError(e);
         return { status: 500, body: { why: "stopped", error: "something went wrong on the server" } };
       })

@@ -104,5 +104,3 @@ as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.
 - **A full disk.** Nothing is lost, but the market does not open again until there is some space: an unfinished write has to be copied
   before it is cut off.
 - **Pages that the system drops after a failed fsync** and still shows until the next reboot (D49).
-- **A log that is too long for one string of JavaScript**, and an event with more outputs than one call can take as arguments: such a
-  market can't be opened. The files are whole, and nothing is changed.

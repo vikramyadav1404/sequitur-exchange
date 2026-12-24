@@ -1,0 +1,97 @@
+// READING A LOG PIECE BY PIECE (D66). A log grows as long as its market lives, so nothing here holds more of it at once than one
+// piece, or one record if that is longer. A file can be longer than the longest text that a program can have.
+//
+// A newline is one byte, and in UTF-8 no other character has this byte in it. So the file can be cut at newlines first, and
+// turned into text after that.
+
+import { crcOfBytes } from "../log/crc32.js";
+import { LogScan } from "../log/eventLog.js";
+import type { SequencedEvent } from "../domain/types.js";
+import type { OpenFile } from "./fs.js";
+
+/** So many bytes are read at once. */
+export const PIECE = 1 << 20;
+/** No text is longer than this in V8, the engine of Node and Chrome. The writer makes a record as one text, so no record is longer. */
+export const LONGEST_TEXT = 2 ** 29 - 24;
+const NEWLINE = 0x0a;
+
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // it would drop this mark, and a record with one in front is damaged
+/** The text of some bytes. One that is no text becomes U+FFFD. */
+export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes);
+
+/**
+ * Visit the lines of `file` from byte `from` on, each without its newline, until `visit` returns false. A line that can't be a
+ * text, because it is too long or has characters that no record has, is `undefined`.
+ * Returns true if something is behind the last newline.
+ */
+export function eachLine(file: OpenFile, from: number, visit: (line: string | undefined) => boolean, piece = PIECE, longest = LONGEST_TEXT): boolean {
+  let length = piece;
+  for (let at = from; at < file.size; ) {
+    const bytes = file.read(at, at + length);
+    if (bytes.length === 0) throw new Error("the file has become shorter while it was read");
+    const end = bytes.lastIndexOf(NEWLINE) + 1;
+    if (end > 0) {
+      const text = textOf(bytes.subarray(0, end));
+      for (let pos = 0; pos < text.length; ) {
+        const newline = text.indexOf("\n", pos);
+        if (!visit(text.slice(pos, newline))) return false;
+        pos = newline + 1;
+      }
+      at += end;
+      length = piece;
+    } else if (at + bytes.length >= file.size) {
+      return true;
+    } else if (length < longest && !hasControlCharacter(bytes)) {
+      length = Math.min(2 * length, longest); // the line is longer than this piece: look at more of it
+    } else {
+      const newline = nextNewline(file, at + bytes.length, piece);
+      if (newline === undefined) return true;
+      if (!visit(undefined)) return false;
+      at = newline + 1;
+      length = piece;
+    }
+  }
+  return false;
+}
+
+/** JSON has none of these in a text and only tabs and line ends between its parts. Zeros, for example, are what is left of a write that never got to the disk. */
+const hasControlCharacter = (bytes: Uint8Array): boolean => bytes.some((b) => b < 0x20 && b !== 0x09 && b !== 0x0d);
+
+function nextNewline(file: OpenFile, from: number, piece: number): number | undefined {
+  for (let at = from; at < file.size; at += piece) {
+    const k = file.read(at, at + piece).indexOf(NEWLINE);
+    if (k !== -1) return at + k;
+  }
+  return undefined;
+}
+
+/** The longest valid prefix of a log file (D41). `each` gets every event in it, with its line. */
+export function scanFile(file: OpenFile, each: (event: SequencedEvent, line: string) => void, piece = PIECE): LogScan {
+  const scan = new LogScan(each);
+  if (eachLine(file, 0, (line) => scan.take(line), piece)) scan.takeRest();
+  return scan;
+}
+
+/** A checksum over everything from byte `from` on. */
+export function checksum(file: OpenFile, from: number): number {
+  let crc = 0;
+  for (let at = from; at < file.size; at += PIECE) crc = crcOfBytes(file.read(at, at + PIECE), crc);
+  return crc;
+}
+
+/** Is all of this text? A byte that is none reads as U+FFFD, whatever it was. */
+export function isText(file: OpenFile): boolean {
+  for (let at = 0; at < file.size; at += PIECE) if (textOf(file.read(at, at + PIECE)).includes("\ufffd")) return false;
+  return true;
+}
+
+/** Is everything in `file` from byte `from` on the same as all of `other`? */
+export function sameBytes(file: OpenFile, from: number, other: OpenFile): boolean {
+  if (file.size - from !== other.size) return false;
+  for (let at = 0; at < other.size; at += PIECE) {
+    const [a, b] = [file.read(from + at, from + at + PIECE), other.read(at, at + PIECE)];
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  }
+  return true;
+}

@@ -57,9 +57,6 @@ export function encodeSnapshot(state: EngineState, logSum?: string): string {
   });
 }
 
-/** Does this snapshot say to which log it belongs? */
-export const namesItsLog = (text: string): boolean => /,"log":"[0-9a-f]{8}"\}$/.test(text);
-
 /** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
 export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string): string {
   const name = snapshotName(state.lastSeq);
@@ -87,6 +84,20 @@ type Canonical = {
   risk: { config: [number | null, number | null, number | null, [string, number | null, number | null][]]; positions: [string, number][]; lastTradePrice: number | null };
   phase: unknown;
 };
+
+/** What a snapshot file has: the state, and the checksum of the log that it belongs to. Older versions did not write that. */
+export type SavedState = { readonly state: EngineState; readonly log: string | undefined };
+
+/** Read and check a snapshot file. Any problem is an error, never a throw. */
+export function readSnapshot(fs: FileSystem, path: string): Result<SavedState> {
+  try {
+    const text = fs.read(path) ?? "";
+    const state = decodeSnapshot(text);
+    return state.ok ? ok({ state: state.value, log: /,"log":"([0-9a-f]{8})"\}$/.exec(text)?.[1] }) : state;
+  } catch (e) {
+    return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`); // for example, it is too long for one text
+  }
+}
 
 /**
  * Parse and check a snapshot file. Any problem (bad JSON, wrong hash, wrong shape) is an error, never a throw. `sumAt` gives the

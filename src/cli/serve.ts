@@ -53,19 +53,20 @@ if (!args.switches.has("no-house")) {
 }
 
 const operatorKey = randomBytes(9).toString("base64url");
-const server = createMarketServer({ market, page, operatorKey, onError: broken });
+const damages = new Set<string>(); // each is said once
+const server = createMarketServer({ market, page, operatorKey, onError: broken, onDamage });
 server.on("error", (e: NodeJS.ErrnoException) => {
   if (e.code === "EADDRINUSE") fail(`port ${port} is in use. Is the server already running? Otherwise choose another one: npm run serve -- --port ${port + 1}`);
   broken(e);
 });
 server.listen(port, host, () => {
   const recovered = market.recovered();
-  const { events, from, replayed } = recovered;
+  const { state, from, replayed } = recovered;
   console.log("Sequitur is live.\n");
   console.log(`  open:        http://localhost:${port}`);
   if (args.switches.has("lan")) for (const a of lanAddresses()) console.log(`  same Wi-Fi:  http://${a}:${port}`);
   console.log(`  operator:    http://localhost:${port}/#operator=${operatorKey}   (may change the market phase; keep it to yourself)`);
-  console.log(`  market:      ${dir}, ${events.length === 0 ? "new" : `${events.length} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
+  console.log(`  market:      ${dir}, ${state.lastSeq === 0 ? "new" : `${state.lastSeq} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
   for (const note of recoveryNotes(recovered)) console.log(`  recovery:    ${note}`);
   console.log("\nCtrl+C stops it. The market is kept.");
 });
@@ -79,6 +80,13 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     console.log(`\nStopped after event ${market.last()}. The next start goes on from there.`);
     process.exit(0);
   });
+}
+
+/** The state in memory is right, and new events are written behind the damage. But the next start will refuse this log. */
+function onDamage(what: string): void {
+  if (damages.has(what)) return;
+  damages.add(what);
+  console.error(`DAMAGE: ${what}. The market goes on, but it will not open again with this log. Copy the whole directory now, and see docs/storage.md.`);
 }
 
 /** After an error the exchange must not go on (D49). The process ends, and the next start recovers from the disk. */

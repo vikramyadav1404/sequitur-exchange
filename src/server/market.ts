@@ -13,10 +13,12 @@
 import { phaseName } from "../auction/phase.js";
 import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Durability } from "../log/eventLog.js";
+import { joinPath, type FileSystem } from "../storage/fs.js";
+import { LOG_NAME } from "../storage/recovery.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { participantId, ref, type EngineCommand, type OrderId, type ParticipantId, type PhaseName } from "../domain/types.js";
-import type { FileSystem } from "../storage/fs.js";
+import { participantId, ref, type OrderId, type ParticipantId, type PhaseName, type SequencedEvent } from "../domain/types.js";
+import { History } from "./history.js";
 import { loadKey, Names } from "./names.js";
 import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
@@ -27,6 +29,8 @@ const refuse = (why: Why, error: string): Answer<never> => ({ ok: false, why, er
 export const CHECK_EVERY = 25;
 /** Most events in one reply. A client that is far behind asks again. */
 export const MAX_LINES = 2000;
+/** So many state hashes are kept, the newest ones. */
+const MAX_CHECKS = 300;
 const MAX_NAMES = 1000;
 /** A trader may send BURST commands at once, and gets PER_SECOND new ones every second. */
 export const BURST = 20;
@@ -64,9 +68,26 @@ const OPERATOR = "";
 const refKey = (sender: string, ref: string): string => `${sender}/${ref}`; // no name has a "/"
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
+/** What has to be known about the commands in the log, collected while recovery goes through it. */
+class Commands {
+  nextId = 1;
+  /** The seq of every command that came with a ref, by sender and ref. */
+  readonly refs = new Map<string, number>();
+  /** Cancels and amends do not say who sent them. That is the owner of the order, who is known when the book is there. */
+  private readonly open: { readonly ref: string; readonly seq: number; readonly orderId: OrderId }[] = [];
+
+  add({ command, ref, seq }: SequencedEvent): void {
+    if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
+    if (ref === undefined) return;
+    if ("orderId" in command && !("participant" in command)) this.open.push({ ref, seq, orderId: command.orderId });
+    else this.refs.set(refKey("participant" in command ? command.participant : OPERATOR, ref), seq);
+  }
+  resolve(ownerOf: (id: OrderId) => ParticipantId | undefined): void {
+    for (const { ref, seq, orderId } of this.open.splice(0)) this.refs.set(refKey(ownerOf(orderId) ?? OPERATOR, ref), seq);
+  }
+}
+
 export class Market {
-  /** The log as text: line k-1 is event k. */
-  private readonly lines: string[];
   /** The state hashes that were computed so far, by seq. */
   private readonly checks = new Map<number, Checkpoint>();
   private readonly sleeping = new Set<() => void>();
@@ -74,16 +95,19 @@ export class Market {
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
   /** In lower case: "vikram" and "Vikram" would look like the same trader. */
   private readonly taken = new Set<string>();
-  /** The seq of every command that came with a ref, by sender and ref. */
-  private readonly refs = new Map<string, number>();
-  private nextId = 1;
   private closed = false;
 
   /** Recover the market in `dir`, or start a new one there. */
   static open(o: MarketOptions): Market {
     const { durability = { kind: "per-event" }, snapshotEvery = 1000 } = o;
-    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery });
-    const market = new Market(exchange, new Names(loadKey(o.fs, o.dir, o.makeKey)), o.clock);
+    const history = new History(o.fs, joinPath(o.dir, LOG_NAME));
+    const commands = new Commands();
+    const each = (event: SequencedEvent, line: string): void => {
+      history.add(line);
+      commands.add(event);
+    };
+    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, each });
+    const market = new Market(exchange, new Names(loadKey(o.fs, o.dir, o.makeKey)), o.clock, history, commands);
     if (market.last() === 0) market.submit(HOUSE.maker, LIMITS, true);
     return market;
   }
@@ -92,12 +116,12 @@ export class Market {
     private readonly exchange: DurableExchange,
     private readonly names: Names,
     private readonly clock: Clock,
+    private readonly history: History,
+    private readonly commands: Commands,
   ) {
-    const { events, state } = exchange.recovered;
-    this.lines = events.map(encodeEvent);
-    for (const { command } of events) if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
-    for (const e of events) if (e.ref !== undefined) this.refs.set(refKey(this.senderOf(e.command), e.ref), e.seq);
-    for (const [, owner] of state.book.ownerList()) this.taken.add(owner.toLowerCase());
+    const { book } = exchange.current();
+    commands.resolve((id) => book.ownerOf(id));
+    for (const owner of book.participants()) this.taken.add(owner.toLowerCase());
     for (const name of [LEGACY_PARTICIPANT, HOUSE.maker, HOUSE.taker]) this.taken.add(name.toLowerCase());
   }
 
@@ -151,7 +175,7 @@ export class Market {
     const isControl = CONTROL.includes(body["type"]);
     if (isControl && !operator) return refuse("not allowed", "only the operator of this server can do this");
     const key = own === undefined ? undefined : refKey(isControl ? OPERATOR : who, own.value);
-    const before = key === undefined ? undefined : this.refs.get(key);
+    const before = key === undefined ? undefined : this.commands.refs.get(key);
     // This comes before the limit and everything else that can refuse: the sender must not be told "refused" about a
     // command that is in the log.
     if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: before } : refuse("used", "this ref belongs to another command");
@@ -160,7 +184,7 @@ export class Market {
     let raw: Record<string, unknown> = body;
     if (NEW_ORDERS.includes(body["type"])) {
       if ("orderId" in body || "participant" in body) return refuse("bad request", "the server gives a new order its orderId and participant");
-      raw = { ...body, orderId: this.nextId, participant: who };
+      raw = { ...body, orderId: this.commands.nextId, participant: who };
     } else if (!isControl && "orderId" in body) {
       const owner = this.exchange.current().book.ownerOf(body["orderId"] as OrderId);
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
@@ -169,9 +193,9 @@ export class Market {
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
     const { event } = this.exchange.submit(command.value, own?.value); // throws if the disk fails; then the process has to end (D39, D49)
-    if (raw !== body) this.nextId++;
-    this.lines.push(encodeEvent(event));
-    if (key !== undefined) this.refs.set(key, event.seq);
+    if (raw !== body) this.commands.nextId++;
+    this.history.add(encodeEvent(event));
+    if (key !== undefined) this.commands.refs.set(key, event.seq);
     if (event.seq % CHECK_EVERY === 0) this.check();
     this.wakeAll();
     return { ok: true, value: event.seq };
@@ -179,17 +203,11 @@ export class Market {
 
   /** Is event `seq` what somebody gets who sends `body`? A new order has got its orderId and participant from the server. */
   private isCommand(seq: number, body: Record<string, unknown>): boolean {
-    const event = parseEventLine(this.lines[seq - 1] as string);
+    const event = parseEventLine(this.history.lines(seq, 1)[0] as string);
     if (!event.ok) return false;
     const first = event.value.command;
     const again = parseCommand("participant" in first ? { orderId: first.orderId, participant: first.participant, ...body } : body);
     return again.ok && JSON.stringify(again.value) === JSON.stringify(first);
-  }
-
-  /** Who sent a command of the log. Only its owner can cancel or amend an order. */
-  private senderOf(command: EngineCommand): string {
-    if ("participant" in command) return command.participant;
-    return ("orderId" in command ? this.exchange.current().book.ownerOf(command.orderId) : undefined) ?? OPERATOR;
   }
 
   private withinLimit(who: ParticipantId): boolean {
@@ -207,15 +225,20 @@ export class Market {
   private check(): void {
     const state = this.exchange.current();
     this.checks.set(state.lastSeq, { seq: state.lastSeq, stateHash: stateHash(state) });
+    if (this.checks.size > MAX_CHECKS) this.checks.delete(this.checks.keys().next().value as number); // the oldest one
   }
 
   // ---------- the log ----------
 
+  /** Is this event one of this log? */
+  knows(from: Cursor): boolean {
+    return from.after === 0 || (from.after <= this.last() && crcOf(this.history.lines(from.after, 1)[0] as string) === from.crc);
+  }
+
   /** What came after the client's last event; undefined if that event is not one of this log. */
   read(from: Cursor): LogReply | undefined {
-    if (from.after > this.lines.length) return undefined;
-    if (from.after > 0 && crcOf(this.lines[from.after - 1] as string) !== from.crc) return undefined;
-    const lines = this.lines.slice(from.after, from.after + MAX_LINES);
+    if (!this.knows(from)) return undefined;
+    const lines = this.history.lines(from.after + 1, MAX_LINES);
     const end = from.after + lines.length;
     // A client that has just come gets a hash at once, the others the one of every CHECK_EVERY-th event.
     if (from.after === 0 && end === this.last()) this.check();
@@ -225,7 +248,7 @@ export class Market {
 
   /** Resolves when there is an event after `after`, when somebody new comes, when `signal` is aborted, or when the market closes. */
   news(after: number, signal: AbortSignal): Promise<void> {
-    if (this.closed || signal.aborted || this.lines.length > after) return Promise.resolve();
+    if (this.closed || signal.aborted || this.last() > after) return Promise.resolve();
     return new Promise((resolve) => {
       const wake = () => {
         this.sleeping.delete(wake);
@@ -252,7 +275,7 @@ export class Market {
   }
 
   last(): number {
-    return this.lines.length;
+    return this.history.last();
   }
 
   phase(): PhaseName {

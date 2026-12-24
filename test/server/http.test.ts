@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { connect, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMarketServer } from "../../src/server/http.js";
+import { RECENT } from "../../src/server/history.js";
 import { HOUSE, type Market } from "../../src/server/market.js";
 import { crcOf, type JoinReply, type LogReply, type OrderReply, type Problem, type StatusReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
@@ -16,18 +17,19 @@ const JSON_TYPE = { "content-type": "application/json" };
 let stop: (() => void) | undefined;
 afterEach(() => stop?.());
 
-async function start(limits: { waitMs?: number; maxWaiting?: number } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[] }> {
+async function start(limits: { waitMs?: number; maxWaiting?: number } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[]; damages: string[] }> {
   const fs = new MemoryFileSystem();
   const market = openMarket(fs);
   const errors: unknown[] = [];
-  const server = createMarketServer({ market, page: PAGE, operatorKey: "op-key", onError: (e) => errors.push(e), waitMs: 5_000, ...limits });
+  const damages: string[] = [];
+  const server = createMarketServer({ market, page: PAGE, operatorKey: "op-key", onError: (e) => errors.push(e), onDamage: (what) => damages.push(what), waitMs: 5_000, ...limits });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   stop = () => {
     server.close();
     server.closeAllConnections();
   };
-  return { market, fs, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, errors };
+  return { market, fs, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, errors, damages };
 }
 
 /** What a browser does: take a name, send orders, and replay the server's log. */
@@ -283,5 +285,28 @@ describe("the server", () => {
     fs.failNextFsync = true;
     const res = await fetch(`${base}/api/orders`, { method: "POST", headers: { ...JSON_TYPE, authorization: `Bearer ${c.token}` }, body: JSON.stringify(buy(10, 1)) });
     expect([res.status, await res.json(), errors.length]).toEqual([500, { why: "stopped", error: "something went wrong on the server" }, 1]);
+  });
+});
+
+describe("an old part of the log that can't be read any more (D67)", () => {
+  it("is said to whoever asks for it; everybody else goes on, and a command that got in is never said to be lost", async () => {
+    const { base, market, fs, errors, damages } = await start();
+    const asha = new Client(base);
+    await asha.enter("Asha");
+    while (market.last() < 2 * RECENT + 10) market.submit(HOUSE.maker, buy(100, 1));
+    const last = market.last();
+    fs.corrupt("live/log.ndjson", 700, "#");
+
+    const get = async (path: string) => (await fetch(`${base}${path}`)).json();
+    expect(await get("/api/log?after=0")).toEqual({ why: "damaged", error: "an old part of the server's log can't be read any more" });
+    expect((await fetch(`${base}/api/log?after=0`)).status).toBe(503);
+    const crc = crcOf((fs.read("live/log.ndjson") as string).trimEnd().split("\n").at(-1) as string);
+    expect(((await get(`/api/log?after=${last}&crc=${crc}&online=5`)) as LogReply).last).toBe(last); // somebody who has the old part already
+
+    const order = await fetch(`${base}/api/orders?after=0`, { method: "POST", headers: { ...JSON_TYPE, authorization: `Bearer ${asha.token}` }, body: JSON.stringify(buy(99, 1)) });
+    expect([order.status, await order.json()]).toEqual([200, { seq: last + 1, lines: [], last: last + 1, online: expect.any(Number) }]);
+    expect(damages.length).toBe(3);
+    expect(new Set(damages)).toEqual(new Set(["live/log.ndjson: record 4 can't be read any more"]));
+    expect(errors).toEqual([]);
   });
 });

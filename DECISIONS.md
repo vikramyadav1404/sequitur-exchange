@@ -829,3 +829,46 @@ with very many outputs, for example one order that takes all of a deep price lev
 | A limit on resting orders | a new rule of the market because of a detail of the language |
 | Refuse an event with too many outputs | how many there are is only known after matching, and the log has the command already |
 | Skip a record that the engine can't handle | then this copy of the market differs from the others |
+
+## D66 - A log is read piece by piece (extends D41 and D63)
+Recovery read the whole log into one string and then made a list of all events. No string in V8 is longer than 2^29 - 24
+characters, so from some length on a market with an undamaged log could not be opened any more (B24), and long before that the
+memory for one start was several times the size of the file. A log only ever grows, so nothing that opens it may depend on having
+all of it at once.
+- **One pass.** `src/storage/logFile.ts` reads the file in pieces, cuts them at newlines and turns only whole lines into text. In
+  UTF-8 the byte of a newline is never a part of another character, so it does not matter where a piece ends. `LogScan` takes one
+  line after the other, with exactly the checks that there were before, and the engine follows it. No event is kept.
+- **The snapshot is chosen first**, the newest one that can be read. The pass shows if it belongs to this log: at its event the
+  checksum over the records so far has to be the one in the snapshot (D63). Only if it is not, there is a second pass.
+- **What is refused is the same as before**, and it is still decided before any file is changed. One thing is new: if the engine
+  fails at a good record, that is an `EngineError` with the number of the event. The record is not damaged, so accepting a loss does
+  not help either, and nobody should be told that it does.
+- **No new limit for a record.** The writer makes a record as one string and the reader reads it as one, so every record that can be
+  written can be read. A longer line, or a long one with control characters (zeros, for example), was never a record. It is
+  passed over without having it in memory, and it is damage like every other line that can't be read.
+- **The end that is kept** (`log.cut-*`) is copied and compared in pieces, too. That the log has not changed in the meantime is seen
+  by a checksum over its end, before and after.
+- `Recovered.events` reads the log again when somebody asks for it. It is for tests and short logs.
+
+| Rejected | Why |
+|---|---|
+| Read the file as bytes at once | Node refuses files above 2 GiB, and the memory still grows with the log |
+| More memory for Node | the length of a string does not depend on it |
+| Several shorter log files | needed only to delete old ones, and nothing is ever deleted here; a second file is a second thing that can be missing |
+| Start at the snapshot and not read what is before it | faster, but damage in old records would be found by nobody (D63) |
+
+## D67 - The server keeps the newest records in memory and reads the others from the file (extends D58)
+The server had every line of the log in memory, for clients that start at the first event. Almost all requests are about the
+newest events.
+- `src/server/history.ts` has the newest few thousand lines and the place in the file of every 256th record. Older records are
+  read when somebody asks for them, and every one of them is checked again: its checksum and its number.
+- **If an old record can't be read any more**, whoever asks for it gets status 503 with the reason `damaged`, and the server says so
+  once on its screen. The market goes on: its state does not come from there, and new records are good. A trader whose order was
+  logged gets its number in any case.
+- What the server has to know about all commands (the next order id, the refs of D59) is collected while recovery goes through
+  the log, so there is no second list of events for that.
+
+| Rejected | Why |
+|---|---|
+| Stop the market when an old record is damaged | the traders who are there do not need it; stopping takes the market from them and repairs nothing |
+| Send the record as it is and let the client find out | the client would start again from the first event, and find it again |

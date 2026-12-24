@@ -153,6 +153,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D36 | The lock file keeps every other process out, under whatever name, and is free when its holder is killed (D64) | `test/storage/lockFile.test.ts` > "the lock of another process counts, under whatever name the file is reached, and ends when that process is killed" |
 | D37 | The lock stays for as long as the process runs, and a lock that can't be taken is an error (D64) | `test/storage/lockFile.test.ts` > "anything but a busy lock is an error: another content, a folder, a missing folder" |
 | D38 | A snapshot of an older version is only used if the log gives the same state (D63) | `test/storage/damage.test.ts` > "one of an older version does not name its log: it is used only if the log gives the same state, also in what the state hash does not cover" |
+| D39 | Reading a log piece by piece gives the same events, the same end and the same reason as reading it at once, wherever the pieces end (property) (D66) | `test/storage/logFile.test.ts` > "finds the same events, the same end and the same reason as scanLog, in good logs and in damaged ones" |
+| D40 | Recovery goes through the log once and never asks for more than one piece of it at a time (D66) | `test/storage/streaming.test.ts` > "is enough with a good snapshot or without one, and never asks for more than one piece" |
+| D41 | A line of the log is as long as it wants to be, up to the longest string; a longer one, or zeros, is passed over without having it in memory (D66) | `test/storage/logFile.test.ts` > "does not hold a long line of zeros in memory, and finds what comes after it" |
+| D42 | If the engine can't handle a good record, recovery names it and changes no file, also if a loss is accepted (D66) | `test/storage/streaming.test.ts` > "is an error of the program that names the event, and no file is changed, also if a loss is accepted" |
 
 ## Simulation rules (D48)
 
@@ -333,6 +337,8 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | N38 | They all refuse a damaged market with a message and exit code 2; `recover --accept-loss` goes on (D63) | `test/cli/programs.test.ts` > "is refused by every program, with a message and without a change; --accept-loss goes on and keeps what it cuts off" |
 | N39 | The server says what recovery has cut off or not used (D63) | `test/cli/programs.test.ts` > "a write that was cut short does not stop the server; it says what it has cut off" |
 | N40 | A program that writes a new file does not empty the log of a market with it (D64) | `test/cli/programs.test.ts` > "no program empties the log of a market because it was told to write to that file" |
+| N41 | Any part of the log can be asked for, but only the newest records are in memory (D67) | `test/server/history.test.ts` > "holds between RECENT and twice as many of them in memory" |
+| N42 | An old record that can't be read any more is never sent, and the market goes on without it (D67) | `test/server/http.test.ts` > "is said to whoever asks for it; everybody else goes on, and a command that got in is never said to be lost" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

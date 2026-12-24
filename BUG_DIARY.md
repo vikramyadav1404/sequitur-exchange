@@ -283,6 +283,17 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: orders with the same price are next to each other, so one walk over them is enough.
 - **Covered by**: the large events in `npm run ocaml:diff`.
 
+## B24 - REAL: a market with a long log could not be opened any more
+- **Found by**: making longer and longer logs and opening them.
+- **Counterexample**: about 3.4 million ordinary events. `Cannot create a string longer than 0x1fffffe8 characters`, from the server
+  and from `recover`, with any amount of memory. Nothing was wrong with the file, and the running server had written it without
+  a problem: only the next start failed.
+- **Root cause**: the log was read as one string. Before that limit the string, the list of its lines and the list of all events
+  were in memory at the same time, which needed gigabytes.
+- **Fix**: the log is read piece by piece, and the engine follows (D66). The server has only the newest lines in memory (D67).
+- **Covered by**: `test/storage/logFile.test.ts` (the same result as reading it at once, wherever the pieces end),
+  `test/storage/streaming.test.ts` and `test/server/history.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

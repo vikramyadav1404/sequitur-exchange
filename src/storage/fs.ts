@@ -1,9 +1,25 @@
 // FILE SYSTEM INTERFACE (D37). Every file the project touches goes through this, so tests can use
 // an in-memory file system that also simulates crashes, and the web app can run without node:fs.
 
+/** A file that is open for reading. */
+export interface OpenFile {
+  /** In bytes, when it was opened. */
+  readonly size: number;
+  /** The bytes from `from` up to `to`, or to the end of the file. They are only good until the next call. */
+  read(from: number, to: number): Uint8Array;
+}
+
+/** A text as if it were a file. */
+export function textFile(text: string): OpenFile {
+  const bytes = new TextEncoder().encode(text);
+  return { size: bytes.length, read: (from, to) => bytes.subarray(from, to) };
+}
+
 export interface FileSystem {
-  /** Whole file as text, or undefined if it does not exist. */
+  /** Whole file as text, or undefined if it does not exist. Not for a file that can become very long, like a log (D66). */
   read(path: string): string | undefined;
+  /** Open a file as long as `work` runs, and return its result; undefined if there is no such file. */
+  reading<T>(path: string, work: (file: OpenFile) => T): T | undefined;
   /** Create (or empty) a file. */
   create(path: string): void;
   /**
@@ -64,6 +80,10 @@ export class MemoryFileSystem implements FileSystem {
 
   read(path: string): string | undefined {
     return this.files.get(path)?.data;
+  }
+  reading<T>(path: string, work: (file: OpenFile) => T): T | undefined {
+    const text = this.read(path);
+    return text === undefined ? undefined : work(textFile(text));
   }
   create(path: string): void {
     this.files.set(path, { data: "", synced: 0 });

@@ -213,25 +213,59 @@ export type ScanResult = {
 };
 
 /**
- * Read records until the first one that is partial (no newline: a torn write), invalid (bad JSON,
- * bad checksum, bad field) or out of sequence. Everything before it is the valid prefix.
- * `each` gets the line of every record in it. Never throws.
+ * Finds the valid prefix of a log line by line, so that nobody has to hold all of it: give `take` one line after the other until
+ * it returns false. The prefix ends before the first record that is partial (no newline: a torn write), invalid (bad JSON, bad
+ * checksum, bad field) or out of sequence. Records are ASCII, so its length is the same in characters and in bytes.
  */
+export class LogScan implements Omit<ScanResult, "events"> {
+  /** How many good records there were: 1 to `count`. */
+  count = 0;
+  validLength = 0;
+  stop: string | undefined;
+  unknownRecord = false;
+  constructor(private readonly each: (event: SequencedEvent, line: string) => void) {}
+
+  /** The next line, without its newline; `undefined` for one that is no text. */
+  take(line: string | undefined): boolean {
+    const r = line === undefined ? err("not a record, and too long to be read") : parseEventLine(line);
+    if (!r.ok || line === undefined) {
+      this.unknownRecord = line !== undefined && splitCrc(line).crc === "right";
+      this.stop = `record ${this.count + 1}: ${r.ok ? "" : r.error}`;
+      return false;
+    }
+    if (r.value.seq !== this.count + 1) {
+      this.stop = `record ${this.count + 1}: seq ${r.value.seq}`;
+      return false;
+    }
+    this.count++;
+    this.validLength += line.length + 1;
+    this.each(r.value, line);
+    return true;
+  }
+
+  /** There is something behind the last newline. */
+  takeRest(): void {
+    this.stop = `partial record at char ${this.validLength}`;
+  }
+}
+
+/** The valid prefix of a log that is one text. `each` gets the line of every record in it. Never throws. */
 export function scanLog(text: string, each: (line: string, seq: SeqNo) => void = () => {}): ScanResult {
   const events: SequencedEvent[] = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const nl = text.indexOf("\n", pos);
-    if (nl === -1) return { events, validLength: pos, stop: `partial record at char ${pos}`, unknownRecord: false };
-    const line = text.slice(pos, nl);
-    const r = parseEventLine(line);
-    if (!r.ok) return { events, validLength: pos, stop: `record ${events.length + 1}: ${r.error}`, unknownRecord: splitCrc(line).crc === "right" };
-    if (r.value.seq !== events.length + 1) return { events, validLength: pos, stop: `record ${events.length + 1}: seq ${r.value.seq}`, unknownRecord: false };
-    events.push(r.value);
-    each(line, r.value.seq);
-    pos = nl + 1;
+  const scan = new LogScan((event, line) => {
+    events.push(event);
+    each(line, event.seq);
+  });
+  for (let pos = 0; pos < text.length; ) {
+    const newline = text.indexOf("\n", pos);
+    if (newline === -1) {
+      scan.takeRest();
+      break;
+    }
+    if (!scan.take(text.slice(pos, newline))) break;
+    pos = newline + 1;
   }
-  return { events, validLength: pos, stop: undefined, unknownRecord: false };
+  return { events, validLength: scan.validLength, stop: scan.stop, unknownRecord: scan.unknownRecord };
 }
 
 const CRC_SUFFIX = /,"crc":"([0-9a-f]{8})"\}$/;
@@ -243,6 +277,9 @@ function splitCrc(line: string): { readonly text: string; readonly crc: "none" |
   const text = `${line.slice(0, m.index)}}`;
   return { text, crc: crc32(text) === m[1] ? "right" : "wrong" };
 }
+
+/** Is this record number `seq`, as this version of the program writes it? Looks only at its beginning and its checksum. */
+export const isRecord = (line: string, seq: number): boolean => line.startsWith(`{"v":${LOG_VERSION},"seq":${seq},"ts":`) && splitCrc(line).crc === "right";
 
 export function parseEventLine(line: string): Result<SequencedEvent> {
   // v3: check the checksum on the exact text first, then read the body like a v2 record.
