@@ -2,8 +2,9 @@
 
 import { describe, expect, it } from "vitest";
 import { canonicalRisk, initialRisk, limitsFor, type RiskState } from "../../src/risk/riskGate.js";
-import type { ParticipantId, Price, RiskConfig } from "../../src/domain/types.js";
-import { buy, sell, who } from "../support/builders.js";
+import { replayEvents } from "../../src/replay/replay.js";
+import type { EngineCommand, ParticipantId, Price, RiskConfig, SeqNo } from "../../src/domain/types.js";
+import { amend, buy, cancel, sell, who } from "../support/builders.js";
 import { engineStory } from "../support/story.js";
 
 describe("limitsFor", () => {
@@ -103,5 +104,96 @@ describe("risk stories (more)", () => {
          | ---------
       positions [["alice",3],["bob",-3]] last trade 100"
     `);
+  });
+});
+
+describe("the position limit, both sides of it (D32, D70)", () => {
+  const LIMIT = 5;
+  const outcome = (commands: EngineCommand[], limit = LIMIT): string => {
+    const setup: EngineCommand = { type: "ConfigSet", config: { maxAbsPosition: limit } };
+    const list = [...commands.slice(0, -1), setup, ...commands.slice(-1)];
+    const last = replayEvents(list.map((command, i) => ({ seq: (i + 1) as SeqNo, ts: 0, command }))).outputs.at(-1)?.[0];
+    return last?.type === "Rejected" ? last.reason : String(last?.type);
+  };
+  /** Alice gets a position of `lots`, and `open` lots more in a resting order of the same side as the next one. */
+  const alice = (lots: number, side: "Buy" | "Sell", open: number): EngineCommand[] => [
+    ...(lots === 0 ? [] : lots > 0 ? [sell(1, 100, lots, "bob"), buy(2, 100, lots, "alice")] : [buy(1, 100, -lots, "bob"), sell(2, 100, -lots, "alice")]),
+    ...(open === 0 ? [] : [side === "Buy" ? buy(3, 50, open, "alice") : sell(3, 150, open, "alice")]),
+  ];
+
+  it("R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away", () => {
+    expect(
+      engineStory([
+        buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice"), { type: "ConfigSet", config: { maxAbsPosition: 5 } },
+        sell(3, 101, 1, "alice"), buy(4, 99, 2, "alice"), buy(5, 101, 1, "bob"), sell(6, 99, 2, "bob"), buy(7, 98, 14, "alice"), buy(8, 98, 13, "alice"),
+      ]),
+    ).toMatchInlineSnapshot(`
+      "e1. buy #1 10@100 [bob]
+         Accepted #1
+         | ---------
+         | BID 100 | #1:10
+      e2. sell #2 10@100 [alice]
+         Accepted #2
+         Fill #1 <- #2 10@100
+         | (empty book)
+      e3. config {"maxAbsPosition":5}
+         | (empty book)
+      e4. sell #3 1@101 [alice]
+         Rejected #3 (risk: position limit)
+         | (empty book)
+      e5. buy #4 2@99 [alice]
+         Accepted #4
+         | --------
+         | BID 99 | #4:2
+      e6. buy #5 1@101 [bob]
+         Rejected #5 (risk: position limit)
+         | --------
+         | BID 99 | #4:2
+      e7. sell #6 2@99 [bob]
+         Accepted #6
+         Fill #4 <- #6 2@99
+         | (empty book)
+      e8. buy #7 14@98 [alice]
+         Rejected #7 (risk: position limit)
+         | (empty book)
+      e9. buy #8 13@98 [alice]
+         Accepted #8
+         | --------
+         | BID 98 | #8:13
+      positions [["alice",-8],["bob",8]] last trade 99"
+    `);
+  });
+
+  it("is exactly the sentence of D32 for every position, order and rest around the limit", () => {
+    for (let position = -12; position <= 12; position++) {
+      for (const open of [0, 1, 4]) {
+        for (let lots = 1; lots <= 20; lots++) {
+          const what = `position ${position}, open ${open}, order ${lots}`;
+          expect(outcome([...alice(position, "Buy", open), buy(9, 50, lots, "alice")]), `buy, ${what}`).toBe(position + open + lots <= LIMIT ? "Accepted" : "risk: position limit");
+          expect(outcome([...alice(position, "Sell", open), sell(9, 150, lots, "alice")]), `sell, ${what}`).toBe(position - open - lots >= -LIMIT ? "Accepted" : "risk: position limit");
+        }
+      }
+    }
+  });
+
+  it("an amended order counts with its new lots and not with its old ones; one that asks for less can still be too much", () => {
+    const over = [...alice(4, "Buy", 0), buy(3, 50, 6, "alice")]; // 4 + 6 = 10, and then the limit is 5
+    expect(outcome([...over, amend(3, { qty: 1 })])).toBe("Amended"); // 4 + 1
+    expect(outcome([...over, amend(3, { qty: 2 })])).toBe("risk: position limit"); // 4 + 2, although it is less than before
+    expect(outcome([...over, amend(3, { price: 51 })])).toBe("risk: position limit"); // the lots stay 6
+    expect(outcome([...over, cancel(3)])).toBe("Cancelled");
+    expect(outcome([...alice(-10, "Buy", 2), amend(3, { qty: 3 })])).toBe("Amended"); // -10 + 3 = -7: beyond the limit, and on the way back
+  });
+
+  it("is exact at the largest limit, where the open lots alone are more than a number can hold", () => {
+    const MAX = Number.MAX_SAFE_INTEGER;
+    // Alice is short by the whole limit. Then she may buy twice as much: back to 0, and up to the limit on the other side.
+    // Her open lots are 2^54 - 3, and a number would hold 2^54 - 4 for them.
+    const short = [buy(1, 100, MAX, "bob"), sell(2, 100, MAX, "alice"), buy(3, 50, MAX, "alice"), buy(4, 50, MAX - 1, "alice")];
+    expect(outcome([...short, buy(9, 50, 1, "alice")], MAX)).toBe("Accepted"); // exactly at the limit
+    expect(outcome([...short, buy(9, 50, 2, "alice")], MAX)).toBe("risk: position limit"); // one lot above it
+    const long = [sell(1, 100, MAX, "bob"), buy(2, 100, MAX, "alice"), sell(3, 150, MAX, "alice"), sell(4, 150, MAX - 1, "alice")];
+    expect(outcome([...long, sell(9, 150, 1, "alice")], MAX)).toBe("Accepted");
+    expect(outcome([...long, sell(9, 150, 2, "alice")], MAX)).toBe("risk: position limit");
   });
 });

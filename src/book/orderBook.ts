@@ -377,9 +377,8 @@ export class OrderBook implements Book {
     });
   }
 
-  /** The lots that one participant has resting on one side, without the order `except`. */
-  openQty(who: ParticipantId, side: Side, except: number | undefined): number {
-    let sum = 0;
+  /** `sum` plus the lots that one participant has resting on one side, without the order `except`. */
+  openQty(who: ParticipantId, side: Side, except: number | undefined, sum = 0): number {
     this.sideBook(side).levels.walk((_price, level) => {
       for (let n = level.head; n !== null; n = n.next) if (n.participant === who && n.orderId !== except) sum += n.state.remaining;
       return true;

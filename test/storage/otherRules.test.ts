@@ -1,0 +1,130 @@
+// A market that a version before D70 has run. It refused some orders that the position limit allows. The log only has the orders,
+// so this version would give their senders another answer afterwards, and that must not happen without a word.
+// test/fixtures/market-before-d70 was made by that version: event 5 and event 6 are such orders, and both were refused.
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { DurableExchange } from "../../src/exchange/durableExchange.js";
+import { initialState, stepAndCompare, stepInPlace } from "../../src/engine/engine.js";
+import { scanLog } from "../../src/log/eventLog.js";
+import { stateHash } from "../../src/replay/replay.js";
+import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { randomCommands } from "../../src/sim/logText.js";
+import { recoveryNotes } from "../../src/cli/market.js";
+import { MemoryFileSystem } from "../../src/storage/fs.js";
+import { LOG_NAME, OtherRulesError, recover } from "../../src/storage/recovery.js";
+import { encodeSnapshot, readSnapshot, sameState, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
+import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
+import { amend, buy, cancel, marketBuy, sell } from "../support/builders.js";
+import { readText } from "../support/text.js";
+
+const DIR = "data";
+const FIXTURE = "test/fixtures/market-before-d70";
+const SNAPSHOT = snapshotName(7);
+const contents = (fs: MemoryFileSystem) => fs.list(DIR).map((name) => [name, fs.read(`${DIR}/${name}`)]);
+
+/** The files of that market, as `change` leaves them. */
+function oldMarket(change: (name: string, text: string) => string | undefined = (_name, text) => text): MemoryFileSystem {
+  const fs = new MemoryFileSystem();
+  for (const name of [LOG_NAME, SNAPSHOT]) {
+    const text = change(name, name === LOG_NAME ? readText(`${FIXTURE}/${name}`) : readFileSync(`${FIXTURE}/${name}`, "utf8"));
+    if (text === undefined) continue;
+    fs.create(`${DIR}/${name}`);
+    fs.append(`${DIR}/${name}`, text);
+  }
+  return fs;
+}
+
+describe("a market with answers of an older version", () => {
+  it("is refused as long as there is a snapshot that has them; nothing is changed, and a loss that is accepted does not help", () => {
+    const withoutLog = (name: string, text: string) => (name === LOG_NAME ? text : text.replace(/,"log":"[0-9a-f]{8}"/, "")); // older still
+    for (const fs of [oldMarket(), oldMarket(withoutLog)]) {
+      const before = contents(fs);
+      for (const acceptLoss of [false, true]) {
+        expect(() => recover(fs, DIR, { acceptLoss })).toThrow(OtherRulesError);
+        expect(() => DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, acceptLoss })).toThrow(OtherRulesError);
+      }
+      expect(contents(fs)).toEqual(before);
+    }
+    expect(() => recover(oldMarket(), DIR)).toThrow(
+      "data/log.ndjson: this version gives other answers than the one that ran this market, from event 5 on. No file was changed.\n",
+    );
+  });
+
+  it("without its snapshots it opens with the right rule, and says which orders have another answer now", () => {
+    const fs = oldMarket((name, text) => (name === LOG_NAME ? text : undefined));
+    const r = recover(fs, DIR);
+    expect(r.decidedAnew).toEqual({ count: 2, first: [5, 6] });
+    expect(recoveryNotes(r)).toEqual([
+      "2 order(s) are accepted now that a version before D70 refuses, the first one in event 5: if it ran this market then, their senders were told otherwise",
+    ]);
+    const old = readSnapshot(oldMarket(), `${DIR}/${SNAPSHOT}`);
+    expect(old.ok && old.value.state.book.restingCount()).toBe(1); // only the last order, which was large enough
+    expect(r.state.book.restingCount()).toBe(3); // now the two before it, too
+  });
+
+  it("opens as ever if all of its answers are still right", () => {
+    const upTo = (n: number) => (name: string, text: string) => (name === LOG_NAME ? `${text.split("\n").slice(0, n).join("\n")}\n` : undefined);
+    const fs = oldMarket(upTo(4));
+    const { state, logEnd } = recover(fs, DIR);
+    writeSnapshot(fs, DIR, state, logEnd.sum);
+    const r = recover(fs, DIR);
+    expect([r.from, r.replayed, r.decidedAnew.count, recoveryNotes(r)]).toEqual([snapshotName(4), 0, 0, []]);
+  });
+});
+
+describe("stepAndCompare", () => {
+  const after = (commands: EngineCommand[]): boolean => {
+    let state = initialState();
+    let last = false;
+    commands.forEach((command, i) => {
+      const r = stepAndCompare(state, { seq: (i + 1) as SeqNo, ts: 0, command });
+      [state, last] = [r.state, r.decidedAnew];
+    });
+    return last;
+  };
+  const limit = (max: number): EngineCommand => ({ type: "ConfigSet", config: { maxAbsPosition: max } });
+  const short = [buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice"), limit(5)]; // alice -10, bob +10
+
+  it("names exactly the orders that are accepted now and were refused before", () => {
+    expect(after([...short, buy(3, 99, 4, "alice")])).toBe(true); // -10 + 4 = -6
+    expect(after([...short, buy(3, 99, 5, "alice")])).toBe(false); // -5: accepted before, too
+    expect(after([...short, sell(3, 101, 14, "bob")])).toBe(false);
+    expect(after([...short, sell(3, 101, 4, "bob")])).toBe(true);
+    expect(after([...short, sell(3, 101, 1, "alice")])).toBe(false); // refused then and now
+    expect(after([...short, marketBuy(3, 1, "alice")])).toBe(true);
+    expect(after([...short, buy(3, 99, 7, "alice"), amend(3, { qty: 2 })])).toBe(true);
+    expect(after([...short, buy(3, 99, 7, "alice"), cancel(3)])).toBe(false);
+    expect(after([...short, buy(1, 99, 4, "alice")])).toBe(false); // a duplicate: another reason, but refused as before
+    expect(after([...short, { type: "PhaseChange", to: "Closed" }, buy(3, 99, 4, "alice")])).toBe(false);
+  });
+
+  it("is the same step as stepInPlace", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      let [a, b] = [initialState(), initialState()];
+      randomCommands(seed, 200).forEach((command, i) => {
+        const event = { seq: (i + 1) as SeqNo, ts: 0, command };
+        const [x, y] = [stepInPlace(a, event), stepAndCompare(b, event)];
+        expect(y.outputs).toEqual(x.outputs);
+        [a, b] = [x.state, y.state];
+      });
+      expect(encodeSnapshot(b)).toBe(encodeSnapshot(a));
+    }
+  });
+});
+
+describe("sameState", () => {
+  it("sees everything that a snapshot holds", () => {
+    const build = (commands: EngineCommand[]) => {
+      let state = initialState();
+      commands.forEach((command, i) => (state = stepInPlace(state, { seq: (i + 1) as SeqNo, ts: 0, command }).state));
+      return state;
+    };
+    const base = [buy(1, 100, 5), sell(2, 100, 2), buy(3, 98, 1), cancel(3)];
+    expect(sameState(build(base), build(base))).toBe(true);
+    const owner = [buy(1, 100, 5), sell(2, 100, 2), buy(3, 98, 1, "bob"), cancel(3)]; // only who had the cancelled order
+    const filled = [buy(1, 100, 6), sell(2, 100, 3), sell(3, 105, 1), cancel(3)];
+    expect(stateHash(build(owner))).toBe(stateHash(build(base)));
+    expect([owner, filled, base.slice(0, 3)].map((c) => sameState(build(c), build(base)))).toEqual([false, false, false]);
+  });
+});

@@ -259,7 +259,7 @@ and amends (cancels are never blocked):
 3. **max absolute position**: `position + own open buys + qty <= max` for a buy and
    `position - own open sells - qty >= -max` for a sell, so even if every open order filled the
    participant stays within the limit. Open qty is found by walking the book (O(R)), only when a
-   position limit applies.
+   position limit applies. (Until D70 the code had another rule for traders who were beyond their limit.)
 A rejection is `Rejected { orderId, reason }` with a new reason (`risk: ...`). The command still got
 a seq and is in the log (the sequencer logs every command before the engine sees it), so replay
 reproduces the same rejection. A risk-rejected order never reached the book, so it burns no id.
@@ -919,3 +919,31 @@ JSON object: to write it, the whole of it had to be in memory more than once, an
 | Only the mark's content instead of its name | a file with content can be damaged by itself; a name is there or not, and renaming it is one step |
 | Write snapshots in a second thread | the state would have to be copied for it first, which is what takes the memory |
 | A binary format | smaller, but nobody can look into it |
+
+## D70 - The position limit as D32 says it: each order is checked against its own side only
+D32 has two sentences: `position + own open buys + qty <= max` for a buy and `position - own open sells - qty >= -max` for a sell.
+Both engines had one instead: the absolute value of that sum had to be at most `max`. The two are the same for everybody who is
+within his limit. They are not for somebody who is beyond it, which happens when a `ConfigSet` lowers it (B26).
+- **Example**: position -10, the limit is lowered to 5, a buy of 2. The sentence says -10 + 2 = -8 <= 5, so it is accepted. The code said
+  8 > 5 and refused it, although it makes the position smaller. Only one order of at least 5 lots would have been accepted.
+- **Now** a buy can only break the limit for long positions and a sell the one for short ones. CME describes its limits in the same way:
+  a long and a short usage, each with its own limit ([credit enforcement](https://cmegroupclientsite.atlassian.net/wiki/x/Aqk_Gw)).
+- **Nobody gets beyond a limit** by an order that was accepted under it, even if all open orders fill. Who is beyond it already never
+  gets further away.
+- **An amend** counts with its new lots in place of the old ones (R5). So while somebody is over the limit with his open orders, an amend
+  to fewer lots is still refused if the rest is too much. A cancel is always accepted.
+- **The sum begins with the position** and the open lots are added to it. In the other order the open lots alone could be more than
+  2^53, where numbers are rounded, and an order one lot above the limit was accepted (B27).
+- **Old logs.** The log has the orders and not the answers. So a log with an order that was refused for the wrong reason gives another
+  state now. The format of the log stays as it is, so nothing in it can say which rule it was written under. But a market has snapshots,
+  and those have the state with the old answers. If a position limit was set after the first event, a snapshot only counts if the log
+  still gives its state. If it does not because of this rule, recovery refuses the market, changes nothing and says what can be done
+  (`OtherRulesError`). Without such a snapshot it can't know. Then `serve` and `recover` say which orders are accepted now that an older
+  version refuses. The server sets its limits in its first event, so its markets are only concerned if an operator has changed them.
+
+| Rejected | Why |
+|---|---|
+| Keep the code and change D32 | the rule keeps a trader from doing what the limit is for: coming back within it |
+| A version of the rules in the log | the format of the log would change, and both rules would have to be kept in both engines for ever |
+| Go on without a word | a trader was told "refused", and after the update his order is in the book |
+| Always accept an order that makes the position smaller | a sell of 100 against a position of 10 is no reduction |

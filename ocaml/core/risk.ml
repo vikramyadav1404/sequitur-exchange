@@ -34,11 +34,12 @@ let check risk { participant; side; qty; price } ~open_qty =
   let above_position_limit () =
     match limits.max_abs_position with
     | None -> false
-    | Some limit ->
-        (* The position if this order and every open order on the same side filled. *)
+    | Some limit -> (
+        (* If this order and every open order on the same side filled. A buy order can only break the limit for long
+           positions, and a sell order the one for short ones (D32, D70). *)
         let lots = open_qty () + Qty.to_int qty in
         let position = position risk participant in
-        abs (match side with Buy -> position + lots | Sell -> position - lots) > limit
+        match side with Buy -> position + lots > limit | Sell -> position - lots < -limit)
   in
   if too_big then Some Risk_max_order_qty
   else if outside_collar then Some Risk_price_collar

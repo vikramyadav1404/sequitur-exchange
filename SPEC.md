@@ -99,6 +99,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | K9 | Replay gives the same rejects and the same risk state (property) | `test/risk/risk.test.ts` > "replay gives the same rejects and the same risk state (configs also in the middle)" |
 | K10 | The book code has no risk logic | `test/risk/risk.test.ts` > "src/book and src/reference never import or mention the risk gate" |
 | K11 | The risk state's canonical form is order-independent (hash format v3, D34) | `test/risk/riskGate.test.ts` > "does not depend on the order overrides were listed in or positions were added in" |
+| K12 | A buy is checked against the limit for long positions only, a sell against the one for short ones, for every position around the limit (D32, D70) | `test/risk/riskGate.test.ts` > "is exactly the sentence of D32 for every position, order and rest around the limit" |
+| K13 | Whoever is beyond a limit can come back in steps of any size, and gets no further away (D70) | `test/risk/riskGate.test.ts` > "R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away" |
+| K14 | An amended order counts with its new lots in place of the old ones (D32, D70) | `test/risk/riskGate.test.ts` > "an amended order counts with its new lots and not with its old ones; one that asks for less can still be too much" |
+| K15 | The position limit is exact for every limit up to 2^53 - 1 (D70) | `test/risk/riskGate.test.ts` > "is exact at the largest limit, where the open lots alone are more than a number can hold" |
 
 ## Projection rules (positions and PnL, rebuilt from the log)
 
@@ -162,6 +166,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D45 | The format for large states holds everything that the usual one holds, and is only used if every byte is as it was written (D69) | `test/storage/growth.test.ts` > "holds everything that the usual one holds, for every phase, limit and kind of order" |
 | D46 | A program that only looks at a log reads the same events and names the same bad lines as before, one event at a time (property) (D66) | `test/storage/logFile.test.ts` > "says the same as readLog about good and bad logs, with the same line numbers, but gives one event at a time" |
 | D47 | Wherever a disk is full, nothing that was confirmed is lost, no half snapshot gets a real name, and with some room the market goes on (D69) | `test/storage/fullDisk.test.ts` > "stops the exchange, loses nothing that was confirmed, and with some room the market goes on" |
+| D48 | A market whose snapshots have answers that this version would not give is refused, and nothing is changed (D70) | `test/storage/otherRules.test.ts` > "is refused as long as there is a snapshot that has them; nothing is changed, and a loss that is accepted does not help" |
+| D49 | Orders that an older version refused and this one accepts are named (D70) | `test/storage/otherRules.test.ts` > "without its snapshots it opens with the right rule, and says which orders have another answer now" |
 
 ## Simulation rules (D48)
 

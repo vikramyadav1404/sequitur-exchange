@@ -57,6 +57,24 @@ export function encodeSnapshot(state: EngineState, logSum?: string): string {
   });
 }
 
+/** Is it the same state in every respect, also in what the state hash leaves out? Needs little memory, however large they are. */
+export function sameState(a: EngineState, b: EngineState): boolean {
+  const all = ({ book }: EngineState): string => {
+    const hash = createHash("sha256");
+    let text = "";
+    const add = (more: string): void => {
+      text += more;
+      if (text.length < 1 << 16) return;
+      hash.update(text);
+      text = "";
+    };
+    book.eachId((id, who) => add(`${id} ${who}\n`));
+    for (const side of ["Buy", "Sell"] as const) book.eachOrder(side, (_price, o, filled) => add(`${o.orderId} ${filled}\n`));
+    return hash.update(text).digest("hex");
+  };
+  return stateHash(a) === stateHash(b) && all(a) === all(b);
+}
+
 /** From so many ids and resting orders on a snapshot is written in lines (D69). */
 export const LARGE = 1 << 16;
 

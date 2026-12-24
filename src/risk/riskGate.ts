@@ -5,9 +5,10 @@
 //   1. max order qty      - per participant (default limit, or an override for that participant)
 //   2. price collar       - a priced order must be within `collarTicks` of the last trade price
 //                           (no check before the first trade; market orders have no price to check)
-//   3. max abs position   - position + open buy qty + this qty <= max (buy side), and
-//                           position - open sell qty - this qty >= -max (sell side),
-//                           i.e. even if every open order filled, |position| would stay within max.
+//   3. max abs position   - for a buy order:  position + open buy qty + this qty <= max
+//                           for a sell order: position - open sell qty - this qty >= -max
+//                           So nobody gets beyond the limit, even if every open order fills. Whoever is beyond it already
+//                           (because it was lowered) can always come back, in steps of any size (D70).
 // Its state (config, positions, last trade price) changes only through logged events, so replay is exact.
 
 import type { OrderBook } from "../book/orderBook.js";
@@ -39,51 +40,68 @@ export function limitsFor(config: RiskConfig, participant: ParticipantId): RiskL
   return { ...(maxOrderQty === undefined ? {} : { maxOrderQty }), ...(maxAbsPosition === undefined ? {} : { maxAbsPosition }) };
 }
 
-/**
- * Returns the reject reason, or undefined if the order may go to the book. `extraOpen` adds open qty the
- * book does not hold (at-auction orders waiting for the uncross, D43).
- */
-export function checkOrder(
-  risk: RiskState,
-  cmd: NewOrder | Amend,
-  book: OrderBook,
-  extraOpen: (participant: ParticipantId, side: Side) => number = () => 0,
-): RejectReason | undefined {
-  let participant: ParticipantId;
-  let side: Side;
-  let qty: number;
-  let price: Price | undefined;
-  let except: number | undefined; // an amended order's own open qty is replaced, not added
-  if (cmd.type === "Amend") {
-    const o = book.restingOrder(cmd.orderId);
-    if (o === undefined) return undefined; // not resting: the book rejects it as unknown
-    participant = o.participant;
-    side = o.side;
-    qty = cmd.newQty ?? o.qty;
-    price = cmd.newPrice; // only a new price is checked against the collar
-    except = cmd.orderId;
-  } else {
-    participant = cmd.participant;
-    side = cmd.side;
-    qty = cmd.qty;
-    price = cmd.type === "NewMarket" ? undefined : cmd.price;
-  }
+/** The lots of one side that a participant has open outside the book: at-auction orders that wait for the uncross (D43). */
+export type Waiting = (participant: ParticipantId, side: Side) => readonly number[];
+const NOBODY_WAITS: Waiting = () => [];
 
-  const limits = limitsFor(risk.config, participant);
-  if (limits.maxOrderQty !== undefined && qty > limits.maxOrderQty) return RejectReason.RiskMaxOrderQty;
+/** What the gate looks at. */
+type Request = {
+  readonly participant: ParticipantId;
+  readonly side: Side;
+  readonly qty: number;
+  readonly price: Price | undefined; // undefined: a market order, or an amend that keeps its price
+  readonly except: number | undefined; // an amended order: its own open lots are replaced, not added
+};
+
+/** Undefined for an amend of an order that is not resting: the book refuses it as unknown. */
+function requestOf(cmd: NewOrder | Amend, book: OrderBook): Request | undefined {
+  if (cmd.type !== "Amend") {
+    return { participant: cmd.participant, side: cmd.side, qty: cmd.qty, price: cmd.type === "NewMarket" ? undefined : cmd.price, except: undefined };
+  }
+  const o = book.restingOrder(cmd.orderId);
+  return o && { participant: o.participant, side: o.side, qty: cmd.newQty ?? o.qty, price: cmd.newPrice, except: cmd.orderId };
+}
+
+/**
+ * How far the participant would get in the direction of this order if it and all of his open orders of the same side filled: the
+ * position for a buy order, and the position with the other sign for a sell order. Negative: still on the other side.
+ *
+ * The sum begins with the position, and everything else is added to it. So it is exact as long as it is not above a limit, for
+ * every limit up to 2^53 - 1, although the open lots alone can be more than that.
+ */
+function reach(risk: RiskState, r: Request, book: OrderBook, waiting: Waiting): number {
+  const position = risk.positions.get(r.participant) ?? 0;
+  let sum = book.openQty(r.participant, r.side, r.except, r.side === "Buy" ? position : -position); // walks the book
+  for (const lots of waiting(r.participant, r.side)) sum += lots;
+  return sum + r.qty;
+}
+
+/** Returns the reject reason, or undefined if the order may go to the book. */
+export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook, waiting = NOBODY_WAITS): RejectReason | undefined {
+  const r = requestOf(cmd, book);
+  if (r === undefined) return undefined;
+  const limits = limitsFor(risk.config, r.participant);
+  if (limits.maxOrderQty !== undefined && r.qty > limits.maxOrderQty) return RejectReason.RiskMaxOrderQty;
 
   const collar = risk.config.collarTicks;
-  if (collar !== undefined && price !== undefined && risk.lastTradePrice !== undefined) {
-    if (Math.abs(price - risk.lastTradePrice) > collar) return RejectReason.RiskPriceCollar;
+  if (collar !== undefined && r.price !== undefined && risk.lastTradePrice !== undefined) {
+    if (Math.abs(r.price - risk.lastTradePrice) > collar) return RejectReason.RiskPriceCollar;
   }
 
-  if (limits.maxAbsPosition !== undefined) {
-    const pos = risk.positions.get(participant) ?? 0;
-    const open = book.openQty(participant, side, except) + extraOpen(participant, side); // walks the book, so only if there is a limit
-    const worst = side === "Buy" ? pos + open + qty : pos - open - qty;
-    if (Math.abs(worst) > limits.maxAbsPosition) return RejectReason.RiskPosition;
-  }
+  // A buy order can only break the limit for long positions, and a sell order the one for short ones (D32, D70).
+  if (limits.maxAbsPosition !== undefined && reach(risk, r, book, waiting) > limits.maxAbsPosition) return RejectReason.RiskPosition;
   return undefined;
+}
+
+/**
+ * Did versions before D70 refuse this order because of the position limit, although the rule allows it? They looked at both
+ * sides of the limit. So they also refused an order that brings somebody back who is beyond it, if it does not bring him all the way.
+ */
+export function wasRefusedBefore(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook, waiting = NOBODY_WAITS): boolean {
+  const r = requestOf(cmd, book);
+  const max = r && limitsFor(risk.config, r.participant).maxAbsPosition;
+  if (r === undefined || max === undefined || Math.abs(risk.positions.get(r.participant) ?? 0) <= max) return false; // almost always
+  return reach(risk, r, book, waiting) < -max && checkOrder(risk, cmd, book, waiting) === undefined;
 }
 
 /**

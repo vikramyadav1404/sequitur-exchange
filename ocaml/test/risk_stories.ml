@@ -237,3 +237,46 @@ let%expect_test "R8. the sell side of a position limit: selling from a long posi
        | ---------
     positions [["alice",3],["bob",-3]] last trade 100
     |}]
+
+let%expect_test "R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away" =
+  Story.engine
+    [
+      buy 1 100 10 ~by:"bob"; sell 2 100 10 ~by:"alice"; config ~max_abs_position:5 (); sell 3 101 1 ~by:"alice";
+      buy 4 99 2 ~by:"alice"; buy 5 101 1 ~by:"bob"; sell 6 99 2 ~by:"bob"; buy 7 98 14 ~by:"alice";
+      buy 8 98 13 ~by:"alice";
+    ];
+  [%expect {|
+    e1. buy #1 10@100 [bob]
+       Accepted #1
+       | ---------
+       | BID 100 | #1:10
+    e2. sell #2 10@100 [alice]
+       Accepted #2
+       Fill #1 <- #2 10@100
+       | (empty book)
+    e3. config {"maxAbsPosition":5}
+       | (empty book)
+    e4. sell #3 1@101 [alice]
+       Rejected #3 (risk: position limit)
+       | (empty book)
+    e5. buy #4 2@99 [alice]
+       Accepted #4
+       | --------
+       | BID 99 | #4:2
+    e6. buy #5 1@101 [bob]
+       Rejected #5 (risk: position limit)
+       | --------
+       | BID 99 | #4:2
+    e7. sell #6 2@99 [bob]
+       Accepted #6
+       Fill #4 <- #6 2@99
+       | (empty book)
+    e8. buy #7 14@98 [alice]
+       Rejected #7 (risk: position limit)
+       | (empty book)
+    e9. buy #8 13@98 [alice]
+       Accepted #8
+       | --------
+       | BID 98 | #8:13
+    positions [["alice",-8],["bob",8]] last trade 99
+    |}]

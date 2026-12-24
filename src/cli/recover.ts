@@ -11,7 +11,7 @@ import { stateHash } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { recover } from "../storage/recovery.js";
 import { fail, openLog, parseArgs } from "./args.js";
-import { takeMarket } from "./market.js";
+import { recoveryNotes, takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), [], ["accept-loss"]);
 const dir = args.positional[0];
@@ -24,6 +24,7 @@ console.log(`log:       ${r.state.lastSeq} valid record(s)${r.truncatedChars > 0
 if (r.logProblem !== undefined) console.log(`           stopped at: ${r.logProblem}`);
 if (r.keptIn !== undefined) console.log(`           kept in: ${r.keptIn}`);
 for (const s of r.skippedSnapshots) console.log(`skipped:   ${s}`);
+for (const note of r.decidedAnew.count === 0 ? [] : recoveryNotes(r).slice(0, 1)) console.log(`note:      ${note}`);
 console.log(`start:     ${r.from === "empty" ? "empty state" : r.from}`);
 console.log(`replayed:  ${r.replayed} event(s)`);
 console.log(renderBook(r.state.book.snapshot()));

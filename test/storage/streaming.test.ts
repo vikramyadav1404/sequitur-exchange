@@ -31,10 +31,14 @@ class Watched extends MemoryFileSystem {
   }
 }
 
-function market(n: number, snapshotEvery?: number, seed = 5): Watched {
+/** With a position limit that comes later than the first event, a snapshot has to be compared with the log (D70). `late` keeps these limits. */
+function market(n: number, snapshotEvery?: number, seed = 5, late = false): Watched {
   const fs = new Watched();
   const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, ...(snapshotEvery === undefined ? {} : { snapshotEvery }) });
-  for (const c of randomCommands(seed, n)) ex.submit(c);
+  for (const c of randomCommands(seed, n)) {
+    if (c.type !== "ConfigSet" || late) ex.submit(c);
+    else ex.submit({ type: "ConfigSet", config: Object.fromEntries(Object.entries(c.config).filter(([name]) => name !== "maxAbsPosition")) });
+  }
   fs.opened = fs.most = 0;
   return fs;
 }
@@ -53,6 +57,14 @@ describe("one pass", () => {
       expect([r.from, r.replayed]).toEqual(every === undefined ? ["empty", 9_000] : [snapshotName(9_000), 0]);
       expect(r.logEnd.length).toBe(read(fs).length);
     }
+  });
+
+  it("and a second one, with the engine from the first event on, if a position limit came after the first event (D70)", () => {
+    const fs = market(9_000, 1_000, 5, true);
+    expect(read(fs)).toMatch(/"seq":\d\d+,"ts":\d+,"command":\{"type":"ConfigSet","config":\{[^}]*"maxAbsPosition"/);
+    const r = recover(fs, DIR);
+    expect([fs.opened, fs.most, r.from, r.replayed, r.skippedSnapshots]).toEqual([2, PIECE, snapshotName(9_000), 0, []]);
+    expect(encodeSnapshot(r.state)).toBe(encodeSnapshot(replayEvents(r.events, { checkpointEvery: 100_000 }).state));
   });
 
   it("gives every good event once and in order, with its line, also if a second one is needed", () => {

@@ -302,6 +302,25 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: blocks of neighbouring ids in arrays, and a list of small Maps for the refs (D68).
 - **Covered by**: `test/book/owners.test.ts` (the same answers as a Map), `test/server/growth.test.ts`.
 
+## B26 - REAL: the position limit kept traders from coming back within it, in both engines
+- **Found by**: a third engine that was written from the sentences in DECISIONS.md and not from the code.
+- **Counterexample**: a position of -10, then the limit is lowered to 5, then a buy of 2: refused, "risk: position limit". By D32 it has
+  to be accepted: -10 + 2 <= 5.
+- **Root cause**: `Math.abs(worst) > limit` for both sides. The OCaml engine had the same, because the same person had read the rule in the
+  same way, so `npm run ocaml:diff` was green. No test asked if a refusal was right: all of them only asked if what was accepted was
+  within the limits. They also passed with the rule corrected.
+- **Fix**: one side for each order (D70), and a market with old answers is not opened without a word.
+- **Covered by**: `test/risk/riskGate.test.ts` (R9, and every position, order and rest around a limit), `test/storage/otherRules.test.ts`
+  with a market of the old version.
+
+## B27 - REAL: at the largest limits an order beyond the limit was accepted
+- **Found by**: asking after B26 for which numbers the new sum is exact.
+- **Counterexample**: limit 2^53 - 1, a position of -(2^53 - 1), open buys of 2^54 - 3 lots, and one more buy of 2: accepted, one lot beyond the
+  limit. OCaml refused it.
+- **Root cause**: the open lots were added up first. Their sum was above 2^53 and rounded, and only then the position was added.
+- **Fix**: begin with the position. The sum then stays exact as long as it is within the limit (D70).
+- **Covered by**: `test/risk/riskGate.test.ts` > "is exact at the largest limit, where the open lots alone are more than a number can hold".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

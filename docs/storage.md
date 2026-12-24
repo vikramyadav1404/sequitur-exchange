@@ -57,6 +57,12 @@ head -n 9 log.ndjson > old.ndjson && cat log.cut-000000000010 >> old.ndjson
 
 `npm run replay -- <file>` reads a log, also the one of a running market, and never changes anything.
 
+### If this version gives other answers
+
+Versions before D70 refused some orders that the position limit allows. If a market was run by such a version, and that has happened in
+it, the message says so and names the event. Nothing is damaged. Either go on with the older version, or move the snapshots away and
+start again: then the log is replayed with the right rule, and these orders count as accepted, although their senders were told otherwise.
+
 ## One program per market
 
 `serve`, `recover` and `simulate --dir` take the lock on `market.lock` before they read anything else, and keep it until they end.

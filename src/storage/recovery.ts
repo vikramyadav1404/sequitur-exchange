@@ -16,16 +16,18 @@
 //    once it is long enough such a snapshot would look usable again.
 // So recovery never invents events and never destroys what it read: the result is always the state after some prefix of the
 // records in the log, all of it is durable, and nothing is left out without a word. A failed fsync is thrown (D39).
+// 6. Versions before D70 refused some orders that the position limit allows, so the same log can give another state there. Where
+//    that is possible, a snapshot only counts if the log still gives its state. If not, recovery refuses (OtherRulesError).
 // Two more things are refused, and no file is changed: a record with the right checksum that this version can't read, because a
 // newer version has written it (UnknownRecordError, D59), and a good record that the engine can't handle (EngineError, D66).
 
-import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
+import { initialState, stepAndCompare, type EngineState } from "../engine/engine.js";
 import { afterRecord, EMPTY_LOG, LogScan, type LogEnd } from "../log/eventLog.js";
-import type { SequencedEvent } from "../domain/types.js";
+import type { RiskConfig, SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import { checksum, eachLine, isText, sameBytes, scanFile } from "./logFile.js";
-import { encodeSnapshot, eventsOf, listMarks, listSnapshots, readSnapshot, snapshotSeq, type SavedState } from "./snapshot.js";
+import { eventsOf, listMarks, listSnapshots, readSnapshot, sameState, snapshotSeq, type SavedState } from "./snapshot.js";
 
 export const LOG_NAME = "log.ndjson";
 /** The name of a file with what was cut off the log begins with this; then comes the number of the first record in it. */
@@ -51,7 +53,15 @@ export type Recovered = {
   readonly keptIn: string | undefined; // the file that has what was cut off
   readonly logProblem: string | undefined; // why the log scan stopped early
   readonly skippedSnapshots: readonly string[]; // snapshot files that were not usable, with the reason
+  readonly decidedAnew: DecidedAnew;
 };
+
+/** Orders among the replayed events that a version before D70 refuses: how many, and the events of the first ones. */
+export type DecidedAnew = { readonly count: number; readonly first: readonly number[] };
+const SHOWN = 5;
+
+/** The market was run by a version that has refused orders which this one accepts (D70). Nothing was changed. */
+export class OtherRulesError extends Error {}
 
 /** The log holds a record that is not damaged but that this version does not know. Nothing was changed. */
 export class UnknownRecordError extends Error {}
@@ -82,8 +92,10 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
   /** The checksum over all records up to the event of each snapshot. */
   const sums = new Map(snapshots.map((name) => [snapshotSeq(name), EMPTY_LOG.sum]));
   let start = choose(snapshots);
+  let limitSince = Infinity; // the first event that sets a position limit after somebody may have traded
   const first = follow(fs, logPath, start, (event, line, sum) => {
     if (sums.has(event.seq)) sums.set(event.seq, sum);
+    if (event.seq > 1 && event.command.type === "ConfigSet" && limitsPosition(event.command.config)) limitSince = Math.min(limitSince, event.seq);
     each(event, line);
   });
   const { scan, size, logEnd } = first;
@@ -109,7 +121,14 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     last = follow(fs, logPath, start, () => {});
     if (last.logEnd.sum !== logEnd.sum) throw new Error(`${logPath} was changed while it was read: another program is writing to it.`);
   }
+  if (start?.log !== undefined && last.from === start.name && limitSince < start.state.lastSeq) {
+    // The snapshot has the answers that the traders got. Does the engine still give them? (Its book has gone on: read it again.)
+    start = choose([start.name]) ?? fail(`${start.name} can't be read any more`);
+    last = follow(fs, logPath, { ...start, log: undefined }, () => {});
+  }
   if (last.failure !== undefined) throw last.failure;
+  const anew = last.decidedAnew.first[0];
+  if (start !== undefined && last.from === "empty" && anew !== undefined && anew <= start.state.lastSeq) throw new OtherRulesError(describeOtherRules(dir, start.name, anew));
   const { state, from } = last as { state: EngineState; from: string };
   if (start !== undefined && from === "empty") why.set(start.name, "the log next to it gives another state");
 
@@ -138,11 +157,16 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     truncatedChars: rest,
     keptIn,
     logProblem: scan.stop,
+    decidedAnew: last.decidedAnew,
     skippedSnapshots: [
       ...ahead.map((name) => `${name}: lastSeq ${eventsOf(name)} is beyond the log (${good} events)`),
       ...snapshots.flatMap((name) => (ahead.includes(name) || !why.has(name) ? [] : [`${name}: ${why.get(name)}`])),
     ],
   };
+}
+
+function fail(message: string): never {
+  throw new Error(message);
 }
 
 const OTHER_LOG = "it was made from another log than the one next to it";
@@ -158,6 +182,7 @@ type Followed = {
   readonly state: EngineState | undefined;
   readonly from: string;
   readonly failure: EngineError | undefined;
+  readonly decidedAnew: DecidedAnew;
 };
 
 /** Go through the log, and let the engine follow: from `start` on if that belongs to this log, or from the first event. */
@@ -167,16 +192,21 @@ function follow(fs: FileSystem, logPath: string, start: Start | undefined, each:
   let from = "empty";
   let logEnd = EMPTY_LOG;
   let failure: EngineError | undefined;
+  const decidedAnew = { count: 0, first: [] as number[] };
   const arrive = (seq: number): void => {
     if (start?.state.lastSeq !== seq) return;
-    const fits = start.log === undefined ? state !== undefined && encodeSnapshot(state) === encodeSnapshot(start.state) : start.log === logEnd.sum;
+    const fits = start.log === undefined ? state !== undefined && sameState(state, start.state) : start.log === logEnd.sum;
     if (fits) [state, from] = [start.state, start.name];
   };
   arrive(0);
   const visit = (event: SequencedEvent, line: string): void => {
     logEnd = afterRecord(logEnd, line);
     try {
-      if (state !== undefined) state = stepInPlace(state, event).state;
+      if (state !== undefined) {
+        const r = stepAndCompare(state, event);
+        state = r.state;
+        if (r.decidedAnew && ++decidedAnew.count <= SHOWN) decidedAnew.first.push(event.seq);
+      }
     } catch (e) {
       // Read on: if the log is damaged as well, that has to be said first.
       failure = new EngineError(`${logPath}: the engine can't handle event ${event.seq}: ${String(e)}. The record is good, so this is a mistake in the program. No file was changed.`, { cause: e });
@@ -186,7 +216,7 @@ function follow(fs: FileSystem, logPath: string, start: Start | undefined, each:
     each(event, line, logEnd.sum);
   };
   const file = fs.reading(logPath, (f) => ({ scan: scanFile(f, visit), size: f.size }));
-  return { scan: file?.scan ?? new LogScan(visit), size: file?.size, logEnd, state, from, failure };
+  return { scan: file?.scan ?? new LogScan(visit), size: file?.size, logEnd, state, from, failure, decidedAnew };
 }
 
 /** The first `count` events of a log. */
@@ -220,6 +250,20 @@ function freeName(fs: FileSystem, dir: string, base: string, suffix: string): st
   let name = `${base}${suffix}`;
   for (let n = 2; names.has(name); n++) name = `${base}.${n}${suffix}`;
   return name;
+}
+
+const limitsPosition = (c: RiskConfig): boolean => c.maxAbsPosition !== undefined || c.overrides?.some((o) => o.maxAbsPosition !== undefined) === true;
+
+function describeOtherRules(dir: string, snapshot: string, seq: number): string {
+  return [
+    `${joinPath(dir, LOG_NAME)}: this version gives other answers than the one that ran this market, from event ${seq} on. No file was changed.`,
+    `  A trader beyond his position limit had sent an order that brings him back towards it. Older versions refused such an order,`,
+    `  and this one accepts it, as the rule says (D32, D70). ${snapshot} has the state with the old answers.`,
+    `  What the traders were told can't be changed by recovery, so this is for you to decide.`,
+    `  - To go on as it was, use the older version for this market.`,
+    `  - To go on with the right rule, move all snapshots (snap-*.json) out of ${dir}. The next start replays the log: then these`,
+    `    orders count as accepted, although their senders were told otherwise.`,
+  ].join("\n");
 }
 
 /** What is wrong, what is still there, and what somebody can do about it. */

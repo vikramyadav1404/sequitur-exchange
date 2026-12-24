@@ -7,7 +7,7 @@ import { bandFor, closeAtFor, initialPhase, phaseName, transitionAllowed, type A
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
-import { afterOutputs, checkOrder, initialRisk, type RiskState } from "../risk/riskGate.js";
+import { afterOutputs, checkOrder, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
 import {
   assertNever,
   RejectReason,
@@ -142,11 +142,27 @@ function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
   }
 }
 
+/** The at-auction orders count for the position limit, too (D43). */
+const waitingIn = (phase: TradingPhase): Waiting => (who, side) =>
+  phase.kind === "ClosingAuction" ? phase.atAuction.filter((o) => o.participant === who && o.side === side).map((o) => o.qty) : [];
+
+/**
+ * The same as `stepInPlace`, and it also says if versions before D70 refused this order although it is accepted now. From such an
+ * event on they have another state than this version, for the same log.
+ */
+export function stepAndCompare(state: EngineState, event: SequencedEvent): StepResult & { readonly decidedAnew: boolean } {
+  const { command } = event;
+  const perhaps = "orderId" in command && command.type !== "Cancel" && wasRefusedBefore(state.risk, command, state.book, waitingIn(state.phase));
+  const r = stepInPlace(state, event);
+  // It can still be refused for another reason, for example in a phase that takes no orders. Then nothing is different.
+  return { ...r, decidedAnew: perhaps && r.outputs.some((o) => (o.type === "Accepted" || o.type === "Amended") && o.orderId === command.orderId) };
+}
+
 /** D42/D43: what the closing auction accepts. Nothing matches here; the uncross does that. */
 function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "ClosingAuction" }>, cmd: NewOrder | Cancel | Amend): void {
   const input = phase.stage.kind === "Input";
   const [lo, hi] = phase.stage.kind === "Input" ? phase.band : [phase.stage.lo, phase.stage.hi];
-  const extraOpen = (p: string, side: Side) => phase.atAuction.filter((o) => o.participant === p && o.side === side).reduce((n, o) => n + o.qty, 0);
+  const waiting = waitingIn(phase);
   switch (cmd.type) {
     case "NewIOC":
     case "NewFOK":
@@ -165,7 +181,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
     case "Amend": {
       if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
       if (cmd.newPrice !== undefined && (cmd.newPrice < lo || cmd.newPrice > hi)) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
-      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      const reason = checkOrder(m.risk, cmd, m.book, waiting);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
       emit(m, m.book.auctionAmend(cmd)); // at-auction orders are not in the book: "unknown orderId"
       return;
@@ -173,13 +189,13 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
     case "NewLimit": {
       if (cmd.postOnly === true) return reject(m, cmd.orderId, RejectReason.WrongPhase);
       if (cmd.price < lo || cmd.price > hi) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
-      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      const reason = checkOrder(m.risk, cmd, m.book, waiting);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
       emit(m, m.book.auctionRest(cmd));
       return;
     }
     case "NewMarket": {
-      const reason = checkOrder(m.risk, cmd, m.book, extraOpen);
+      const reason = checkOrder(m.risk, cmd, m.book, waiting);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
       if (!m.book.reserveId(cmd.orderId, cmd.participant)) return reject(m, cmd.orderId, RejectReason.DuplicateOrderId);
       const order: AtAuctionOrder = { orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, qty: cmd.qty };
