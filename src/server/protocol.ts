@@ -18,7 +18,9 @@ export type LogReply = {
 export type OrderReply = LogReply & { readonly seq: number };
 
 export type JoinReply = { readonly participant: string; readonly token: string };
-export type StatusReply = { readonly market: "sequitur"; readonly last: number; readonly online: number };
+export type StatusReply = { readonly market: "sequitur"; readonly last: number; readonly online: number; readonly cluster?: ClusterStatus };
+/** One machine of three (D83): which one, what it does, and who leads as far as it knows. */
+export type ClusterStatus = { readonly machine: number; readonly role: string; readonly leader: number | null; readonly term: number };
 
 /** Why something was refused. */
 export type Why = "bad request" | "not signed in" | "not allowed" | "taken" | "used" | "unknown order" | "too fast" | "full" | "other log" | "damaged" | "stopped" | "no leader" | "not confirmed";

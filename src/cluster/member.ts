@@ -102,6 +102,9 @@ type Saved = {
   readonly quarantine?: string;
 };
 
+/** What is in the directory of a machine does not fit together, or does not belong here. Nothing was changed. */
+export class MemberError extends Error {}
+
 export type MemberOptions = {
   readonly fs: FileSystem;
   readonly dir: string;
@@ -166,9 +169,9 @@ export class Member {
     const path = joinPath(o.dir, MEMBER_NAME);
     const text = o.fs.read(path);
     if (text === undefined) {
-      if (Journal.open(o.fs, o.dir) !== undefined) throw new Error(`${path} is missing, but there is a journal next to it. This machine does not know any more what it has promised. Empty its directory: then it joins like a new one.`);
+      if (Journal.open(o.fs, o.dir) !== undefined) throw new MemberError(`${path} is missing, but there is a journal next to it. This machine does not know any more what it has promised. Empty its directory: then it joins like a new one.`);
       const events = o.ledger.last();
-      if (o.first !== true && events > 0) throw new Error(`${o.dir} has a market with ${events} events, but it never was in this cluster. Give the machine an empty directory, or begin the cluster with this market (--first).`);
+      if (o.first !== true && events > 0) throw new MemberError(`${o.dir} has a market with ${events} events, but it never was in this cluster. Give the machine an empty directory, or begin the cluster with this market (--first).`);
       // The first machine begins behind an entry 1 that nobody can ask for, so the others get its market and its key for the names from the start.
       const journal = Journal.create(o.fs, o.dir, { i: o.first === true ? 1 : 0, t: 0, seq: events });
       const saved: Saved = { v: 1, cluster: o.cluster, node: o.node, id: o.makeId(), term: 0, vote: undefined, joined: o.first === true };
@@ -176,13 +179,13 @@ export class Member {
       m.save(saved);
       return m;
     }
-    if (o.first === true) throw new Error(`${path} exists: this machine is in a cluster already. --first is only for the very first start.`);
+    if (o.first === true) throw new MemberError(`${path} exists: this machine is in a cluster already. --first is only for the very first start.`);
     const saved = parseSaved(text);
-    if (saved === undefined) throw new Error(`${path} can't be read. This machine does not know any more what it has promised. Empty its directory: then it joins like a new one.`);
-    if (saved.cluster !== o.cluster || saved.node !== o.node) throw new Error(`${o.dir} belongs to machine ${saved.node} of the cluster ${saved.cluster}, and not to machine ${o.node} of ${o.cluster}.`);
+    if (saved === undefined) throw new MemberError(`${path} can't be read. This machine does not know any more what it has promised. Empty its directory: then it joins like a new one.`);
+    if (saved.cluster !== o.cluster || saved.node !== o.node) throw new MemberError(`${o.dir} belongs to machine ${saved.node} of the cluster ${saved.cluster}, and not to machine ${o.node} of ${o.cluster}.`);
     const journal = Journal.open(o.fs, o.dir);
-    if (journal === undefined) throw new Error(`the journal in ${o.dir} is missing. Empty the directory: then this machine joins like a new one.`);
-    if (o.ledger.last() < journal.base().seq) throw new Error(`the market in ${o.dir} ends with event ${o.ledger.last()}, but the journal begins behind event ${journal.base().seq}: events are missing. Empty the directory: then this machine joins like a new one.`);
+    if (journal === undefined) throw new MemberError(`the journal in ${o.dir} is missing. Empty the directory: then this machine joins like a new one.`);
+    if (o.ledger.last() < journal.base().seq) throw new MemberError(`the market in ${o.dir} ends with event ${o.ledger.last()}, but the journal begins behind event ${journal.base().seq}: events are missing. Empty the directory: then this machine joins like a new one.`);
     const m = new Member(o, saved, journal);
     if (journal.cut > 0) o.say?.("cut", { characters: journal.cut, after: journal.last().i });
     m.compareWithMarket();
@@ -193,7 +196,7 @@ export class Member {
   private compareWithMarket(): void {
     for (let i = this.journal.base().i + 1; i <= this.applied; i++) {
       const e = this.journal.entry(i) as Entry;
-      if (e.kind === "event" && this.o.ledger.line(e.seq) !== e.text) throw new Error(`event ${e.seq} is another one in the market of ${this.o.dir} than in its journal. Somebody has written to it who is not in the cluster. Empty the directory: then this machine joins like a new one.`);
+      if (e.kind === "event" && this.o.ledger.line(e.seq) !== e.text) throw new MemberError(`event ${e.seq} is another one in the market of ${this.o.dir} than in its journal. Somebody has written to it who is not in the cluster. Empty the directory: then this machine joins like a new one.`);
     }
   }
 
@@ -517,6 +520,11 @@ export class Member {
     }
     this.asks = undefined;
     return "again";
+  }
+
+  /** The leader does not answer. */
+  lose(): void {
+    if (this.role !== "leader") this.leader = undefined;
   }
 
   // ---------- both ----------

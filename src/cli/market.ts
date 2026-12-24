@@ -1,12 +1,16 @@
 // What the programs that open a market directory have in common: take its lock first (D64), and say what recovery has done (D63).
 
 import { lock } from "../server/lock.js";
+import { MEMBER_NAME } from "../cluster/member.js";
+import { joinPath } from "../storage/fs.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import type { Recovered } from "../storage/recovery.js";
 import { fail } from "./args.js";
 
 /** Take the market in `dir` for this program until it ends. If that is not possible, say why, with `hint` if another one has it, and stop. */
-export async function takeMarket(dir: string, hint: string): Promise<void> {
+export async function takeMarket(dir: string, hint: string, inCluster = false): Promise<void> {
+  // Whatever this program wrote there would be in one of three markets, and nobody would have agreed to it.
+  if (!inCluster && nodeFs.list(dir).includes(MEMBER_NAME)) fail(`${joinPath(dir, MEMBER_NAME)} exists: this market belongs to a cluster of three machines, and only\n  npm run serve -- --cluster <file>\nmay open it. To look at it, or to use it alone, copy ${dir} without member.json and journal.ndjson.`);
   const locked = await lock(nodeFs, dir).catch((e: Error) => fail(e.message));
   if (!locked.ok) fail(`${locked.error}. ${hint}`);
 }

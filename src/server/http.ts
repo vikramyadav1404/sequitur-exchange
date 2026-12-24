@@ -32,9 +32,10 @@ import { gzip, gzipSync } from "node:zlib";
 import { participantId, type ParticipantId } from "../domain/types.js";
 import { DamagedHistoryError } from "./history.js";
 import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
+import { deskOf, type Desk } from "./desk.js";
 import type { Answer, Market } from "./market.js";
 import { same } from "./names.js";
-import type { Cursor, StatusReply, Why } from "./protocol.js";
+import type { ClusterStatus, Cursor, StatusReply, Why } from "./protocol.js";
 import { parseStrict } from "./strictJson.js";
 
 /** How long /api/log waits for an event. Below the 30 seconds after which some proxies give up. */
@@ -82,6 +83,10 @@ const STATUS: Record<Why, number> = {
 
 export type HttpOptions = {
   readonly market: Market;
+  /** Where commands go. Default: into the market, at once. */
+  readonly desk?: Desk;
+  /** What this machine says about its cluster to everybody who asks for the status. */
+  readonly cluster?: () => ClusterStatus;
   readonly page: string; // the web app
   readonly operatorKey: string;
   readonly onError: (e: unknown) => void; // something that must not happen, for example a disk that fails
@@ -124,6 +129,7 @@ type Caller = {
 
 export function createMarketServer(o: HttpOptions): Server {
   const { market, now = () => performance.now(), openLog = true, needsRef = false } = o;
+  const desk = o.desk ?? deskOf(market);
   const limits: Limits = { ...LIMITS, ...(o.maxWaiting === undefined ? {} : { waiting: o.maxWaiting }), ...o.limits };
   const page = { plain: Buffer.from(o.page), small: gzipSync(o.page), headers: pageHeaders(o.page) };
   const requests = new Budgets(limits.requests, now);
@@ -153,7 +159,7 @@ export function createMarketServer(o: HttpOptions): Server {
     if (!requests.take(who.client)) return refuse("too fast", "too many requests from this address");
     switch (`${req.method} ${url.pathname}`) {
       case "GET /api/status": {
-        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online() };
+        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online(), ...(o.cluster === undefined ? {} : { cluster: o.cluster() }) };
         return { status: 200, body: status };
       }
       case "GET /api/log":
@@ -169,7 +175,7 @@ export function createMarketServer(o: HttpOptions): Server {
         const { name, token } = fields(body.value);
         // Coming back is not limited: whoever has a good token can't take a name from anybody.
         if (!market.isBack(name, token) && !joins.take(who.client)) return refuse("too fast", "too many new names from this address; try again in a minute");
-        return reply(market.join(name, token));
+        return reply(await desk.join(name, token));
       }
       case "POST /api/revoke": {
         const body = await readJson(req, res);
@@ -234,19 +240,19 @@ export function createMarketServer(o: HttpOptions): Server {
     }
   };
 
-  const revoke = ({ trader, operator }: Caller, name: unknown): Reply => {
+  const revoke = async ({ trader, operator }: Caller, name: unknown): Promise<Reply> => {
     if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
-    if (name === undefined) return market.mayAct(trader) ? reply(market.revoke(trader)) : refuse("too fast", "try again in a moment");
+    if (name === undefined) return market.mayAct(trader) ? reply(await desk.revoke(trader)) : refuse("too fast", "try again in a moment");
     if (!operator) return no("not allowed", "only the operator of this server can do this for somebody else");
     const other = participantId(typeof name === "string" ? name : "");
-    return other.ok ? reply(market.revoke(other.value)) : no("bad request", other.error);
+    return other.ok ? reply(await desk.revoke(other.value)) : no("bad request", other.error);
   };
 
   const order = async (res: ServerResponse, url: URL, { client, trader, operator }: Caller, body: unknown): Promise<Reply> => {
     if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
     if (needsRef && fields(body)["ref"] === undefined) return no("bad request", "this server wants a ref with every command, so that no command counts twice");
     if (!orders.take("all")) return refuse("too fast", "this server gets too many commands");
-    const r = market.submit(trader, body, operator);
+    const r = await desk.submit(trader, body, operator);
     if (!r.ok) return no(r.why, r.error);
     // The command is in the log now. A client that does not say where it is, or is wrong about it, only gets the seq.
     const from = url.searchParams.has("after") ? cursor(url) : undefined;

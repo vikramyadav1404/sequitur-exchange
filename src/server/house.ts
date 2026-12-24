@@ -2,19 +2,22 @@
 // keeps a few buy and sell orders around a price that moves slowly; the taker trades with the book now and then. They
 // send ordinary commands and are in the log like everybody else. Seeded, no clock: the caller decides when a step is due.
 
-import type { OrderId, Side } from "../domain/types.js";
+import type { OrderId, ParticipantId, Side } from "../domain/types.js";
 import { Rand } from "../sim/rand.js";
 import { HOUSE, type Market } from "./market.js";
 
 export const LEVELS = 5; // price levels that the maker wants on each side
 const LOWEST = LEVELS + 1; // so that every price is above 0
 
+/** Where the house trades. In a cluster its commands go through the leader's desk, and it sees them in the book when they are confirmed. */
+export type Floor = Pick<Market, "phase" | "lastPrice" | "book"> & { submit(who: ParticipantId, body: object): unknown };
+
 export class House {
   private readonly rand: Rand;
   private middle = 100;
 
   constructor(
-    private readonly market: Market,
+    private readonly market: Floor,
     seed: number,
   ) {
     this.rand = new Rand(seed);

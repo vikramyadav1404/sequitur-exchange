@@ -8,17 +8,24 @@
 //   --public-log everybody can read the log, not only who has a name. It says who sent every order
 //   --new-names-key  make a new key for the names. All tokens are worthless then; use it if somebody has read the old one
 //   --no-house   without the two traders of the house (src/server/house.ts)
+//   --cluster <f> this is one of three machines (D83): <f> is its cluster.json, made by `npm run cluster -- init`. See docs/cluster.md
+//   --first      with --cluster, for the very first start of machine 1: the cluster begins with the market in --dir, or with a new one
 // Variables: PORT, as hosting services set it, and SEQUITUR_OPERATOR_KEY, if the operator's key shall stay the same.
 // What all of this protects against, and what not: docs/security.md (D75-D77).
 
 import { randomBytes } from "node:crypto";
+import { DamagedJournalError } from "../cluster/journal.js";
+import { parseConfig, type ClusterConfig } from "../cluster/config.js";
+import { MarketLedger } from "../cluster/marketLedger.js";
+import { Member, MemberError, type NodeNr } from "../cluster/member.js";
+import { Runner } from "../cluster/runner.js";
 import { hostname, networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import { ok } from "../domain/types.js";
 import { systemClock } from "../sequencer/sequencer.js";
 import { serveConfig, warnings } from "../server/config.js";
 import { usualFolder } from "../server/folder.js";
-import { House } from "../server/house.js";
+import { House, type Floor } from "../server/house.js";
 import { createMarketServer, LIMITS } from "../server/http.js";
 import { Market } from "../server/market.js";
 import { KEY_NAME, newKey } from "../server/names.js";
@@ -27,7 +34,7 @@ import { makePrivate, nodeFs, othersCanRead } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
 import { recoveryNotes, takeMarket } from "./market.js";
 
-const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability"], ["lan", "proxy", "public-log", "new-names-key", "no-house"]);
+const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster"], ["first", "lan", "proxy", "public-log", "new-names-key", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
 const wanted = serveConfig({
   port: args.flags.get("port") ?? process.env["PORT"],
@@ -52,10 +59,12 @@ const dir = folder.value;
 const page = nodeFs.read(fileURLToPath(new URL("../../web/dist/single/index.html", import.meta.url)));
 if (page === undefined) fail("the web app is not built: run `npm run serve`, or `npm run serve:build` once");
 
-await takeMarket(dir, "Is the server already running?");
+const cluster = clusterConfig();
+await takeMarket(dir, "Is the server already running?", cluster !== undefined);
 
 const notes: string[] = [];
 const keyFile = joinPath(dir, KEY_NAME);
+if (args.switches.has("new-names-key") && cluster !== undefined) fail("--new-names-key can't be used with --cluster: all three machines need the same key. Take the names back one by one (POST /api/revoke)");
 if (args.switches.has("new-names-key")) {
   newKey(nodeFs, dir, makeKey);
   notes.push(`names:       there is a new key. Nobody can prove his name with an old token any more; the operator can give out new ones (POST /api/revoke).`);
@@ -67,22 +76,27 @@ if (othersCanRead(keyFile)) {
 }
 if (othersCanRead(dir)) notes.push(`market:      other users of this computer can read ${dir}. To change that:  chmod 700 ${dir}`);
 
-const market = openLog(() =>
-  Market.open({
-    fs: nodeFs,
-    dir,
-    clock: systemClock,
-    makeKey,
-    ...(durability === undefined ? {} : { durability }),
-  }),
-);
+const runner = cluster === undefined ? undefined : openLog(() => openMachine(cluster));
+const market =
+  runner?.market ??
+  openLog(() =>
+    Market.open({
+      fs: nodeFs,
+      dir,
+      clock: systemClock,
+      makeKey,
+      ...(durability === undefined ? {} : { durability }),
+    }),
+  );
 
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
-  const house = new House(market, intFlag(args, "seed") ?? 1);
-  house.step(); // fills the book
+  const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, false).catch(onError) };
+  const house = new House(floor, intFlag(args, "seed") ?? 1);
+  const isOpen = (): boolean => runner === undefined || runner.member.isReady(); // in a cluster only the leader has a house
+  if (isOpen()) house.step(); // fills the book
   // Only while somebody is there, so that the log does not grow for nobody.
-  timer = setInterval(() => guard(() => (market.online() > 0 ? house.step() : undefined)), 1_000);
+  timer = setInterval(() => guard(() => (market.online() > 0 && isOpen() ? house.step() : undefined)), 1_000);
 }
 
 const operatorKey = config.operatorKey ?? randomBytes(16).toString("base64url");
@@ -90,6 +104,7 @@ const damages = new Set<string>(); // each is said once
 const limited = new Map<string, number>();
 const server = createMarketServer({
   market,
+  ...(runner === undefined ? {} : { desk: runner.machine.desk, cluster: () => runner.machine.status() }),
   page,
   operatorKey,
   onError,
@@ -112,6 +127,7 @@ server.listen(port, host, () => {
   console.log(`  open:        http://localhost:${port}`);
   if (args.switches.has("lan")) for (const a of lanAddresses()) console.log(`  same Wi-Fi:  http://${a}:${port}`);
   console.log(`  operator:    ${operatorLine()}`);
+  if (runner !== undefined) console.log(`  cluster:     machine ${cluster?.me} of ${cluster?.cluster}. It is a follower until the operator says something else: npm run cluster -- state`);
   console.log(`  market:      ${dir}, ${state.lastSeq === 0 ? "new" : `${state.lastSeq} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
   for (const note of recoveryNotes(recovered)) console.log(`  recovery:    ${note}`);
   for (const note of notes) console.log(`  ${note}`);
@@ -132,12 +148,42 @@ if (process.platform !== "win32") process.on("SIGUSR1", () => {});
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     clearInterval(timer);
+    runner?.machine.close();
     guard(() => market.close());
     server.close();
     server.closeAllConnections();
     console.log(`\nStopped after event ${market.last()}. The next start goes on from there.`);
     process.exit(0);
   });
+}
+
+function clusterConfig(): ClusterConfig | undefined {
+  const file = args.flags.get("cluster");
+  if (file === undefined) return args.switches.has("first") ? fail("--first needs --cluster") : undefined;
+  if (durability !== undefined && durability.kind !== "per-event") fail("in a cluster every event is on the disk before anybody hears of it: --durability can only be per-event");
+  const text = nodeFs.read(file);
+  if (text === undefined) return fail(`there is no file ${file}`);
+  const c = parseConfig(text);
+  if (!c.ok) return fail(`${file}: ${c.error}`);
+  if (c.value.me === "operator") return fail(`${file} is the file of the operator's program, and not the one of a machine`);
+  if (othersCanRead(file)) fail(`other users of this computer can read ${file}, and it has the keys of the cluster. To change that:  chmod 600 ${file}`);
+  return c.value;
+}
+
+/** One of three machines: its market, the protocol, and the connections to the others. */
+function openMachine(config: ClusterConfig): { readonly machine: Runner; readonly member: Member; readonly market: Market } {
+  const say = (what: string, more: object = {}): void => console.error(JSON.stringify({ at: new Date().toISOString(), machine: config.me, what, ...more }));
+  try {
+    const ledger = MarketLedger.open({ fs: nodeFs, dir, clock: systemClock, makeKey });
+    const member = Member.open({ fs: nodeFs, dir, ledger, node: config.me as NodeNr, cluster: config.cluster, makeId: () => randomBytes(8).toString("hex"), first: args.switches.has("first"), say });
+    const machine = new Runner({ config, member, ledger, clock: systemClock, onError: broken, say });
+    machine.server.on("error", broken);
+    machine.start();
+    return { machine, member, market: ledger.market };
+  } catch (e) {
+    if (e instanceof DamagedJournalError || e instanceof MemberError) fail(e.message);
+    throw e;
+  }
 }
 
 /** The state in memory is right, and new events are written behind the damage. But the next start will refuse this log. */
