@@ -211,7 +211,7 @@ describe("requests that are not right", () => {
       '{"type":"NewLimit","side":"Buy","price":1e999,"qty":1}', '{"type":"NewLimit","side":"Buy","price":90,"qty":9007199254740993}', '{"type":"NewLimit","side":"Buy","price":90,"qty":1,"qty":77}', '{"type":"NewLimit","type":"Cancel","orderId":1}',
       L({ extra: 1 }), L({ postOnly: "yes" }), L({ postOnly: false }), L({ stp: "None" }), L({ participant: "Ravi" }), L({ orderId: 5 }), L({ seq: 9 }), L({ crc: "00000000" }),
       { type: "Cancel" }, { type: "Cancel", orderId: "1" }, { type: "Cancel", orderId: -1 }, { type: "Cancel", orderId: 1.5 }, { type: "Cancel", orderId: 1, side: "Buy" }, { type: "Amend", orderId: 1 }, { type: "Amend", orderId: 1, newQty: 0 },
-      L({ ref: "" }), L({ ref: "a".repeat(33) }), L({ ref: "a b" }), L({ ref: "../x" }), L({ ref: 7 }), L({ ref: null }), L({ ref: { a: 1 } }), L({ ref: "a\n" }), L({ ref: "ä" }),
+      L({ ref: "" }), L({ ref: "a".repeat(33) }), L({ ref: "a b" }), L({ ref: "../x" }), L({ ref: 7 }), L({ ref: null }), L({ ref: { a: 1 } }), L({ ref: "a\n" }), L({ ref: "\u00e4" }),
     ];
     for (const body of bodies) {
       clock.ms += 1_000;
@@ -219,7 +219,7 @@ describe("requests that are not right", () => {
       expect([400, 404], JSON.stringify(body)).toContain(r.status);
       expect(r.text.length, JSON.stringify(body)).toBeLessThan(2_500); // and never more than what was sent
     }
-    for (const name of [undefined, null, 7, "", " ", "a".repeat(33), "a/b", "<b>", "a\nb", "Аsha", "x\u0000", ["Asha"], { a: 1 }, "House maker", "LEGACY"]) expect([400, 409], String(name)).toContain((await call("POST", "/api/join", { body: { name } })).status);
+    for (const name of [undefined, null, 7, "", " ", "a".repeat(33), "a/b", "<b>", "a\nb", "\u0410sha", "x\u0000", ["Asha"], { a: 1 }, "House maker", "LEGACY"]) expect([400, 409], String(name)).toContain((await call("POST", "/api/join", { body: { name } })).status);
     for (const query of ["after=-1", "after=1e3", "after=0x1", "after=1.0", "after= 1", "after=", "after=9999999999999999", "after=0&after=1", "after=0&crc=&crc=", "after=0&foo=1", "crc=zzzzzzzz", "crc=ABCDEF01", "after[]=1", "__proto__=1"]) {
       expect((await call("GET", `/api/log?${query}`, { token })).status, query).toBe(400);
     }
