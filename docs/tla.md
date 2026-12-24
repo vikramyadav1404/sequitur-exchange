@@ -1,4 +1,7 @@
-# TLA+ model of the log, snapshots and recovery
+# Two TLA+ models
+
+Most of this page is about the first one, of the log, snapshots and recovery. The second one, of
+[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), is at the end.
 
 [spec/Recovery.tla](../spec/Recovery.tla) describes the durable exchange as a small state machine, and
 the model checker TLC tries every order in which its steps and the faults can happen, within bounds.
@@ -9,7 +12,7 @@ model can't see a bug below its level of detail.
 ## Run it
 
 ```bash
-npm run tla                               # the model must pass, and every broken variant must fail
+npm run tla                               # both models must pass, and every broken variant must fail
 npm run tla -- --skip refuse-damage       # one broken variant: prints its counterexample, exit code 1
 ```
 
@@ -193,9 +196,66 @@ change the numbers in the `.cfg` file.
 - Files that somebody exchanges by hand. The checksum of the log in a snapshot is there for that (D63). The model is right without
   it, as long as nobody touches the files.
 - Records that a newer version has written: recovery refuses such a log and changes nothing (D59).
-- The engine: applying an event only appends its number.
+- The engine: applying an event only appends its number. The second model is about it.
+- Another version of the program that gives other answers for the same log (D70), and the second reading of the log that finds it.
+- That a start ends at all. The model says what must never happen, not what has to happen some time.
 - Damaged snapshots: their hash is checked, and a snapshot that is skipped is the same as one that does not
   exist. That the hash covers everything is not visible here (B7 was such a bug).
 - A disk that loses pages after a failed fsync but still shows them to readers (D49, known limit).
 - That the code does what the model says. The table of actions is checked by hand; the test
   `test/tla.test.ts` only makes sure that no action, step or function in it is missing.
+
+## The second model: continuous trading and the position limit
+
+[spec/Matching.tla](../spec/Matching.tla) is one book in the continuous phase: limit and IOC orders, amend, cancel, the four ways to
+prevent a trade with oneself, and a position limit that can be lowered at any time (D6, D7, D29, D30, D32, D70). A step is one command
+that is accepted. TLC tries every sequence of them within the bounds of `spec/Matching.cfg`: 2 traders, 2 prices, orders for 1 or 2 lots,
+2 position limits, 4 orders, and as many amends, cancels and changed limits as there can be.
+
+| Action | Function | Step |
+|---|---|---|
+| `SomeNewOrder` | `src/risk/riskGate.ts` > `checkOrder`, `src/book/orderBook.ts` > `sweep` | the limit allows it; it trades with the best orders first, and the rest goes into the book or is cancelled |
+| `SomeCancel` | `src/book/orderBook.ts` > `cancel` | the order leaves the book |
+| `SomeAmend` | `src/risk/riskGate.ts` > `requestOf`, `src/book/orderBook.ts` > `amend` | it keeps its place, or it leaves and arrives again |
+| `SomeLimit` | `src/engine/engine.ts` > `stepInPlace` | another position limit for everybody |
+
+| Must always hold | Meaning |
+|---|---|
+| `NotCrossed` | no buyer in the book would pay what a seller in it asks |
+| `NobodyIsPassedOver` | when an order trades, everybody with a better price, or who came earlier at the same price, has left the book |
+| `TradesAreAtTheMakersPrice` | a trade is at the price of the order that was there first |
+| `PlacesAreKeptOrLost` | an amend at the same price keeps the place in the queue if and only if it does not ask for more lots |
+| `NobodyTradesWithHimself` | in none of the four modes |
+| `PositionsCancelOut` | all positions together are 0 |
+| `LimitHolds` | no accepted command brings anybody beyond the limit, even if all of his open orders trade; and who is beyond it, because it was lowered, never gets further away |
+| `WayBackIsOpen` | who is beyond the limit and has no open orders on the way back can always send one for a single lot |
+
+| Rule left out | Breaks | Test of the real code |
+|---|---|---|
+| `best-price-first` | `NobodyIsPassedOver` | `test/book/scenarios.test.ts` > "10. a better price beats an earlier order" |
+| `first-come-first-served` | `NobodyIsPassedOver` | `test/book/scenarios.test.ts` > "8. FIFO at the same price: earlier order fills first" |
+| `price-of-the-maker` | `TradesAreAtTheMakersPrice` | `test/stories/book.stories.test.ts` > "S20. a deep cross trades at each maker's price (price improvement for the taker)" |
+| `no-trade-with-oneself` | `NobodyTradesWithHimself` | `test/stories/amendStp.stories.test.ts` > "T1. CancelResting (default): the own resting order is cancelled and the taker keeps walking" |
+| `both-sides-of-a-trade` | `PositionsCancelOut` | `test/model/outside.test.ts` > "no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s" |
+| `more-lots-lose-the-place` | `PlacesAreKeptOrLost` | `test/stories/amendStp.stories.test.ts` > "A2. qty increase loses priority: the order moves to the tail of its level" |
+| `amended-orders-trade` | `NotCrossed` | `test/stories/amendStp.stories.test.ts` > "A4. an amend that crosses trades first as a taker, then rests the rest at the new price" |
+| `count-open-orders` | `LimitHolds` | `test/risk/risk.test.ts` > "R3. position limit counts open orders as if they filled" |
+| `only-its-own-side` | `WayBackIsOpen` | `test/risk/riskGate.test.ts` > "R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away" |
+
+`only-its-own-side` is B26: both engines had it that way. TLC finds it in five steps: two trades bring one trader to +3 and the other to -3,
+and then the limit is lowered to 1. Now an order for one lot on the way back is refused.
+
+### The same states as the code
+
+For this model it is not only checked by hand that the code does what it says. `test/engine/smallWorld.test.ts` tries every sequence of
+commands in the real engine, with the same bounds but 3 orders, and writes down every state it comes to: the book, the positions, the limit,
+the number of orders and the trades of the last command. TLC writes down the states of the model. Both lists have to be the same, and
+`spec/Matching.states.json` holds their number and their SHA-256. `npm test` compares the engine with that file, `npm run tla` the model.
+So within these bounds there is no state that only the code or only the model can reach. That the same command leads to
+the same one of them is not compared.
+
+### What it leaves out
+
+FOK and post-only orders, the collar, the largest order size, limits for single traders, orders without a participant, refused commands (they change nothing), trading phases
+and the closing auction, and all large numbers. These are tested: [SPEC.md](../SPEC.md), "Checks that do not depend on the engine". The bounds are small,
+so what needs a fifth order or a third price is not found. This is a check of all cases within the bounds and no proof for all markets.

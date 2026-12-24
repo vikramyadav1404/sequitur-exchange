@@ -136,7 +136,7 @@ had a rule that a damaged record excuses all the records after it. I had written
 [one flipped bit never costs an event](../test/storage/damage.test.ts "one flipped bit, whichever it is, never costs an event without the operator's word")
 unless somebody decides so: the exchange refuses such a log, changes nothing, and says what is still good.
 
-A simulator tries many orders of events, but not all of them. For that there is [a TLA+ model](tla.md) of the log,
+A simulator tries many orders of events, but not all of them. For that there is [a TLA+ model](tla.md#what-the-model-says) of the log,
 the snapshots and recovery (`npm run tla`). It is much smaller than the code, and within its bounds the
 checker tries every order in which steps and faults can happen. A model that passes proves little if it
 can't fail, so there is a version for every important step where that step is left out, and [each of them

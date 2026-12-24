@@ -6,21 +6,26 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readText } from "./support/text.js";
 
-const model = readText("spec/Recovery.tla");
-const config = readText("spec/Recovery.cfg");
 const doc = readText("docs/tla.md");
-const variants = JSON.parse(readText("spec/variants.json")) as { skip: string; breaks: string }[];
 
 /** The cells of the table row that starts with `name`. */
 const row = (name: string): string[] | undefined =>
   doc.split("\n").find((l) => l.startsWith(`| \`${name}\` |`))?.split(" | ").map((c) => c.replace(/^\| | \|$/g, ""));
-const nextRelation = /^Next ==\n((?: {2}.*\n)+)/m.exec(model)?.[1] ?? "";
-const actions = [...nextRelation.matchAll(/\w+/g)].map((m) => m[0]);
-const invariants = (/INVARIANTS\n([\s\S]*)$/.exec(config)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+const names = (text: string | undefined): string[] => (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
 
-describe("TLA+ model", () => {
+describe.each([
+  ["Recovery", "variants.json"],
+  ["Matching", "Matching.variants.json"],
+])("TLA+ model: %s", (name, file) => {
+  const model = readText(`spec/${name}.tla`);
+  const config = readText(`spec/${name}.cfg`);
+  const variants = JSON.parse(readText(`spec/${file}`)) as { skip: string; breaks: string }[];
+  const nextRelation = /^Next ==\n((?: {2}.*\n)+)/m.exec(model)?.[1] ?? "";
+  const actions = [...nextRelation.matchAll(/\w+/g)].map((m) => m[0]);
+  const invariants = [...names(/INVARIANTS\n((?: {2}.*\n)*)/.exec(config)?.[1]), ...names(/PROPERTIES\n((?: {2}.*\n)*)/.exec(config)?.[1])];
+
   it("docs/tla.md maps every action to functions that exist", () => {
-    expect(actions.length).toBeGreaterThan(10);
+    expect(actions.length).toBeGreaterThan(3);
     const problems = actions.flatMap((a) => {
       const links = [...(row(a)?.[1] ?? "").matchAll(/`([^`]+)` > `([^`]+)`/g)];
       if (links.length === 0) return [`${a}: no function`];

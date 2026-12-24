@@ -50,6 +50,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Long logs and large events | a log is read piece by piece and never as a whole, and an event can have any number of outputs; what a market has to remember for ever takes a few bytes for each order | `npm run stress -- --events 300000` | D65-D69 |
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
+| Model of matching | a second TLA+ model: price-time priority, amend, self-match prevention and the position limit; within its bounds it has exactly the states that the engine reaches | `npm run tla` (needs Java), `npx vitest run test/engine/smallWorld.test.ts` | D72 |
 | Model of three machines | a design that is not built ([docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
@@ -620,8 +621,8 @@ incoming order, U = order ids accepted so far.
   the second writer is only noticed when it writes ([docs/storage.md](docs/storage.md)).
 - A failed fsync stops the exchange. After a failed fsync some kernels drop the unwritten data but still show it to
   readers; reopening without a reboot then trusts data that is not on the disk (D49).
-- The TLA+ model is checked within small bounds (events, power cuts, process deaths), and that the code does what the
-  model says is checked by hand. It leaves out the engine and the bytes of a record ([docs/tla.md](docs/tla.md)).
+- The TLA+ models are checked within small bounds, which is no proof for larger markets. That recovery does what its
+  model says is checked by hand. The model of matching has no auction, FOK, post-only or collar ([docs/tla.md](docs/tla.md)).
 - The OCaml engine covers books, risk gate, phases, auction and reading logs. Snapshots, recovery, feeds and PnL
   exist only in TypeScript.
 - The LOBSTER reader has read one real day of one stock. That day has no trading halt and no cross trade; these
@@ -671,8 +672,8 @@ src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stres
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, storage for operators, mutation notes, the TLA+ model, the OCaml engine, the design for three machines
-spec/             TLA+ model of recovery
+docs/             design notes, storage for operators, mutation notes, the TLA+ models, the OCaml engine, the design for three machines
+spec/             TLA+ models of recovery and of matching
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/
 ```

@@ -291,6 +291,7 @@ Remaining, **equivalent** or unreachable:
 No code in `src/` changed, so there was nothing for Stryker to do. The model has its own version of mutation
 testing: `npm run tla` leaves out one step at a time and fails if TLC finds no counterexample for the
 invariant that the step protects (docs/tla.md, "Can the model fail?"). All seven steps are caught.
+(Later there were more steps, and a second model. `npm run tla` prints all of them.)
 
 ## LOBSTER adapter: `src/adapters`, and the changed `src/marketdata/l3.ts`
 

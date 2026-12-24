@@ -1,5 +1,5 @@
-name: TLA+ model
-# Model checks spec/Recovery.tla with TLC. Start it by hand from the Actions tab.
+name: TLA+ models
+# Model checks spec/Recovery.tla and spec/Matching.tla with TLC. Start it by hand from the Actions tab.
 on:
   workflow_dispatch:
 jobs:

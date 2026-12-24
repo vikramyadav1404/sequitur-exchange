@@ -1,7 +1,7 @@
 // @ts-check
-// Usage: npm run tla                     check the model, then check that every broken variant fails
+// Usage: npm run tla                     check both models, then check that every broken variant fails
 //    or: npm run tla -- --skip <step>    run one broken variant and print its counterexample (exit code 1)
-// Model checks spec/Recovery.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
+// Model checks spec/Recovery.tla and spec/Matching.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
 // .tools/ (not committed) and their SHA-256 is checked before every run. Uses only Node's own modules.
 
 import { spawnSync } from "node:child_process";
@@ -14,12 +14,22 @@ const VERSION = "1.7.4";
 const URL = `https://github.com/tlaplus/tlaplus/releases/download/v${VERSION}/tla2tools.jar`;
 const SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
 const JAR = join(".tools", `tla2tools-${VERSION}.jar`);
-const INVARIANT_BROKEN = 12; // TLC's exit code
+const BROKEN = [12, 13]; // TLC's exit codes: something is not true in a state, or not of a step
 
-const model = readFileSync("spec/Recovery.tla", "utf8");
-const config = readFileSync("spec/Recovery.cfg", "utf8");
-/** @type {{ skip: string, breaks: string }[]} */
-const variants = JSON.parse(readFileSync("spec/variants.json", "utf8"));
+/** @typedef {{ skip: string, breaks: string }} Variant */
+/** @typedef {{ name: string, text: string, config: string, variants: Variant[] }} Model */
+/** @returns {Model} */
+const read = (/** @type {string} */ name, /** @type {string} */ variants) => ({
+  name,
+  text: readFileSync(`spec/${name}.tla`, "utf8"),
+  config: readFileSync(`spec/${name}.cfg`, "utf8"),
+  variants: JSON.parse(readFileSync(`spec/${variants}`, "utf8")),
+});
+const recovery = read("Recovery", "variants.json");
+const matching = read("Matching", "Matching.variants.json");
+const models = [recovery, matching];
+/** Every state that the engine reaches within small bounds; test/engine/smallWorld.test.ts checks the same file. */
+const small = JSON.parse(readFileSync("spec/Matching.states.json", "utf8"));
 
 /** @param {string} message @returns {never} */
 function fail(message) {
@@ -41,24 +51,25 @@ async function getTools() {
 }
 
 /** Run TLC in a directory of its own, so its state files never end up in the repository. */
-function runTlc(/** @type {string} */ cfg) {
+function runTlc(/** @type {Model} */ m, cfg = m.config, dump = false) {
   const dir = mkdtempSync(join(tmpdir(), "sequitur-tla-"));
   try {
-    writeFileSync(join(dir, "Recovery.tla"), model);
-    writeFileSync(join(dir, "Recovery.cfg"), cfg);
+    writeFileSync(join(dir, `${m.name}.tla`), m.text);
+    writeFileSync(join(dir, `${m.name}.cfg`), cfg);
     const jar = join(process.cwd(), JAR);
-    const args = ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${dir}`, "-cp", jar, "tlc2.TLC", "-workers", "auto", "-coverage", "1", "-difftrace", "Recovery.tla"];
+    const args = ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${dir}`, "-cp", jar, "tlc2.TLC", "-workers", "auto", "-coverage", "1", "-difftrace", ...(dump ? ["-dump", "all"] : []), `${m.name}.tla`];
     const r = spawnSync("java", args, { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 });
-    return { status: r.status, output: r.stdout };
+    return { status: r.status, output: r.stdout, dump: dump ? readFileSync(join(dir, "all.dump"), "utf8") : "" };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/** The configuration of a broken variant: one step left out, and only the invariant that this has to break. */
-function brokenConfig(/** @type {{ skip: string, breaks: string }} */ v) {
-  const cfg = config.replace("Skip = {}", `Skip = {"${v.skip}"}`).replace(/INVARIANTS[\s\S]*$/, `INVARIANT ${v.breaks}\n`);
-  if (!cfg.includes(v.skip)) fail("spec/Recovery.cfg has no line `Skip = {}`");
+/** The configuration of a broken variant: one step left out, and only the one thing that this has to break. */
+function brokenConfig(/** @type {Model} */ m, /** @type {Variant} */ v) {
+  const kind = /PROPERTIES\n([\s\S]*)$/.exec(m.config)?.[1]?.includes(v.breaks) ? "PROPERTY" : "INVARIANT";
+  const cfg = m.config.replace("Skip = {}", `Skip = {"${v.skip}"}`).replace(/INVARIANTS[\s\S]*$/, `${kind} ${v.breaks}\n`);
+  if (!cfg.includes(v.skip)) fail(`spec/${m.name}.cfg has no line \`Skip = {}\``);
   return cfg;
 }
 
@@ -81,36 +92,59 @@ function unusedActions(/** @type {string} */ output) {
 
 const states = (/** @type {string} */ output) => /(\d+) distinct states found, 0 states left/.exec(output)?.[1];
 
+/** The states of the matching model in the form that test/engine/smallWorld.test.ts has for the ones of the engine. */
+function statesOf(/** @type {string} */ dump) {
+  return dump.split(/^State \d+:$/m).slice(1).map((block) => {
+    const value = (/** @type {string} */ name) => new RegExp(`^/\\\\ ${name} = ([\\s\\S]*?)(?=^/\\\\ |(?![\\s\\S]))`, "m").exec(block)?.[1] ?? "";
+    const records = (/** @type {string} */ name, /** @type {string[]} */ fields) =>
+      [...value(name).matchAll(/\[([^\]]*)\]/g)].map((m) => {
+        const all = new Map((m[1] ?? "").split(",").map((x) => /** @type {[string, string]} */ (x.split("|->").map((y) => y.trim()))));
+        return fields.map((f) => (/^\d+$/.test(all.get(f) ?? "") ? Number(all.get(f)) : (all.get(f) ?? "").replaceAll('"', "")));
+      });
+    const book = records("book", ["id", "who", "side", "price", "qty"]);
+    const trades = records("trades", ["maker", "taker", "buyer", "seller", "price", "qty"]);
+    return JSON.stringify([book, (value("pos").match(/-?\d+/g) ?? []).map(Number), Number(value("limit")), Number(value("sent")), trades]);
+  });
+}
+
 await getTools();
 const argv = process.argv.slice(2);
 
 if (argv.length > 0) {
-  const v = argv[0] === "--skip" && argv.length === 2 ? variants.find((x) => x.skip === argv[1]) : undefined;
-  if (v === undefined) fail(`usage: npm run tla [-- --skip <step>], where <step> is one of ${variants.map((x) => x.skip).join(", ")}`);
-  const r = runTlc(brokenConfig(v));
-  if (r.status !== INVARIANT_BROKEN) fail(`expected ${v.breaks} to fail, TLC says:\n${r.output}`);
-  const policy = /^\/\\ policy = (\d+)/m.exec(r.output)?.[1]; // chosen in the first state
-  console.log(`without the step "${v.skip}", ${v.breaks} is false after these steps (policy = ${policy}):\n${counterexample(r.output).join("\n")}`);
+  const all = models.flatMap((m) => m.variants.map((v) => ({ m, v })));
+  const chosen = argv[0] === "--skip" && argv.length === 2 ? all.find((x) => x.v.skip === argv[1]) : undefined;
+  if (chosen === undefined) fail(`usage: npm run tla [-- --skip <step>], where <step> is one of ${all.map((x) => x.v.skip).join(", ")}`);
+  const { m, v } = chosen;
+  const r = runTlc(m, brokenConfig(m, v));
+  if (r.status === null || !BROKEN.includes(r.status)) fail(`expected ${v.breaks} to fail, TLC says:\n${r.output}`);
+  const first = /^\/\\ (policy|limit) = (\d+)/m.exec(r.output); // chosen in the first state
+  console.log(`without the step "${v.skip}", ${v.breaks} is false after these steps (${first?.[1]} = ${first?.[2]}):\n${counterexample(r.output).join("\n")}`);
   process.exit(1);
 }
 
 let problems = 0;
-const real = runTlc(config);
-const unused = unusedActions(real.output).filter((a) => a !== "CarryOnAfterFailedFsync"); // broken variant only
-if (real.status !== 0) {
-  problems++;
-  console.log(`the model FAILED:\n${real.output}`);
-} else if (unused.length > 0 || states(real.output) === undefined) {
-  problems++;
-  console.log(`the model never does: ${unused.join(", ")}`);
-} else {
-  console.log(`model: every invariant holds in all ${states(real.output)} states; every action was taken`);
+for (const m of models) {
+  const real = runTlc(m);
+  const unused = unusedActions(real.output).filter((a) => a !== "CarryOnAfterFailedFsync"); // broken variant only
+  if (real.status !== 0) {
+    problems++;
+    console.log(`${m.name}: the model FAILED:\n${real.output}`);
+  } else if (unused.length > 0 || states(real.output) === undefined) {
+    problems++;
+    console.log(`${m.name}: the model never does: ${unused.join(", ")}`);
+  } else {
+    console.log(`${m.name}: everything holds in all ${states(real.output)} states; every action was taken`);
+  }
+  for (const v of m.variants) {
+    const r = runTlc(m, brokenConfig(m, v));
+    const ok = r.status !== null && BROKEN.includes(r.status) && new RegExp(`(Invariant|property) ${v.breaks} is violated`).test(r.output);
+    if (!ok) problems++;
+    console.log(ok ? `without "${v.skip}": ${v.breaks} fails after ${counterexample(r.output).length} steps, as it should` : `without "${v.skip}": NO counterexample for ${v.breaks}\n${r.output}`);
+  }
 }
-for (const v of variants) {
-  const r = runTlc(brokenConfig(v));
-  const ok = r.status === INVARIANT_BROKEN && r.output.includes(`Invariant ${v.breaks} is violated`);
-  if (!ok) problems++;
-  console.log(ok ? `without "${v.skip}": ${v.breaks} fails after ${counterexample(r.output).length} steps, as it should` : `without "${v.skip}": NO counterexample for ${v.breaks}\n${r.output}`);
-}
+const found = statesOf(runTlc(matching, matching.config.replace(/MaxOrders = \d+/, `MaxOrders = ${small.orders}`), true).dump).sort();
+const same = found.length === small.states && createHash("sha256").update(found.join("\n")).digest("hex") === small.sha256;
+if (!same) problems++;
+console.log(`Matching, with ${small.orders} orders: ${found.length} states, ${same ? "the same ones that the engine reaches" : "NOT the ones that the engine reaches (spec/Matching.states.json)"}`);
 console.log(problems === 0 ? "\nall as expected; see a counterexample with: npm run tla -- --skip <step>" : `\n${problems} problem(s)`);
 process.exit(problems === 0 ? 0 : 1);

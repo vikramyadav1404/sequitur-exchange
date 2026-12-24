@@ -1,0 +1,11 @@
+[
+  { "skip": "best-price-first", "breaks": "NobodyIsPassedOver" },
+  { "skip": "first-come-first-served", "breaks": "NobodyIsPassedOver" },
+  { "skip": "price-of-the-maker", "breaks": "TradesAreAtTheMakersPrice" },
+  { "skip": "no-trade-with-oneself", "breaks": "NobodyTradesWithHimself" },
+  { "skip": "both-sides-of-a-trade", "breaks": "PositionsCancelOut" },
+  { "skip": "more-lots-lose-the-place", "breaks": "PlacesAreKeptOrLost" },
+  { "skip": "amended-orders-trade", "breaks": "NotCrossed" },
+  { "skip": "count-open-orders", "breaks": "LimitHolds" },
+  { "skip": "only-its-own-side", "breaks": "WayBackIsOpen" }
+]

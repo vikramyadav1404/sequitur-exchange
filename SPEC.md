@@ -235,7 +235,7 @@ comparison itself.
 
 ## Model rules (TLA+, D51)
 
-Checked by TLC in every reachable state of the model, within its bounds (`npm run tla`).
+Checked by TLC in every reachable state of two models, within their bounds (`npm run tla`).
 
 | ID | Rule | Checked by |
 |---|---|---|
@@ -248,6 +248,14 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | T9 | What is cut off the log is in another file that survives a power cut (D63) | `spec/Recovery.tla` > "CutIsKept" |
 | T6 | Every action of the model maps to code that exists | `test/tla.test.ts` > "docs/tla.md maps every action to functions that exist" |
 | T7 | Each step in `spec/variants.json` breaks an invariant when it is left out, and a test of the real code covers the same step | `test/tla.test.ts` > "every step that can be left out breaks an invariant of the model and has a test of the real code" |
+| T10 | In continuous trading the book is never crossed | `spec/Matching.tla` > "NotCrossed" |
+| T11 | Nobody with a better price or an earlier place is passed over (D6) | `spec/Matching.tla` > "NobodyIsPassedOver" |
+| T12 | Every trade is at the price of the order that was there first (D7) | `spec/Matching.tla` > "TradesAreAtTheMakersPrice" |
+| T13 | An amend keeps the place in the queue if and only if it asks for no more lots at the same price (D29) | `spec/Matching.tla` > "PlacesAreKeptOrLost" |
+| T14 | Nobody trades with himself, and all positions together are 0 (D30) | `spec/Matching.tla` > "NobodyTradesWithHimself" |
+| T15 | No accepted command brings anybody beyond the position limit, also when the limit is lowered and raised (D32, D70) | `spec/Matching.tla` > "LimitHolds" |
+| T16 | Whoever is beyond the limit can come back lot by lot (D70) | `spec/Matching.tla` > "WayBackIsOpen" |
+| T17 | Within the bounds the engine reaches exactly the states of the model (D72) | `test/engine/smallWorld.test.ts` > "the engine reaches exactly the states of the TLA+ model" |
 
 ## Trading phase and closing auction rules
 
@@ -322,6 +330,11 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | R17 | After a very large event both engines have the same state (D54, D65) | `test/engine/largeEvents.test.ts` > "the state after each of them is the one that the OCaml engine comes to" |
 | R18 | The ids that were used are the same as in a plain Map, whatever they are, and a used one stays used (property) (D68) | `test/book/owners.test.ts` > "answers like a Map, and lists the ids in ascending order (property)" |
 | R19 | The state hash is computed in pieces and is the hash of the same text as before (D15, D68) | `test/book/owners.test.ts` > "is the SHA-256 of the same text as before, however long it is" |
+| R20 | Every number in a command is a whole one from 1 to 2^53 - 1, or the record is refused (D1) | `test/engine/borders.test.ts` > "every number of every command is a whole one from 1 to 2^53 - 1, or the record is refused" |
+| R21 | The largest quantity trades exactly, at the smallest and at the largest price | `test/engine/borders.test.ts` > "orders for the largest quantity at the smallest and the largest price trade exactly" |
+| R22 | The last event number is 2^53 - 1, and after it the engine takes nothing more and keeps its state | `test/engine/borders.test.ts` > "the last event number is 2^53 - 1: that event is taken, and then there is no other" |
+| R23 | A long history of amends and cancels leaves nothing behind but the used ids | `test/engine/borders.test.ts` > "an order that is amended thousands of times is still one order, with its last price and quantity" |
+| R24 | A market that is closed and opened again at any time gives the same answers and states, with and without its newest snapshot (D41) | `test/storage/restarts.test.ts` > "change no answer and no state, whenever they come and whatever the newest snapshot is" |
 
 ## Feed rules
 
