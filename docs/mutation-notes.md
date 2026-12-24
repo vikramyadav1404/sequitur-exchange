@@ -587,3 +587,86 @@ Remaining, **equivalent** or only about memory and speed:
 | `config.ts` | the longer explanation in a message | a text |
 | `membership.ts` | send `token: undefined` | JSON leaves it out |
 | `membership.ts` | ask a second time with the same token | the answer is the same |
+
+## Fast starts, refs as numbers, and pages that begin with the state (D78 to D82)
+
+`npx stryker run --mutate` over the new files (`quickRecord.ts`, `refTable.ts`, `startState.ts`) and over the changed lines of the book, the log, the
+storage, the feed and the server, each part with the tests that belong to it. What was left was tried again with all tests of that folder.
+
+**Gaps** found and fixed. The tests did not notice it when
+- the short way through a log read a record without a time or without a type, or gave an order to somebody else whose name has the same place in the
+  table of names;
+- after a restart a ref of an order that was refused was not its sender's any more, the numbers of new orders did not count the ones that the short way
+  leaves to the long one, a cancel of an order that never was kept the market from opening, or the table had an entry for every command without a ref;
+- many events in one write were not compared with the length of the file, so that a second writer was not noticed, or the writer kept back everything that
+  came after them;
+- a machine took an event that was not the next one;
+- the reader for a restart got records twice or not at all, or did not know who had sent an amend;
+- the levels, the largest order number or the trades that a page begins with were wrong: only the web app and the benchmarks used these;
+- the orders of the house made a new market take tokens of the old kind for 30 days;
+- the web server forgot to say in the status what its machine does in a cluster, or to hand on the token of whoever sends a command (B41).
+
+Remaining, **equivalent** or only about memory and speed:
+| Where | Mutant | Why |
+|---|---|---|
+| `quickRecord.ts` | everything about the table of names, except that two names are compared in full | without it every name is a new text |
+| `quickRecord.ts` | `>>` in place of `>>>`, another value for "no number" | only four bits of it are used; nobody looks at that value |
+| `crc32.ts` | one byte at a time, or the way over bytes for all texts | slower, same checksum |
+| `eventLog.ts` | `kind === "batch"` left out | `n >= undefined` is false |
+| `logFile.ts`, `recovery.ts` | go on after enough records, or make an event for a record that nobody asks for | more work, same result |
+| `recovery.ts` | the long way in place of the short one | that is what the short one is compared with |
+| `recovery.ts` | tell a reader less about owners, or do not read with it again after a snapshot that did not fit | it remembers more until the end, and is told then |
+| `recovery.ts` | what happens without a log file; how many events a snapshot with the right checksum has | the same as with an empty one; as many as the log up to there |
+| `owners.ts` | one of the two ways to add a range, whatever its size | both give the same list |
+| `riskGate.ts` | a new object although nothing has changed | an equal one |
+| `feed.ts` | sort levels that are in order already; look for a price that is there twice, or for a level without lots | they stay in order; no book has these |
+| `refTable.ts` | `>>` in place of `>>>` in the hashes; a part that grows one entry earlier or two later | another hash, just as good; there are free places in both cases |
+| `market.ts` | write a claim that is in the file already | it is the same line |
+| `market.ts` | compute a state hash after every event of many, too | nobody asks for these |
+| `http.ts` | everything about answers that are kept packed | they are packed again |
+| `startState.ts` | a name more than once in the list; one more round of the loop over ranges | the orders name a place in the list; the last range has no partner |
+
+## Three machines at work: `src/cluster` (D83 to D86)
+
+`npx stryker run --mutate "src/cluster/{journal,member,marketLedger,leaderDesk,config,link}.ts"` with the tests of `test/cluster` that do not need three machines at
+once, and `runner.ts` alone with the ones that do. `simulator.ts` and `explore.ts` are tools: they were tried the other way round, with mistakes in the
+protocol that they have to find.
+
+Most rules of `member.ts` had been tried by the simulator, the search and the TLA+ model only. The runs here leave these out: they are slow, and what they
+find depends on seeds and bounds. Now each rule has a test with messages that are written by hand (`test/cluster/rules.test.ts`), and
+`test/cluster/silent.test.ts` has one real machine among others that are silent, broken or wrong.
+
+**Gaps** found and fixed. Without the simulator the tests did not notice it when
+- a machine voted for one that has less than itself, used an entry that does not follow the one before it, went on although the leader has something else than
+  what was committed here, or did not compare its state after it had taken a log;
+- a vote, or a message about who leads, was taken from a machine that spoke for another one;
+- a leader forgot that its followers still ask, so that it took no orders any more some seconds after its election;
+- a follower went on asking a frozen leader although there was another one, or an old leader never found out that it is old;
+- an election that nobody would have voted for still began a new term;
+- a claim to a name that came from another machine was free again after a restart, or somebody with tokens of the old kind would have got a new claim;
+- an answer between two machines began and never ended, or senders who had their answer stayed in the list of those who wait.
+
+Three answers had no test at all: the ones for an order that is not confirmed in time, for a machine without a leader, and for a leader that breaks off. All of
+them must say that nothing is confirmed.
+
+A look at the borders also changed one line: a machine that takes the log of a leader stops if the leader's journal begins exactly at the last entry that was
+committed here, but has it from another term. Before, only a journal that begins further back counted.
+
+Two bugs came up on the way: B43, because a test had left out one byte of the journal with a wrong reason, and B44, when connections were counted.
+`onTheirWay()` in `leaderDesk.ts` was not used by anybody and was removed.
+
+Remaining, **equivalent**, unreachable or only about time:
+| Where | Mutant | Why |
+|---|---|---|
+| `member.ts` | guards with "impossible" in their text | unreachable; they say so if somebody changes the rest |
+| `member.ts` | another text for "nothing is asked" | no question has such a number |
+| `member.ts` | `kind === "event"` left out where the number is compared, too | the others have the number 0 |
+| `member.ts` | what a follower says about the others, a vote that is written a second time, a look at the quarantine in a second place | it knows nothing about them; the same line; the first place has stopped it |
+| `member.ts` | `inside`, `termAt`, `entryAt` | only the search uses them (`npm run cluster:sim -- --all`) |
+| `journal.ts` | the end of the patterns; how close to the limit a write may be | what is read ends there; the limit has room for both |
+| `journal.ts` | truncate although nothing is cut off | a file gets the length that it has |
+| `link.ts` | the texts of refusals, the content type, a timer that does nothing any more | for people; nobody reads it; time |
+| `link.ts` | an unknown sender, another method than POST | the handshake has refused him already; nobody sends that |
+| `leaderDesk.ts` | what is forgotten when a machine does not lead any more | it is forgotten again before it takes the first command of its next term |
+| `runner.ts` | what it says for the operator's log | for people |
+| `runner.ts` | wait a little longer or shorter, ask once more, forget a timer that does nothing any more | time, or one more question |

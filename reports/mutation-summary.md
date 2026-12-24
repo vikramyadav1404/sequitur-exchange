@@ -92,6 +92,19 @@ After commands got refs (D59), only the changed files and lines, with `--ignoreS
 The model of three machines (`src/machines`, D61) was changed after its last run, so there are no numbers for it here. What the
 run found is in its section of `docs/mutation-notes.md`.
 
+## Three machines at work
+
+`src/cluster` (D83 to D86) without `runner.ts`, `simulator.ts` and `explore.ts`; `docs/mutation-notes.md` says how these three were tried, and what is left.
+
+| File | Killed | Timed out | Survived | No coverage |
+|---|---|---|---|---|
+| `src/cluster/config.ts` | 108 | 0 | 2 | 0 |
+| `src/cluster/journal.ts` | 356 | 11 | 19 | 0 |
+| `src/cluster/leaderDesk.ts` | 151 | 1 | 4 | 0 |
+| `src/cluster/link.ts` | 90 | 8 | 19 | 0 |
+| `src/cluster/marketLedger.ts` | 30 | 0 | 3 | 1 |
+| `src/cluster/member.ts` | 830 | 1 | 31 | 17 |
+
 ## The OCaml engine
 
 `npm run ocaml:mutants` (D55). A change that does not compile is not counted.
