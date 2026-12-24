@@ -1,8 +1,10 @@
 // Usage: npm run bench:server [-- --seconds <n>] [--rates 100,500,1000,2000] [--clients 1,100,500] [--history <events>] [--dir <empty dir>] [--fsync per-event|batch:N|none]
+//                                [--mix usual|trades|cancels|changes]
 // Measures the server over HTTP, on a real disk: the requests come from this process, the server runs in another one.
 //   orders   new orders, changes and cancels at fixed rates. The time of a request begins when it was due, so a server that stands still
 //            does not hide that by holding up the next request
-//   news     so many clients wait for the next event, and each one gets it: how long until the last one has it
+//   news     so many clients come at the same moment, and somebody sends orders. Then all of them wait for the next event, and each one gets
+//            it: how long until the last one has it
 //   parts    what a token, a limit and a ref cost, without HTTP
 // The limits of the server (D76) are lifted here, because they would answer 429 long before it has too much to do. Everything else is
 // as in `npm run serve`. Sender and server share the processors of this machine, so with more of them the numbers would be better.
@@ -27,10 +29,20 @@ import { nodeFs } from "../storage/nodeFs.js";
 import { LOG_NAME } from "../storage/recovery.js";
 import { durabilityFlag, fail, intFlag, parseArgs } from "./args.js";
 
-const args = parseArgs(process.argv.slice(2), ["seconds", "rates", "clients", "history", "dir", "fsync", "serve", "durability"]);
+const args = parseArgs(process.argv.slice(2), ["seconds", "rates", "clients", "history", "dir", "fsync", "mix", "serve", "durability"]);
 const list = (name: string, dflt: string): number[] => (args.flags.get(name) ?? dflt).split(",").map((n) => (Number(n) > 0 ? Number(n) : fail(`--${name} must be numbers with commas between them`)));
 const seconds = intFlag(args, "seconds") ?? 5;
 const TRADERS = 900;
+
+/** What six requests in a row are. A change and a cancel take an order that rests; if there is none, the request is an order. */
+type Request = "rest" | "trade" | "change" | "cancel" | "status";
+const MIXES: Record<string, readonly Request[]> = {
+  usual: ["rest", "trade", "trade", "change", "cancel", "status"],
+  trades: ["trade", "trade", "trade", "trade", "trade", "trade"],
+  cancels: ["rest", "cancel", "rest", "cancel", "rest", "cancel"],
+  changes: ["rest", "change", "change", "change", "change", "cancel"],
+};
+const mix = MIXES[args.flags.get("mix") ?? "usual"] ?? fail(`--mix must be one of ${Object.keys(MIXES).join(", ")}`);
 
 /** What the server process says about itself since it was asked last. */
 type Usage = { cpuMs: number; heap: number; rss: number; outside: number; gcMs: number; gcMax: number; delay50: number; delay99: number; delayMax: number };
@@ -124,13 +136,14 @@ async function orders(root: string): Promise<void> {
     const mine: { token: string; id: number }[] = []; // orders that rest, so that there is something to change and to cancel
     const send = async (due: number, i: number): Promise<void> => {
       const token = tokens[i % TRADERS] as string;
-      const kind = (["new order", "new order", "new order", "change", "cancel", "status"] as const)[i % 6] as keyof typeof kinds;
+      const request = mix[i % mix.length] as Request;
+      const kind = request === "rest" || request === "trade" ? "new order" : request;
       const old = kind === "change" || kind === "cancel" ? mine.shift() : undefined;
       let reply: Reply;
       if (kind === "status") reply = await ask(port, "GET", "/api/status");
       else if (old !== undefined) reply = await ask(port, "POST", `/api/orders?after=${at.after}&crc=${at.crc}`, old.token, { type: kind === "change" ? "Amend" : "Cancel", orderId: old.id, ...(kind === "change" ? { newQty: 1 } : {}), ref: `b${ref++}` });
       else {
-        const rests = i % 6 === 0;
+        const rests = request !== "trade";
         const own = `b${ref++}`;
         reply = await ask(port, "POST", `/api/orders?after=${at.after}&crc=${at.crc}`, token, { type: "NewLimit", side: rests || i % 2 ? "Buy" : "Sell", price: rests ? 90 : 100, qty: 2, ref: own });
         const line = rests && reply.status === 200 ? learn(reply.body).lines.find((l) => l.includes(`"ref":"${own}"`)) : undefined;
@@ -174,14 +187,24 @@ async function news(root: string): Promise<void> {
     const first = JSON.parse((await ask(port, "GET", "/api/log?after=0&online=9999", tokens[0])).body) as LogReply;
     let { last } = first;
     const client = async (token: string): Promise<void> => {
-      let at = { after: last, crc: crcOf(first.lines.at(-1) as string) };
+      let at = { after: first.last, crc: crcOf(first.lines.at(-1) as string) };
+      let online = 0;
       while (running) {
-        const r = JSON.parse((await ask(port, "GET", `/api/log?after=${at.after}&crc=${at.crc}`, token).catch(() => ({ body: '{"lines":[]}' }))).body) as LogReply;
+        const r = JSON.parse((await ask(port, "GET", `/api/log?after=${at.after}&crc=${at.crc}&online=${online}`, token).catch(() => ({ body: '{"lines":[]}' }))).body) as LogReply;
+        online = r.online ?? 0;
         if (r.lines.length > 0) at = { after: at.after + r.lines.length, crc: crcOf(r.lines.at(-1) as string) };
         if (r.lines.length > 0 && at.after >= wanted && ++have === clients) done();
       }
     };
     const all = Array.from({ length: clients }, (_, i) => client(tokens[i % TRADERS] as string));
+    const crowd = new Latencies();
+    for (let k = 0; k < 20; k++) {
+      const t0 = performance.now();
+      const r = await ask(port, "POST", "/api/orders", tokens[k], { type: "NewLimit", side: k % 2 ? "Buy" : "Sell", price: 100, qty: 1 });
+      crowd.add(performance.now() - t0);
+      if (r.status === 200) last++;
+    }
+    console.log(`${clients} clients come at the same moment: 20 orders one after the other, each answered after ${crowd}`);
     await sleep(1_500);
     await usage();
     const reached = new Latencies();
@@ -235,7 +258,7 @@ const serve = args.flags.get("serve");
 if (serve !== undefined) server(serve);
 else {
   const root = args.flags.get("dir") ?? mkdtempSync(joinPath(os.tmpdir(), "sequitur-"));
-  console.log(`${machine()}\nfsync:    ${args.flags.get("fsync") ?? "per-event"}, files in ${root}\nworkload: ${TRADERS} traders; of six requests two trade, one rests, one changes, one cancels, one asks for the status\n`);
+  console.log(`${machine()}\nfsync:    ${args.flags.get("fsync") ?? "per-event"}, files in ${root}\nworkload: ${TRADERS} traders; of six requests: ${mix.join(", ")}\n`);
   parts();
   console.log();
   await orders(root);

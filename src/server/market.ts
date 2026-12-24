@@ -48,6 +48,9 @@ const MAX_CHECKS = 300;
 const MAX_NAMES = 1000;
 /** So long a name without a command in the log stays with whoever took it, after he was last seen. Then others can have it. */
 export const UNUSED_NAME_MS = 60 * 60_000;
+/** So many newcomers are told of at once; after that one time in TELL_EVERY_MS for all of them together (D82). */
+export const TELLS_AT_ONCE = 10;
+export const TELL_EVERY_MS = 500;
 /** A trader may send BURST commands at once, and gets PER_SECOND new ones every second. */
 export const BURST = 20;
 export const PER_SECOND = 5;
@@ -149,6 +152,10 @@ export class Market {
    * was used last; such a name is not there for ever.
    */
   private readonly taken = new Map<string, number>();
+  private told = 0;
+  private tells = TELLS_AT_ONCE;
+  private toldAt = 0;
+  private telling: NodeJS.Timeout | undefined;
   private start: StateReply | undefined;
   private closed = false;
   private failed = false;
@@ -253,14 +260,35 @@ export class Market {
   see(who: ParticipantId): void {
     const isNew = !this.seen.has(who);
     this.seen.set(who, this.clock.now());
-    if (isNew) this.wakeAll();
+    if (isNew) this.tell();
   }
 
-  /** How many traders are connected. */
+  /** How many traders are connected, as far as it was told: see `tell`. */
   online(): number {
     const now = this.clock.now();
     for (const [who, at] of this.seen) if (now - at > GONE_AFTER_MS) this.seen.delete(who);
-    return this.seen.size;
+    return Math.min(this.seen.size, this.told);
+  }
+
+  /**
+   * Tell everybody who waits how many there are now. If many come at the same moment, for example after a restart, only the first few are
+   * told of at once, and then all others together (D82). Otherwise every newcomer would be an answer to everybody: 500 of them were a
+   * quarter of a million answers, and for seconds no order got through.
+   */
+  private tell(): void {
+    if (this.telling !== undefined) return;
+    const now = performance.now();
+    this.tells = Math.min(TELLS_AT_ONCE, this.tells + (now - this.toldAt) / TELL_EVERY_MS);
+    this.toldAt = now;
+    const say = (): void => {
+      this.telling = undefined;
+      this.told = this.seen.size;
+      this.wakeAll();
+    };
+    if (this.tells >= 1) {
+      this.tells--;
+      say();
+    } else this.telling = setTimeout(say, TELL_EVERY_MS).unref();
   }
 
   // ---------- commands ----------

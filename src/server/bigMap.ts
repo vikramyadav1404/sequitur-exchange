@@ -1,5 +1,6 @@
 // A MAP THAT CAN GROW AS LONG AS THE MARKET LIVES (D68). A Map of JavaScript has room for 2^24 entries in V8, and whenever it
-// grows it is copied as a whole, which takes longer every time. So this is a list of Maps that stay small.
+// grows it is copied as a whole, which takes longer every time. So this is a list of Maps that stay small. The market itself has a table
+// that needs less memory now (src/server/refTable.ts, D80).
 
 const FULL = 1 << 20;
 
