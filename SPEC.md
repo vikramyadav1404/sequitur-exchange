@@ -255,7 +255,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | T14 | Nobody trades with himself, and all positions together are 0 (D30) | `spec/Matching.tla` > "NobodyTradesWithHimself" |
 | T15 | No accepted command brings anybody beyond the position limit, also when the limit is lowered and raised (D32, D70) | `spec/Matching.tla` > "LimitHolds" |
 | T16 | Whoever is beyond the limit can come back lot by lot (D70) | `spec/Matching.tla` > "WayBackIsOpen" |
-| T17 | Within the bounds the engine reaches exactly the states of the model (D72) | `test/engine/smallWorld.test.ts` > "the engine reaches exactly the states of the TLA+ model" |
+| T17 | Within small bounds the engine has exactly the states and steps of the model (D72) | `test/engine/smallWorld.test.ts` > "the engine has exactly the states and steps of the TLA+ model" |
 
 ## Trading phase and closing auction rules
 

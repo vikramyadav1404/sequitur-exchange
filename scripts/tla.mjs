@@ -28,7 +28,7 @@ const read = (/** @type {string} */ name, /** @type {string} */ variants) => ({
 const recovery = read("Recovery", "variants.json");
 const matching = read("Matching", "Matching.variants.json");
 const models = [recovery, matching];
-/** Every state that the engine reaches within small bounds; test/engine/smallWorld.test.ts checks the same file. */
+/** Every state that the engine reaches within small bounds, and every step between them; test/engine/smallWorld.test.ts checks the same file. */
 const small = JSON.parse(readFileSync("spec/Matching.states.json", "utf8"));
 
 /** @param {string} message @returns {never} */
@@ -57,9 +57,9 @@ function runTlc(/** @type {Model} */ m, cfg = m.config, dump = false) {
     writeFileSync(join(dir, `${m.name}.tla`), m.text);
     writeFileSync(join(dir, `${m.name}.cfg`), cfg);
     const jar = join(process.cwd(), JAR);
-    const args = ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${dir}`, "-cp", jar, "tlc2.TLC", "-workers", "auto", "-coverage", "1", "-difftrace", ...(dump ? ["-dump", "all"] : []), `${m.name}.tla`];
+    const args = ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${dir}`, "-cp", jar, "tlc2.TLC", "-workers", "auto", "-coverage", "1", "-difftrace", ...(dump ? ["-dump", "dot", "all"] : []), `${m.name}.tla`];
     const r = spawnSync("java", args, { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 });
-    return { status: r.status, output: r.stdout, dump: dump ? readFileSync(join(dir, "all.dump"), "utf8") : "" };
+    return { status: r.status, output: r.stdout, dump: dump ? readFileSync(join(dir, "all.dot"), "utf8") : "" };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -92,19 +92,25 @@ function unusedActions(/** @type {string} */ output) {
 
 const states = (/** @type {string} */ output) => /(\d+) distinct states found, 0 states left/.exec(output)?.[1];
 
-/** The states of the matching model in the form that test/engine/smallWorld.test.ts has for the ones of the engine. */
-function statesOf(/** @type {string} */ dump) {
-  return dump.split(/^State \d+:$/m).slice(1).map((block) => {
-    const value = (/** @type {string} */ name) => new RegExp(`^/\\\\ ${name} = ([\\s\\S]*?)(?=^/\\\\ |(?![\\s\\S]))`, "m").exec(block)?.[1] ?? "";
-    const records = (/** @type {string} */ name, /** @type {string[]} */ fields) =>
-      [...value(name).matchAll(/\[([^\]]*)\]/g)].map((m) => {
-        const all = new Map((m[1] ?? "").split(",").map((x) => /** @type {[string, string]} */ (x.split("|->").map((y) => y.trim()))));
-        return fields.map((f) => (/^\d+$/.test(all.get(f) ?? "") ? Number(all.get(f)) : (all.get(f) ?? "").replaceAll('"', "")));
-      });
-    const book = records("book", ["id", "who", "side", "price", "qty"]);
-    const trades = records("trades", ["maker", "taker", "buyer", "seller", "price", "qty"]);
-    return JSON.stringify([book, (value("pos").match(/-?\d+/g) ?? []).map(Number), Number(value("limit")), Number(value("sent")), trades]);
-  });
+/** The states and steps of the matching model in the form that test/engine/smallWorld.test.ts has for the ones of the engine. */
+function graphOf(/** @type {string} */ dot) {
+  /** @type {Map<string, string>} */
+  const nodes = new Map();
+  for (const [, id = "", label = ""] of dot.matchAll(/^(-?\d+) \[label="(.*?)"(?:,style = filled)?\];?$/gm)) nodes.set(id, stateFrom(label.replaceAll("\\n", "\n").replaceAll("\\\\", "\\").replaceAll('\\"', "")));
+  const steps = new Set([...dot.matchAll(/^(-?\d+) -> (-?\d+) /gm)].map(([, from = "", to = ""]) => `${nodes.get(from)} ${nodes.get(to)}`));
+  return { states: new Set(nodes.values()).size, steps };
+}
+
+function stateFrom(/** @type {string} */ text) {
+  const value = (/** @type {string} */ name) => new RegExp(`^/\\\\ ${name} = ([\\s\\S]*?)(?=^/\\\\ |(?![\\s\\S]))`, "m").exec(text)?.[1] ?? "";
+  const records = (/** @type {string} */ name, /** @type {string[]} */ fields) =>
+    [...value(name).matchAll(/\[([^\]]*)\]/g)].map((m) => {
+      const all = new Map((m[1] ?? "").split(",").map((x) => /** @type {[string, string]} */ (x.split("|->").map((y) => y.trim()))));
+      return fields.map((f) => (/^\d+$/.test(all.get(f) ?? "") ? Number(all.get(f)) : all.get(f)));
+    });
+  const book = records("book", ["id", "who", "side", "price", "qty"]);
+  const trades = records("trades", ["maker", "taker", "buyer", "seller", "price", "qty"]);
+  return JSON.stringify([book, (value("pos").match(/-?\d+/g) ?? []).map(Number), Number(value("limit")), Number(value("sent")), trades]);
 }
 
 await getTools();
@@ -142,9 +148,10 @@ for (const m of models) {
     console.log(ok ? `without "${v.skip}": ${v.breaks} fails after ${counterexample(r.output).length} steps, as it should` : `without "${v.skip}": NO counterexample for ${v.breaks}\n${r.output}`);
   }
 }
-const found = statesOf(runTlc(matching, matching.config.replace(/MaxOrders = \d+/, `MaxOrders = ${small.orders}`), true).dump).sort();
-const same = found.length === small.states && createHash("sha256").update(found.join("\n")).digest("hex") === small.sha256;
+const found = graphOf(runTlc(matching, matching.config.replace(/MaxOrders = \d+/, `MaxOrders = ${small.orders}`), true).dump);
+const sha256 = createHash("sha256").update([...found.steps].sort().join("\n")).digest("hex");
+const same = found.states === small.states && found.steps.size === small.steps && sha256 === small.sha256;
 if (!same) problems++;
-console.log(`Matching, with ${small.orders} orders: ${found.length} states, ${same ? "the same ones that the engine reaches" : "NOT the ones that the engine reaches (spec/Matching.states.json)"}`);
+console.log(`Matching, with ${small.orders} orders: ${found.states} states and ${found.steps.size} steps, ${same ? "the same ones that the engine has" : "NOT the ones that the engine has (spec/Matching.states.json)"}`);
 console.log(problems === 0 ? "\nall as expected; see a counterexample with: npm run tla -- --skip <step>" : `\n${problems} problem(s)`);
 process.exit(problems === 0 ? 0 : 1);

@@ -973,15 +973,17 @@ all of them, so no comparison between them could show it. Three more kinds of ch
 | Only more seeds for the checks that exist | a mistake that both sides have does not show, however many logs there are |
 | The plain market as part of `src/` | nothing in the program may use it, or it is not independent any more |
 
-## D72 - A TLA+ model of matching and the position limit, with the same states as the code (extends D51)
+## D72 - A TLA+ model of matching and the position limit, with the same states and steps as the code (extends D51)
 `spec/Matching.tla` has the rules of D6, D7, D29, D30 and D32, and what has to follow from them: nobody is passed over, nobody gets beyond the
 limit, and whoever is beyond it can come back. [docs/tla.md](docs/tla.md) says what is in it and what is not.
 - **Why, after so many tests**: B26 was a rule that did what it was written to do. A test asks if the code does the same as the rule. The model asks
   if the rule has the consequences that it is there for. With the old rule TLC finds a trader who can't come back.
 - **Consequences, not rules**: the invariants say nothing about how the engine decides. `WayBackIsOpen` and `LimitHolds` would be the
   same for another formula.
-- **The same states as the engine**: with 3 orders the market is small enough to try everything in the real engine as well. Both have
-  to come to the same list of states (`spec/Matching.states.json`), so the model can't be about another market than the code.
+- **The same states and steps as the engine**: with 3 orders the market is small enough to try everything in the real engine as well. Both
+  have to come to the same list of steps (`spec/Matching.states.json`), so the model can't be about another market than the code.
+  Only the states were compared at first. That did not notice the rule of B26: an order that was refused by mistake could also
+  have been sent before the limit was lowered, and then the state is the same.
 - **The book is in the order of priority** in the model, and not in the order of arrival. Else two books that are the same for every trader
   would be two states, and the comparison with the snapshot of the engine would not be possible.
 

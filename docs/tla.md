@@ -209,7 +209,7 @@ change the numbers in the `.cfg` file.
 
 [spec/Matching.tla](../spec/Matching.tla) is one book in the continuous phase: limit and IOC orders, amend, cancel, the four ways to
 prevent a trade with oneself, and a position limit that can be lowered at any time (D6, D7, D29, D30, D32, D70). A step is one command
-that is accepted. TLC tries every sequence of them within the bounds of `spec/Matching.cfg`: 2 traders, 2 prices, orders for 1 or 2 lots,
+that is accepted. TLC tries every sequence of them within the bounds of `spec/Matching.cfg`: 2 traders, 2 prices, orders for 1 or 3 lots,
 2 position limits, 4 orders, and as many amends, cancels and changed limits as there can be.
 
 | Action | Function | Step |
@@ -242,17 +242,16 @@ that is accepted. TLC tries every sequence of them within the bounds of `spec/Ma
 | `count-open-orders` | `LimitHolds` | `test/risk/risk.test.ts` > "R3. position limit counts open orders as if they filled" |
 | `only-its-own-side` | `WayBackIsOpen` | `test/risk/riskGate.test.ts` > "R9. whoever is beyond a limit that was lowered can come back in steps of any size, and get no further away" |
 
-`only-its-own-side` is B26: both engines had it that way. TLC finds it in five steps: two trades bring one trader to +3 and the other to -3,
+`only-its-own-side` is B26: both engines had it that way. TLC finds it in three steps: a trade brings one trader to +3 and the other to -3,
 and then the limit is lowered to 1. Now an order for one lot on the way back is refused.
 
-### The same states as the code
+### The same steps as the code
 
 For this model it is not only checked by hand that the code does what it says. `test/engine/smallWorld.test.ts` tries every sequence of
-commands in the real engine, with the same bounds but 3 orders, and writes down every state it comes to: the book, the positions, the limit,
-the number of orders and the trades of the last command. TLC writes down the states of the model. Both lists have to be the same, and
-`spec/Matching.states.json` holds their number and their SHA-256. `npm test` compares the engine with that file, `npm run tla` the model.
-So within these bounds there is no state that only the code or only the model can reach. That the same command leads to
-the same one of them is not compared.
+commands in the real engine, with the same bounds but 3 orders, and writes down every step from one state to another. A state is the book,
+the positions, the limit, the number of orders and the trades of the last command. TLC writes down the steps of the model. Both lists
+have to be the same, and `spec/Matching.states.json` holds their length and their SHA-256. `npm test` compares the engine with that
+file, `npm run tla` the model. So within these bounds nothing can happen in the code that can't happen in the model, or the other way round.
 
 ### What it leaves out
 
