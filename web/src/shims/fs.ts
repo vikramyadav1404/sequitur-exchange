@@ -21,4 +21,6 @@ export const rmSync: (...args: unknown[]) => void = noFs("rmSync");
 export const truncateSync: (...args: unknown[]) => void = noFs("truncateSync");
 export const fstatSync: (...args: unknown[]) => { size: number } = noFs("fstatSync");
 export const lstatSync: (...args: unknown[]) => { isSymbolicLink(): boolean; nlink: number } | undefined = noFs("lstatSync");
-export const constants = { O_WRONLY: 0, O_APPEND: 0 };
+export const statSync: (...args: unknown[]) => { mode: number } | undefined = noFs("statSync");
+export const chmodSync: (...args: unknown[]) => void = noFs("chmodSync");
+export const constants = { O_WRONLY: 0, O_APPEND: 0, O_CREAT: 0, O_TRUNC: 0, O_NOFOLLOW: 0 };

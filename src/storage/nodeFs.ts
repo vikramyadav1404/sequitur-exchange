@@ -2,6 +2,7 @@
 
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -15,6 +16,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  statSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -23,8 +25,32 @@ import { changedBySomebodyElse, dirOf, type FileSystem, type OpenFile } from "./
 /** Long files are read and copied in pieces of so many bytes (D66). */
 const PIECE = 1 << 20;
 
+/**
+ * New files and directories are only for the user who runs the program (D77): the log says who sent every order, and `names.key` is a secret.
+ * Windows does not know these numbers; there a file has the rights of the folder that it is in.
+ */
+const PRIVATE_FILE = 0o600;
+const PRIVATE_DIR = 0o700;
+/** Do not write through a symbolic link that somebody has put in the place of a new file. (0 where there is no such flag.) */
+const NO_LINK = constants.O_NOFOLLOW ?? 0;
+
+/** Can other users of this computer read it? False on Windows, where the file system does not say it in this way. */
+export const othersCanRead = (path: string): boolean => {
+  const mode = process.platform === "win32" ? undefined : statSync(path, { throwIfNoEntry: false })?.mode;
+  return mode !== undefined && (mode & 0o044) !== 0;
+};
+/** From now on only its owner can read and write it. False if this program may not decide that, because the file is somebody else's. */
+export function makePrivate(path: string): boolean {
+  try {
+    chmodSync(path, PRIVATE_FILE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function withFile<T>(path: string, flags: string | number, work: (fd: number) => T): T {
-  const fd = openSync(path, flags);
+  const fd = openSync(path, flags, PRIVATE_FILE);
   try {
     return work(fd);
   } finally {
@@ -64,7 +90,7 @@ function byteLength(path: string, length: number): number {
 export const nodeFs: FileSystem = {
   read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
   reading: (path, work) => (existsSync(path) ? withFile(path, "r", (fd) => work(openFile(fd))) : undefined),
-  create: (path) => writeFileSync(path, "", "utf8"),
+  create: (path) => withFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NO_LINK, () => {}),
   append: (path, data, at) =>
     // Not with the flag "a": it would make a new file if somebody has deleted this one, and a log would go on without its beginning.
     withFile(path, constants.O_WRONLY | constants.O_APPEND, (fd) => {
@@ -85,14 +111,14 @@ export const nodeFs: FileSystem = {
     if (existsSync(dir)) return;
     const above = dirOf(dir) || (dir.startsWith("/") ? "/" : ".");
     nodeFs.mkdir(above);
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
     nodeFs.fsyncDir(above); // without this a power cut could take the whole new market
   },
   copyEnd: (from, start, to) => {
     const first = byteLength(from, start);
     withFile(from, "r", (fd) => {
       const file = openFile(fd);
-      withFile(to, "w", (copy) => {
+      withFile(to, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NO_LINK, (copy) => {
         for (let at = first; at < file.size; at += PIECE) writeFileSync(copy, file.read(at, at + PIECE));
       });
     });

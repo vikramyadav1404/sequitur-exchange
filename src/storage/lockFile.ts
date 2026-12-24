@@ -15,6 +15,7 @@
 //   - On a network drive it is only as good as the locks of that drive.
 
 import { DatabaseSync } from "node:sqlite";
+import { makePrivate, othersCanRead } from "./nodeFs.js";
 
 const BUSY = 5; // SQLITE_BUSY
 /** How long to wait for a process that is just ending. Windows may need a moment to take the lock of a killed one back. */
@@ -37,6 +38,8 @@ export function lockFile(path: string): (() => void) | undefined {
     if ((errcode & 0xff) === BUSY) return undefined;
     throw new Error(`${path} can't be locked: ${message}`, { cause: e });
   }
+  // Whoever can read the file can lock it as well, and then this market would not start. (This does not open the file.)
+  if (othersCanRead(path)) makePrivate(path);
   const mine = db;
   held.add(mine);
   return () => {
