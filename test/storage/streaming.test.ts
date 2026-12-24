@@ -85,6 +85,44 @@ describe("one pass", () => {
     expect(encodeSnapshot(r.state)).toBe(encodeSnapshot(replayEvents(r.events).state));
   });
 
+  it("in a second one also a snapshot of an older version counts, if the log gives the same state", () => {
+    const fs = market(40);
+    const events = scanLog(read(fs)).events;
+    const other = market(40, 10, 6);
+    const put = (n: number, text: string) => (fs.create(`${DIR}/${snapshotName(n)}`), fs.append(`${DIR}/${snapshotName(n)}`, text));
+    put(40, other.read(`${DIR}/${snapshotName(40)}`) as string); // of another market
+    put(30, encodeSnapshot(replayEvents(events.slice(0, 29)).state).replace('"lastSeq":29', '"lastSeq":30')); // damaged
+    put(20, encodeSnapshot(replayEvents(events.slice(0, 20)).state)); // written before snapshots named their log
+    expect(recover(fs, DIR)).toMatchObject({ from: snapshotName(20), replayed: 20 });
+  });
+
+  it("a log that another program writes to in the meantime is noticed, and not cut", () => {
+    /** The log grows as soon as it has been read `times` times. */
+    const growing = (fs: Watched, times: number, more: string) => {
+      const reading = fs.reading.bind(fs);
+      let n = 0;
+      fs.reading = <T>(path: string, work: (file: OpenFile) => T): T | undefined => {
+        const result = reading(path, work);
+        if (path === LOG && ++n === times) fs.append(LOG, more);
+        return result;
+      };
+    };
+    // Before the second pass: the engine would follow another log than the one that was checked.
+    const two = market(40, 10);
+    const other = market(40, 10, 6);
+    two.create(`${DIR}/${snapshotName(40)}`);
+    two.append(`${DIR}/${snapshotName(40)}`, other.read(`${DIR}/${snapshotName(40)}`) as string);
+    growing(two, 1, `${encodeEvent({ seq: 41 as SeqNo, ts: 0, command: buy(9_999, 1, 1) })}\n`);
+    expect(() => recover(two, DIR)).toThrow(`${LOG} was changed while it was read: another program is writing to it.`);
+    // Before the end is copied: it is longer than when it was looked at.
+    const cut = market(5);
+    cut.append(LOG, '{"v":3,"seq":6');
+    growing(cut, 2, ',"ts":0');
+    const before = read(cut);
+    expect(() => recover(cut, DIR)).toThrow("another program is writing to it. It was not cut.");
+    expect(read(cut)).toBe(`${before},"ts":0`);
+  });
+
   it("the events of the result are only the good ones, after the end was cut off, too", () => {
     const fs = market(5);
     fs.append(LOG, '{"v":3,"seq":6');

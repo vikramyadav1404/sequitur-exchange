@@ -474,6 +474,39 @@ Remaining, **equivalent** or not reachable here:
 | `snapshot.ts` | `log: undefined` | JSON has no such field |
 | `durableExchange.ts` | `every !== undefined` -> `true` | `n % undefined` is `NaN`, never `0` |
 
+## Long logs and large events: D65 to D69
+
+`npx stryker run --ignoreStatic` over the new files (`owners.ts`, `logFile.ts`, `largeSnapshot.ts`, `history.ts`, `bigMap.ts`) and
+over the changed lines of `recovery.ts`, `durableExchange.ts`, `snapshot.ts` and `logEnd.ts`, with the tests that belong to them.
+Not mutated again: the server and the simulator.
+
+**Gaps** found and fixed. The tests did not notice it when
+- a log that another program had written to between the first and the second pass was used without a word, or the end of a log
+  that had become longer was cut;
+- a snapshot of an older version was not used in the second pass;
+- a snapshot was not given in pieces, or a wrong state hash in a file with the right checksum was let through;
+- old records were read from the file up to its end instead of up to the end of their block;
+- the parts of a `BigMap` had no limit, or every id got a new entry for its owner's name;
+- a long line with one control character was read as a whole, a long line with a line end of Windows was not, or a log without a
+  newline at its end had one more byte than its last piece;
+- a mark that tells of more events than a snapshot was not the one in the message, or closing a market wrote the same snapshot again.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `owners.ts` | one more step in a loop over pairs | a pair that is not there matches no place |
+| `logFile.ts` | `<=` in the loops over pieces | one more piece of nothing |
+| `logFile.ts` | without a look at the sizes in `sameBytes`, on one side | then the bytes or their number differ |
+| `logFile.ts` | no early end in `readEvents` after a problem | satisfies the compiler, or is the other half of the same condition |
+| `history.ts` | check the newest records, too, or write them again | they are right, and give the same line |
+| `history.ts` | another text for a file that is not there | it is no record either |
+| `largeSnapshot.ts` | one half of "it is not complete" | the checksum at the end finds it, with another text |
+| `recovery.ts` | the checksum after every record is kept, not only where a snapshot is | more memory, same result |
+| `recovery.ts` | more snapshots are looked at in the second pass | they do not fit, for the same reason as in the first |
+| `recovery.ts` | nothing "arrives" at event 0 | a snapshot of nothing saves nothing |
+| `durableExchange.ts` | without a snapshot, count from the first event in another way | all events were replayed then, so it is 0 anyway |
+| `durableExchange.ts` | `every !== undefined` -> `true` | `n % undefined` is `NaN`, never `0` |
+
 ## Three machines: `src/machines`
 
 `npx stryker run --mutate "src/machines/**/*.ts" --ignoreStatic`. It is slow, because every mutant of the model means many

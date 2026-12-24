@@ -20,35 +20,45 @@ import type { Output, Price, SeqNo, SequencedEvent, Side } from "../domain/types
 
 export type Checkpoint = { readonly seq: SeqNo; readonly stateHash: string };
 
+/** So many orders or ids are turned into text at once. */
+const TOGETHER = 4096;
+
 /** The canonical state in pieces, one after the other. All of it can be longer than one string is allowed to be (D68). */
-function canonicalPieces(state: EngineState, take: (piece: string) => void, size = 1 << 16): void {
-  let text = "";
-  const write = (more: string): void => {
-    text += more;
-    if (text.length < size) return;
+function canonicalPieces(state: EngineState, take: (piece: string) => void): void {
+  let items: unknown[] = [];
+  let before = ""; // what comes before the next items
+  /** The items so far, as in a list of JSON, but without its brackets. */
+  const write = (): void => {
+    take(before + JSON.stringify(items).slice(1, -1));
+    items = [];
+    before = ",";
+  };
+  const add = (item: unknown): void => {
+    if (items.push(item) === TOGETHER) write();
+  };
+  /** Ends the list with these brackets, and begins the next one. */
+  const next = (text: string): void => {
+    if (items.length > 0) write();
     take(text);
-    text = "";
+    before = "";
   };
   const orders = (side: Side): void => {
-    let at: Price | undefined; // the level that is open
+    let level: Price | undefined; // the one that is open
     state.book.eachOrder(side, (price, o) => {
-      write(price === at ? "," : `${at === undefined ? "" : "]],"}[${price},[`);
-      write(`[${o.orderId},${o.qty},${JSON.stringify(o.participant)}${o.postOnly === true ? ',"postOnly"' : ""}]`);
-      at = price;
+      if (price !== level) next(`${level === undefined ? "" : "]],"}[${price},[`);
+      level = price;
+      add(o.postOnly === true ? [o.orderId, o.qty, o.participant, "postOnly"] : [o.orderId, o.qty, o.participant]);
     });
-    if (at !== undefined) write("]]");
+    if (level !== undefined) next("]]");
   };
-  write(`{"lastSeq":${state.lastSeq},"bids":[`);
+  take(`{"lastSeq":${state.lastSeq},"bids":[`);
   orders("Buy");
-  write('],"asks":[');
+  take('],"asks":[');
   orders("Sell");
-  write('],"usedIds":[');
-  let comma = "";
-  state.book.eachId((id) => {
-    write(`${comma}${id}`);
-    comma = ",";
-  });
-  take(`${text}],"risk":${JSON.stringify(canonicalRisk(state.risk))},"phase":${JSON.stringify(canonicalPhase(state.phase))}}`);
+  take('],"usedIds":[');
+  before = "";
+  state.book.eachId(add);
+  next(`],"risk":${JSON.stringify(canonicalRisk(state.risk))},"phase":${JSON.stringify(canonicalPhase(state.phase))}}`);
 }
 
 /** All of it as one string. For small states. */
@@ -60,8 +70,14 @@ export function canonicalState(state: EngineState): string {
 
 export function stateHash(state: EngineState): string {
   const hash = createHash("sha256");
-  canonicalPieces(state, (piece) => hash.update(piece));
-  return hash.digest("hex");
+  let text = "";
+  canonicalPieces(state, (piece) => {
+    text += piece;
+    if (text.length < 1 << 16) return;
+    hash.update(text);
+    text = "";
+  });
+  return hash.update(text).digest("hex");
 }
 
 /** Emits a checkpoint after every `every`-th event (seq divisible by `every`). */

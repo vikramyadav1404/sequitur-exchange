@@ -70,6 +70,19 @@ describe("a mark", () => {
     expect(listMarks(fs, DIR)).toEqual(ex.hasSnapshot() ? [] : [markName(90)]);
   });
 
+  it("counts together with the snapshots: the message names whichever tells of more events", () => {
+    const fs = market(95);
+    cutLog(fs, 70);
+    expect(() => recover(fs, DIR)).toThrow(`${markName(90)} was written after event 90`);
+    expect(() => recover(fs, DIR)).toThrow(`${snapshotName(80)} is good and has the state after event 80.`);
+    const r = recover(fs, DIR, { acceptLoss: true });
+    expect(r.skippedSnapshots).toEqual([markName(90), snapshotName(80)].map((name) => `${name}: lastSeq ${name === markName(90) ? 90 : 80} is beyond the log (70 events)`));
+    const older = market(79);
+    expect(listMarks(older, DIR)).toEqual([markName(70)]);
+    cutLog(older, 40);
+    expect(() => recover(older, DIR)).toThrow(`${markName(70)} was written after event 70`);
+  });
+
   it("says nothing about a log that has as many events, or more", () => {
     const fs = market(95);
     for (const n of [95, 91, 90]) {

@@ -363,6 +363,21 @@ describe("restarts", () => {
     expect(openMarket(fs).recovered()).toMatchObject({ from: "snap-000000000002.json", replayed: 0 });
   });
 
+  it("closing writes a snapshot only if there is something new since the last one", () => {
+    const fs = new MemoryFileSystem();
+    const m = openMarket(fs);
+    m.close();
+    let written = 0;
+    const rename = fs.rename.bind(fs);
+    fs.rename = (from, to) => (written++, rename(from, to));
+    openMarket(fs).close();
+    expect(written).toBe(0);
+    const again = openMarket(fs);
+    again.submit(join(again, "Asha").who, buy(100, 5));
+    again.close();
+    expect([written, fs.list(DIR).at(-1)]).toEqual([1, "snap-000000000002.json"]);
+  });
+
   it("after a disk error nothing is accepted until the market is opened again", () => {
     const fs = new MemoryFileSystem();
     const m = openMarket(fs);
