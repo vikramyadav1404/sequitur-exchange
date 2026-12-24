@@ -110,6 +110,9 @@ describe("a machine whose others are silent, broken or wrong", () => {
     const begun = performance.now();
     expect(await two.runner.desk.submit(asha, buy(100, 1, { ref: "a" }), proof)).toEqual({ ok: true, value: 2 });
     expect([two.market.last(), performance.now() - begun < 1_500]).toEqual([2, true]); // it waits for the event, and not longer
+    // If the event did not get here, the sender would hear all the same that it is confirmed, two seconds later.
+    vi.spyOn(two.ledger, "last").mockReturnValue(2);
+    expect(await two.runner.desk.submit(asha, buy(100, 1, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
   });
 
   it("leaves a leader that is frozen as soon as there is another one; and the old one finds out by itself", async () => {

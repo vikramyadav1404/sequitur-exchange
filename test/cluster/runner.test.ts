@@ -107,7 +107,8 @@ describe("a machine at work", () => {
     const ledger = MarketLedger.open({ fs, dir: "m", clock: { now: () => 0 }, makeKey: () => "key" });
     const two = Member.open({ fs, dir: "m", ledger, node: 2, cluster: (all["2"] as ClusterConfig).cluster, makeId: () => randomBytes(4).toString("hex") });
     const links = as(2);
-    const silent = listenForPeers(all["2"] as ClusterConfig, async (_, __, q) => two.answer(q as Question), () => {});
+    const heard: string[] = [];
+    const silent = listenForPeers(all["2"] as ClusterConfig, async (from, _, q) => (heard.push(`${from} ${(q as Question).what}`), two.answer(q as Question)), () => {});
     silent.listen((all["2"] as ClusterConfig).nodes[2].port, "127.0.0.1");
     expect(await lead(1, true).then((r) => r.leader)).toBe(true);
     await expect.poll(() => last.member.state().role, { timeout: 10_000 }).toBe("follower");
@@ -115,9 +116,11 @@ describe("a machine at work", () => {
     await expect.poll(() => [one.market.last(), one.member.committedTo()], { timeout: 5_000 }).toEqual([1, one.member.lastEntry().i]);
     const at = one.member.lastEntry();
     const question = () => ({ ...two.hello(), term: 1, what: "entries", nr: "n", at, commit: one.member.committedTo(), joined: true });
+    heard.length = 0;
     const begun = performance.now();
     expect(await links.ask(1, "/member", question(), 5_000)).toMatchObject({ kind: "entries", lines: [], commit: one.member.committedTo() });
     expect(performance.now() - begun).toBeGreaterThan(900);
+    expect(heard).toEqual([]); // a leader who has followers asks nobody, and they ask only him
     const waits = links.ask(1, "/member", question(), 5_000);
     await new Promise((done) => setTimeout(done, 100));
     const before = performance.now();
