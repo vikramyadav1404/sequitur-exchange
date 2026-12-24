@@ -1,4 +1,5 @@
 import type { Trade } from "../../../src/marketdata/feed.js";
+import { priceLabels } from "./priceLabels.js";
 
 type Props = { readonly trades: readonly Trade[]; readonly last?: number; readonly empty?: string };
 
@@ -29,7 +30,7 @@ export function PriceChart({ trades, last = 60, empty = "Not enough trades yet."
             <stop offset="100%" stopColor="#58a6ff" stopOpacity="0" />
           </linearGradient>
         </defs>
-        {[hi - 1, Math.round((hi + lo) / 2), lo + 1].map((p) => (
+        {priceLabels(lo + 1, hi - 1).map((p) => (
           <g key={p}>
             <line x1={left} x2={w - pad} y1={y(p)} y2={y(p)} className="chart-grid" />
             <text x={0} y={y(p) + 4} className="chart-label">

@@ -460,6 +460,15 @@ A bug in the first version of the fix for B14. It was found before that was comm
   protocol have connections of their own. A command that was handed on waits for its confirmation, and that needs the protocol: with one limit for both they could wait for each other.
 - **Covered by**: `test/cluster/link.test.ts`.
 
+## B45 - REAL: the price of an old trade stayed beside the chart
+- **Found by**: a look at the page after two browser windows had traded with each other. In its development mode React says it, too.
+- **Counterexample**: three trades at 99, then one at 100. Beside the chart were 100 and 99, but also 99 two more times, at the place of another price. After four more trades they
+  were still there.
+- **Root cause**: the page writes the highest, the middle and the lowest price beside the chart, and the price is the key of each. If all trades had one price, or two prices beside
+  each other, some of the keys were the same. React needs different keys: otherwise it can leave old elements on the page. The trades and the book were right.
+- **Fix**: every price is there once.
+- **Covered by**: `test/web/priceLabels.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
