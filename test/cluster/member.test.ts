@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { JOURNAL_NAME } from "../../src/cluster/journal.js";
-import { Member, MEMBER_NAME, type AskEntries, type Entries, type Vote } from "../../src/cluster/member.js";
+import { Member, MEMBER_NAME, type AskEntries, type Entries, type LogPiece, type Vote } from "../../src/cluster/member.js";
 import { crc32 } from "../../src/log/crc32.js";
 import { buy, sell } from "../support/server.js";
 import { M, Machine, three } from "../support/machines.js";
@@ -79,6 +79,16 @@ describe("an order", () => {
     two.follow(one);
     expect(revoked).toMatchObject({ ok: true });
     for (const m of [one, two]) expect(m.ledger.market.who(token)).toBeUndefined();
+  });
+});
+
+describe("a name", () => {
+  it("whose claim is in the file is taken on every machine, also if it was in no command yet", () => {
+    const [one, two] = three();
+    const joined = one.desk.join("Asha", undefined);
+    one.desk.revoke("Asha" as never, () => {});
+    two.follow(one);
+    expect([joined.ok, two.ledger.last(), two.ledger.market.join("asha", undefined)]).toMatchObject([true, 1, { ok: false, why: "taken" }]);
   });
 });
 
@@ -167,6 +177,31 @@ describe("answers", () => {
     expect([one.member.quarantined(), one.member.lastEntry()]).toEqual([undefined, two.member.lastEntry()]);
   });
 
+  it("of a leader of an older term are not used, whatever is in them", () => {
+    const [one, two, last] = three();
+    one.order("Asha", buy(100, 5, { ref: "a" }));
+    last.member.answer(two.member.standNow()); // now machine 3 knows term 2
+    const before = last.member.lastEntry();
+    const r = one.member.answer({ ...(last.member.ask() as AskEntries), term: 1 }) as Entries;
+    expect(r).toMatchObject({ kind: "entries", term: 1 });
+    expect([last.member.take(r), last.member.lastEntry()]).toEqual(["lost", before]);
+  });
+
+  it("commit only what is known to be the same, and not an entry of an older term that is at this place here", () => {
+    const [one, two, last] = three();
+    one.order("Asha", buy(100, 5, { ref: "a" }));
+    expect(two.stand(last)).toBe(true);
+    last.follow(two); // now another entry is committed at the place where machine 1 has the order
+    one.restart();
+    expect(one.member.lastEntry().i).toBeGreaterThanOrEqual(two.member.committedTo());
+    expect(one.ask(two)).toBe("again"); // it goes back
+    const r = two.member.answer(one.member.ask() as AskEntries) as Extract<Entries, { kind: "entries" }>;
+    one.member.take({ ...r, lines: r.lines.map((l) => l.replace('"begin":2', '"begin":3')) });
+    expect([one.said.at(-1), one.member.committedTo(), one.ledger.last()]).toEqual(["bad entry", r.commit - 1, 1]);
+    one.follow(two);
+    expect([one.member.quarantined(), one.events()]).toEqual([undefined, two.events()]);
+  });
+
   it("with a changed entry are used up to there, and the rest is asked for again", () => {
     const [one, two] = three();
     for (const ref of ["a", "b", "c"]) one.order("Asha", buy(100, 5, { ref }));
@@ -200,6 +235,26 @@ describe("a new machine", () => {
     last.hear(one, two);
     last.follow(one);
     expect([last.member.state().role, last.events()]).toEqual(["follower", one.events()]);
+  });
+
+  it("is no second disk for an order as long as it is new, and it is new until it has what the leader had at the beginning", () => {
+    const [one, two, last] = three();
+    last.replace();
+    last.hear(one, two);
+    const heard = one.order("Asha", buy(100, 5, { ref: "a" }));
+    expect(last.member.take(one.member.answer(last.member.ask() as AskEntries) as Entries)).toBe("log");
+    expect(last.member.take(one.member.answer(last.member.askLog()) as LogPiece)).toBe("again");
+    const r = one.member.answer(last.member.ask() as AskEntries) as Extract<Entries, { kind: "entries" }>;
+    expect(r.lines.length).toBeGreaterThan(1);
+    last.member.take({ ...r, lines: r.lines.slice(0, 1) });
+    expect(last.member.state().role).toBe("joining");
+    const q = { ...(last.member.ask() as AskEntries), at: one.member.lastEntry() };
+    expect(q.joined).toBe(false);
+    one.member.answer(q);
+    one.desk.settle();
+    expect(heard.answer).toBeUndefined();
+    last.follow(one);
+    expect([last.member.state().role, heard.answer]).toEqual(["follower", isYes(2)]);
   });
 
   it("does not vote in a term in which the one before it may have voted", () => {
@@ -284,6 +339,7 @@ describe("a machine with another history", () => {
       last.ask(one);
     }
     expect(last.member.quarantined()).toMatch(/^after event 50 its state hash is /);
+    expect(last.fs.read(`${M}/${MEMBER_NAME}`)).toContain('"quarantine":"after event 50'); // at once, and not with the next vote
     expect([last.member.ask(), last.member.stand().ok, last.member.state().role]).toEqual([undefined, false, "quarantined"]);
     expect((last.member.answer({ ...one.member.hello(), term: 9, what: "vote", last: { i: 999, t: 9 }, pre: false }) as Vote).yes).toBe(false);
     last.restart();

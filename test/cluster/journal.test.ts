@@ -5,7 +5,7 @@ import { DamagedJournalError, encodeEntry, Journal, JOURNAL_NAME, parseEntry, ty
 import { crc32 } from "../../src/log/crc32.js";
 import { encodeEvent } from "../../src/log/eventLog.js";
 import { Rand } from "../../src/sim/rand.js";
-import { MemoryFileSystem } from "../../src/storage/fs.js";
+import { MemoryFileSystem, type FileSystem } from "../../src/storage/fs.js";
 
 const DIR = "m";
 const PATH = `${DIR}/${JOURNAL_NAME}`;
@@ -63,6 +63,40 @@ describe("the journal", () => {
     expect([again.base(), all(again), again.lastSeq()]).toEqual([{ i: 5, t: 1, seq: 2 }, SOME.slice(4), 3]);
     again.append([event(8, 3, 4)]);
     expect(Journal.open(fs, DIR)?.lastSeq()).toBe(4);
+  });
+
+  it("is never changed in place: after every step of a change it is the old one or the new one, and what is dropped is dropped for good first", () => {
+    const steps = ["create", "append", "truncate", "rename", "fsync", "fsyncDir", "remove"];
+    /** A disk that stops at step `stop`, and says what it was asked for. */
+    const stopping = (fs: MemoryFileSystem, stop: number, did: string[] = []): FileSystem => new Proxy(fs, {
+      get: (_, name) => (...a: unknown[]) => {
+        if (steps.includes(String(name)) && did.push(`${String(name)} ${String(a[0])}`) > stop) throw new Error("stopped");
+        return (fs[name as keyof MemoryFileSystem] as (...a: unknown[]) => unknown)(...a);
+      },
+    });
+    let stop = 0;
+    for (let isDone = false; !isDone; stop++) {
+      for (const isPowerCut of [false, true]) {
+        const { fs } = make();
+        try {
+          (Journal.open(stopping(fs, stop + 1), DIR) as Journal).shortened(5); // the first step is the fsync of `open`
+          isDone = true;
+        } catch (e) {
+          expect((e as Error).message).toBe("stopped");
+        }
+        if (isPowerCut) fs.crash();
+        const j = Journal.open(fs, DIR) as Journal;
+        expect([[1, SOME], [5, SOME.slice(4)]], `after step ${stop}`).toContainEqual([j.base().i, all(j)]);
+      }
+    }
+    expect(stop).toBeGreaterThan(4);
+
+    const did: string[] = [];
+    const j = Journal.open(stopping(make().fs, Infinity, did), DIR) as Journal;
+    did.length = 0;
+    j.dropFrom(5);
+    j.append([begin(5, 4)]);
+    expect(did).toEqual([`truncate ${PATH}`, `fsync ${PATH}`, `append ${PATH}`, `fsync ${PATH}`]);
   });
 
   it("a write that a crash has cut short is cut off, wherever it ends, and what was durable stays", () => {
