@@ -321,6 +321,15 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: begin with the position. The sum then stays exact as long as it is within the limit (D70).
 - **Covered by**: `test/risk/riskGate.test.ts` > "is exact at the largest limit, where the open lots alone are more than a number can hold".
 
+## B28 - REAL: an auction with totals above 2^53 could choose the wrong price
+- **Found by**: going through every sum in the engine and asking what depends on it if it is rounded.
+- **Counterexample**: buys at 101 for 2^53 - 1 and 2 lots; sells at 100 for 2^53 - 1 and 1, and at 101 for 1. At 100 one lot less can trade
+  than at 101, so D43 says 101. The engine took 100. OCaml took 101.
+- **Root cause**: demand and supply were added up as numbers. 2^53 and 2^53 + 1 are the same number after rounding, so there seemed to be a
+  tie. That totals are rounded was known (D54), but not that a decision depends on one. The reference of the auction had the same sums.
+- **Fix**: both count in bigints. The volume in the answer is still a number, and rounded up there; the price and the trades are not.
+- **Covered by**: `test/auction/uncross.test.ts` (U12, and random auctions with orders close to 2^53 - 1).
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

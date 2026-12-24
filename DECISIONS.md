@@ -571,8 +571,10 @@ is built and what it covers: [docs/ocaml.md](docs/ocaml.md).
   TypeScript book is O(1) in the usual cases; the port is about being right, so it has the simpler structure.
 - **Damaged logs too**: both readers must keep the same valid prefix. That is why the OCaml JSON reader is written by
   hand: yojson reads more than JSON.
-- **Range**: prices, quantities and ids go from 1 to 2^53 - 1 in both. A total above that is rounded in TypeScript
-  and exact in OCaml. A limit on orders or positions (D33) keeps totals below it.
+- **Range**: prices, quantities and ids go from 1 to 2^53 - 1 in both. Totals can be above that. In TypeScript two of them are then
+  rounded: a position, and the volume and the surplus that an auction reports. In OCaml they are exact up to 2^62 - 1. What
+  is traded, and at which price, does not depend on them (B8, B28). A position limit (D33) keeps every position below it. Without one
+  a position that was above 2^53 can stay a few lots off, also after it has come down again.
 - **Not ported**: writing logs, snapshots, recovery, feeds, PnL, the simulator.
 - **Versions** (dev only, not needed for `npm test`): OCaml 5.2.1, dune 3.25.0, ppx_expect v0.17.2, digestif 1.4.2
   (SHA-256). They are pinned in `ocaml/dune-project`; CI installs them with `ocaml/setup-ocaml@v3`.

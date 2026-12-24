@@ -264,6 +264,7 @@ Checked by TLC in every reachable state of the model, within its bounds (`npm ru
 | A24 | Orders are paired exactly also when the total is above 2^53 - 1 lots (D43) | `test/auction/uncross.test.ts` > "U10. lots are paired exactly also when their total is above 2^53 - 1, where numbers are rounded" |
 | A25 | An at-auction order needs an id that was never used (D8, D43) | `test/auction/rules.test.ts` > "B8. an at-auction order with an id that was used before is refused, also if that order is gone" |
 | A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
+| A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
 
 ## Log rules
 

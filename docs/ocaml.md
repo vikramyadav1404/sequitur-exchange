@@ -102,8 +102,8 @@ engines would have stopped at different records of a damaged log.
 - **B9**: for reference prices above about 4.5 * 10^13 the price band could be off by one tick, for the same reason.
 
 Both are fixed, see [BUG_DIARY.md](../BUG_DIARY.md). One difference is left on purpose: a **total** above 2^53 - 1
-(a position, the volume of an auction) is rounded in TypeScript and exact in OCaml, whose whole numbers go up to
-2^62 - 1. The random logs stay below that limit.
+(a position, the volume that an auction reports) is rounded in TypeScript and exact in OCaml, whose whole numbers go up to
+2^62 - 1. Prices and trades are the same there, too (B28). The random logs stay below that limit.
 
 ## Tests
 

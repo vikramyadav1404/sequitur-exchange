@@ -88,20 +88,34 @@ describe("uncross: each rule as a story", () => {
       }
     }
   });
+
+  it("U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded", () => {
+    nextId = 1;
+    const max = Number.MAX_SAFE_INTEGER;
+    const [buys, sells] = [[o(101, max), o(101, 2)], [o(100, max), o(100, 1), o(101, 1)]];
+    // Demand is 2^53 + 1. At 100 one lot less can trade than at 101, but both volumes are the same number after rounding.
+    for (const f of [uncross, referenceUncross]) {
+      const r = f(buys, sells, 100 as Price);
+      expect(r.price).toBe(101);
+      expect(r.fills.map((x) => x.qty)).toEqual([max, 1, 1]);
+    }
+  });
 });
 
 /** Random auction orders on both sides (some at-auction), already in priority order. */
-const ordersArb = fc
-  .tuple(
-    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12, size: "max" }),
-    fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: 1, max: 9 }) }), { maxLength: 12, size: "max" }),
-    fc.integer({ min: 93, max: 107 }),
-  )
-  .map(([b, s, ref]) => {
-    let id = 1;
-    const mk = (x: { mkt: boolean; px: number; q: number }) => ({ orderId: id++ as OrderId, price: (x.mkt && x.q % 3 === 0 ? undefined : x.px) as Price | undefined, qty: x.q });
-    return { buys: prio(b.map(mk), "Buy"), sells: prio(s.map(mk), "Sell"), ref: ref as Price };
-  });
+const auctionArb = (first: number) =>
+  fc
+    .tuple(
+      fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: first, max: first + 8 }) }), { maxLength: 12, size: "max" }),
+      fc.array(fc.record({ mkt: fc.boolean(), px: fc.integer({ min: 95, max: 105 }), q: fc.integer({ min: first, max: first + 8 }) }), { maxLength: 12, size: "max" }),
+      fc.integer({ min: 93, max: 107 }),
+    )
+    .map(([b, s, ref]) => {
+      let id = 1;
+      const mk = (x: { mkt: boolean; px: number; q: number }) => ({ orderId: id++ as OrderId, price: (x.mkt && x.q % 3 === 0 ? undefined : x.px) as Price | undefined, qty: x.q });
+      return { buys: prio(b.map(mk), "Buy"), sells: prio(s.map(mk), "Sell"), ref: ref as Price };
+    });
+const ordersArb = auctionArb(1);
 
 const runs = Number(process.env["PROP_RUNS"] ?? 500);
 
@@ -110,6 +124,22 @@ describe("uncross: properties", () => {
     fc.assert(
       fc.property(ordersArb, ({ buys, sells, ref }) => {
         expect(uncross(buys, sells, ref)).toEqual(referenceUncross(buys, sells, ref));
+      }),
+      { numRuns: runs },
+    );
+  });
+
+  it("the same with quantities close to 2^53 - 1, where every total has to be counted exactly (B28)", () => {
+    fc.assert(
+      fc.property(auctionArb(Number.MAX_SAFE_INTEGER - 8), ({ buys, sells, ref }) => {
+        const r = uncross(buys, sells, ref);
+        expect(r).toEqual(referenceUncross(buys, sells, ref));
+        const lots = (os: readonly { price: Price | undefined; qty: number }[], takes: (limit: number) => boolean) => os.filter((x) => x.price === undefined || takes(x.price)).reduce((n, x) => n + BigInt(x.qty), 0n);
+        const traded = r.fills.reduce((n, f) => n + BigInt(f.qty), 0n);
+        for (let p = 90; p <= 110; p++) {
+          const [d, s] = [lots(buys, (limit) => limit >= p), lots(sells, (limit) => limit <= p)];
+          if (d > traded && s > traded) throw new Error(`price ${p} could trade ${d < s ? d : s} lots, not only ${traded}`);
+        }
       }),
       { numRuns: runs },
     );

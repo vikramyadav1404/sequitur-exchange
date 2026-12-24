@@ -20,23 +20,26 @@ export type AuctionOrder = { readonly orderId: OrderId; readonly price: Price | 
 
 export type UncrossResult = {
   readonly price: Price | null;
-  readonly volume: number;
+  readonly volume: number; // rounded if it is above 2^53 - 1 (D54); the price and the fills are not
   readonly surplus: number; // demand - supply at the price (0 when no uncross)
   readonly fills: readonly { readonly sellId: OrderId; readonly buyId: OrderId; readonly qty: Qty }[];
 };
 
-const sumQty = (os: readonly AuctionOrder[]) => os.reduce((n, o) => n + o.qty, 0);
+// Demand and supply are bigints. Every quantity is exact, but their total can be above 2^53 - 1. As rounded numbers two volumes
+// that differ would look the same, or the other way round, and the auction would choose another price than the rules say (B28).
+const sumQty = (os: readonly AuctionOrder[]) => os.reduce((n, o) => n + BigInt(o.qty), 0n);
+const size = (n: bigint) => (n < 0n ? -n : n);
 // Not Math.min(...ns): there can be more prices than a call can have arguments (D65).
-const least = (ns: readonly number[]) => ns.reduce((a, b) => Math.min(a, b), Infinity);
-const greatest = (ns: readonly number[]) => ns.reduce((a, b) => Math.max(a, b), -Infinity);
+const least = <N extends number | bigint>(ns: readonly N[]) => ns.reduce((a, b) => (b < a ? b : a));
+const greatest = <N extends number | bigint>(ns: readonly N[]) => ns.reduce((a, b) => (b > a ? b : a));
 
 /** Which candidate wins (rules 2-4), given the ones with the maximum volume. The reference has its own version. */
-function tieBreak(tied: readonly { price: number; surplus: number }[], referencePrice: number): number {
-  const minAbs = least(tied.map((c) => Math.abs(c.surplus)));
-  const left = tied.filter((c) => Math.abs(c.surplus) === minAbs);
+function tieBreak(tied: readonly { price: number; surplus: bigint }[], referencePrice: number): number {
+  const minAbs = least(tied.map((c) => size(c.surplus)));
+  const left = tied.filter((c) => size(c.surplus) === minAbs);
   if (left.length === 1) return (left[0] as { price: number }).price;
-  if (left.every((c) => c.surplus > 0)) return greatest(left.map((c) => c.price));
-  if (left.every((c) => c.surplus < 0)) return least(left.map((c) => c.price));
+  if (left.every((c) => c.surplus > 0n)) return greatest(left.map((c) => c.price));
+  if (left.every((c) => c.surplus < 0n)) return least(left.map((c) => c.price));
   const dist = least(left.map((c) => Math.abs(c.price - referencePrice)));
   return least(left.filter((c) => Math.abs(c.price - referencePrice) === dist).map((c) => c.price));
 }
@@ -50,35 +53,35 @@ export function uncross(buys: readonly AuctionOrder[], sells: readonly AuctionOr
   const candidates = [...new Set<number>([referencePrice, ...bidLimits.map((o) => o.price), ...askLimits.map((o) => o.price)])].sort((a, b) => a - b);
 
   // demand(p): walk candidates from high to low, adding bids whose price is >= p (bids sorted high->low).
-  const demand = new Map<number, number>();
+  const demand = new Map<number, bigint>();
   const bidsDesc = [...bidLimits].sort((a, b) => b.price - a.price);
   let d = mktBuy;
   let i = 0;
   for (let k = candidates.length - 1; k >= 0; k--) {
     const p = candidates[k] as number;
-    while (i < bidsDesc.length && (bidsDesc[i] as { price: number }).price >= p) d += (bidsDesc[i++] as { qty: number }).qty;
+    while (i < bidsDesc.length && (bidsDesc[i] as { price: number }).price >= p) d += BigInt((bidsDesc[i++] as { qty: number }).qty);
     demand.set(p, d);
   }
   // supply(p): walk candidates from low to high, adding asks whose price is <= p (asks sorted low->high).
-  const supply = new Map<number, number>();
+  const supply = new Map<number, bigint>();
   const asksAsc = [...askLimits].sort((a, b) => a.price - b.price);
   let s = mktSell;
   let j = 0;
   for (const p of candidates) {
-    while (j < asksAsc.length && (asksAsc[j] as { price: number }).price <= p) s += (asksAsc[j++] as { qty: number }).qty;
+    while (j < asksAsc.length && (asksAsc[j] as { price: number }).price <= p) s += BigInt((asksAsc[j++] as { qty: number }).qty);
     supply.set(p, s);
   }
 
   const scored = candidates.map((p) => {
-    const dp = demand.get(p) as number;
-    const sp = supply.get(p) as number;
-    return { price: p, volume: Math.min(dp, sp), surplus: dp - sp };
+    const dp = demand.get(p) as bigint;
+    const sp = supply.get(p) as bigint;
+    return { price: p, volume: dp < sp ? dp : sp, surplus: dp - sp };
   });
   const maxVol = greatest(scored.map((c) => c.volume));
-  if (maxVol === 0) return { price: null, volume: 0, surplus: 0, fills: [] };
+  if (maxVol === 0n) return { price: null, volume: 0, surplus: 0, fills: [] };
   const price = tieBreak(scored.filter((c) => c.volume === maxVol), referencePrice) as Price;
-  const surplus = (scored.find((c) => c.price === price) as { surplus: number }).surplus;
-  return { price, volume: maxVol, surplus, fills: allocate(buys, sells, price) };
+  const surplus = (scored.find((c) => c.price === price) as { surplus: bigint }).surplus;
+  return { price, volume: Number(maxVol), surplus: Number(surplus), fills: allocate(buys, sells, price) };
 }
 
 /**
