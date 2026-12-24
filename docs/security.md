@@ -107,7 +107,8 @@ npm run serve -- --name market.example.com --proxy
 
 `--proxy` means: the last address in `x-forwarded-for` is the client. It is only right if the proxy writes it there, and if nobody can
 reach the server without the proxy: so without `--host` it listens on this computer only. If the proxy is on another machine, add
-`--host <private address>` and close the port for everybody else. The proxy's own tasks are TLS, `strict-transport-security`, and what one server
+`--host <private address>` and close the port for everybody else. Under which
+of its names the proxy asks the server does not matter. The proxy's own tasks are TLS, `strict-transport-security`, and what one server
 can't do: keep out clients with very many addresses.
 
 With a tunnel for a short time, start the tunnel first, because its name is new each time:
@@ -143,4 +144,5 @@ could be guessed, if the port or a name makes no sense, or if the process may op
 - **The fonts of the page come from Google**, which sees the address of whoever opens it. Without them the page takes a font of the system.
 - **An older version of this program** does not know the new tokens and claims. On a market that this version has used, it would take every name with a
   command for taken, and no token for good. The market itself is not touched by that.
-- Not tried: a real attack over a network, a real proxy or tunnel with these settings, and the file rights on Windows and macOS.
+- Tried with nginx and TLS in front of it on one computer. Not tried: a real attack over a network, a tunnel with these settings, and the file
+  rights on Windows and macOS.

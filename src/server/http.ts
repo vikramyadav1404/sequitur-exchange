@@ -338,7 +338,10 @@ function refusal(req: IncomingMessage, names: ReadonlySet<string> | undefined): 
   if (req.method === "GET" || req.method === "HEAD") return undefined; // they change nothing, and no other site can read the answer
   // A browser says which page a request comes from. Other programs do not, and they have no user who could be fooled.
   const { origin } = req.headers;
-  const isForeign = req.headers["sec-fetch-site"] === "cross-site" || (origin !== undefined && hostname(origin.replace(/^https?:\/\//, "")) !== host);
+  const page = origin === undefined ? host : hostname(origin.replace(/^https?:\/\//, ""));
+  // Some proxies ask us under a name of ours, but not under the one that the page has.
+  const isOurs = page !== undefined && (page === host || names?.has(page) === true);
+  const isForeign = req.headers["sec-fetch-site"] === "cross-site" || (origin !== undefined && !isOurs);
   return isForeign ? no("not allowed", "this request comes from the page of another site") : undefined;
 }
 

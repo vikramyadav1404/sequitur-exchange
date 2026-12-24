@@ -158,6 +158,9 @@ describe("requests from other pages and under other names", () => {
     expect(status(await raw(port, `POST /api/join HTTP/1.1\r\nHost: attacker.example\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{"name":"Eve"}`))).toBe(403);
     expect(status(await raw(port, "GET /api/status HTTP/1.1\r\nConnection: close\r\n\r\n"))).toBe(400); // no host at all
     expect(market.last()).toBe(before);
+    // A proxy may ask under another name of the server than the page has.
+    const join = (origin: string) => raw(port, `POST /api/join HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: ${origin}\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{"name":"Eva"}`).then(status);
+    expect([await join("https://attacker.example"), await join("https://market.example")]).toEqual([403, 200]);
   });
 
   it("a browser on the page of another site can change nothing here, whatever it has got hold of", async () => {
