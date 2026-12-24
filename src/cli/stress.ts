@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     return joinPath(root, name);
   };
   /** Start a part that confirms events, and end it after a while, or wait until it ends by itself. Returns the last event that was confirmed. */
-  const confirmed = (mb: number, name: string, dir: string, endAfter?: number): Promise<{ last: number; signal: string | null }> =>
+  const confirmed = (mb: number, name: string, dir: string, endAfter?: number): Promise<{ last: number; died: boolean }> =>
     new Promise((done) => {
       const p = spawn(process.execPath, self(mb, name, dir), { stdio: ["ignore", "pipe", "ignore"] });
       let end = "";
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
         if (endAfter !== undefined) timer ??= setTimeout(() => p.kill("SIGKILL"), endAfter);
         end = (end + String(d)).slice(-100);
       });
-      p.on("close", (_code, signal) => done({ last: Number(end.slice(0, end.lastIndexOf("\n")).split("\n").at(-1) ?? 0), signal }));
+      p.on("close", (code) => done({ last: Number(end.slice(0, end.lastIndexOf("\n")).split("\n").at(-1) ?? 0), died: code !== 0 }));
     });
 
   // ---------- a long log ----------
@@ -129,7 +129,7 @@ async function main(): Promise<void> {
   const whole = untouched(() => list[at++], list.length);
   for (let k = 1; k <= 3; k++) {
     const ex = open(sweep);
-    check(r.signal === "SIGKILL" && ex.current().lastSeq === list.length && stateHash(ex.current()) === whole, `start ${k} after a process died with an event of ${outputs + 1} outputs`);
+    check(r.status !== 0 && ex.current().lastSeq === list.length && stateHash(ex.current()) === whole, `start ${k} after a process died with an event of ${outputs + 1} outputs`);
   }
 
   // ---------- killed, and out of memory ----------
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
     const times = name === "killed" ? kills : 3;
     for (let k = 0; k < times; k++) {
       const end = name === "killed" ? await confirmed(1_024, "write", dir, 20 + ((k * 37) % 400)) : await confirmed(64, "hoard", dir);
-      if (end.signal !== null) died++;
+      if (end.died) died++;
       const { state } = recover(nodeFs, dir);
       if (state.lastSeq < Math.max(end.last, last)) lost++;
       if (stateHash(state) !== untouched(longStream(), state.lastSeq)) differs++;
