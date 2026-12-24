@@ -374,8 +374,8 @@ One market for everybody who opens the page. The server is the durable exchange 
 4. **New events come by long poll.** `GET /api/log?after=<seq>&crc=<its checksum>` answers at once if there are newer
    events and otherwise waits for the next one. Every request says where the client is, so after a lost connection it goes
    on from there, and no event is missed or applied twice.
-5. **Names**: whoever takes a name first has it. The answer is a token (an HMAC of the name) that later requests carry.
-   There are no passwords.
+5. **Names**: whoever takes a name first has it. The answer is a token that later requests carry. It is good for an hour, the page gets
+   a new one in time, and "Sign out elsewhere" makes all others worthless. There are no passwords. (D75)
 6. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
    Try it: kill it while you trade, and start it again. If the market is damaged, the server says so and does not start.
 7. **One program per market.** The server holds a lock of the operating system on a file in the directory of the market. A
@@ -383,9 +383,11 @@ One market for everybody who opens the page. The server is the durable exchange 
 8. **The house**: two simple traders keep some orders in the book while somebody is connected, so that a visitor who is
    alone finds a market. They are seeded, and their orders are in the log like all others. `npm run serve -- --no-house`
    leaves them out, so that they do not take an order that was meant for somebody else.
-9. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
-   [docs/three-machines.md](docs/three-machines.md) is a design for three machines, and `npm run machines` checks its rules in
-   a model. It is not built. (D61, D62)
+9. **One client can't take everything**: connections, places for waiting, new names, requests and long answers are counted, and every number has
+   its reason in [docs/security.md](docs/security.md). Requests are read strictly, and only under names that the server was told. (D76, D77)
+10. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
+    [docs/three-machines.md](docs/three-machines.md) is a design for three machines, and `npm run machines` checks its rules in
+    a model. It is not built. (D61, D62)
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
 closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
@@ -393,10 +395,13 @@ closing auction with everybody. `--lan` also lets other devices of the same netw
 **On the internet.** GitHub Pages only serves files, so it can't run this. Two ways that can:
 
 - From your own computer, for as long as it is on: `cloudflared tunnel --url http://localhost:8080` prints a public address
-  ([cloudflared](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/), no account needed).
+  ([cloudflared](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/), no account needed). Then start the server with that name:
+  `npm run serve -- --name <some-words>.trycloudflare.com --proxy`.
 - On any host for Node programs: build with `npm ci --include=dev && npm ci --include=dev --prefix web && npm run serve:build`,
-  start with `node dist/cli/serve.js --host 0.0.0.0 --dir <directory>`. The port comes from the variable `PORT`. If the host
-  does not keep the directory, the market begins again whenever the program is started again.
+  start with `node dist/cli/serve.js --host 0.0.0.0 --name <name of the site> --proxy --dir <directory>`. The port comes from the
+  variable `PORT`. If the host does not keep the directory, the market begins again whenever the program is started again.
+
+What this protects against, what it does not, and what to do if a secret got out: [docs/security.md](docs/security.md).
 
 (D58)
 
@@ -598,8 +603,9 @@ incoming order, U = order ids accepted so far.
 ## Known limitations
 
 - Single process, single symbol.
-- The server has names with tokens, not accounts: nobody proves who they are, and a lost token can't be replaced. It speaks
-  plain HTTP, so TLS is the task of the host or tunnel in front of it.
+- The server has names with tokens, not accounts: nobody proves who they are, and only the operator can replace a lost token. It speaks
+  plain HTTP, so TLS is the task of the host or tunnel in front of it. Its limits are for each address, so they do not stop somebody
+  with very many. Nobody from outside has examined it ([docs/security.md](docs/security.md)).
 - A browser that joins a server replays its whole log, so joining takes longer as the log grows. And everybody sees the
   whole log with all names; a real exchange publishes neither. (D58)
 - Every page that is open on the server keeps one connection. Over HTTP/1.1 a browser opens only six to one address, so at
@@ -666,13 +672,13 @@ src/projection/   positions and PnL
 src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
 src/bench/        seeded benchmark workload, long logs
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
-src/server/       the live server: shared market, names, HTTP, the sender and the replica in the browser, the house
+src/server/       the live server: shared market, names, HTTP, limits, settings, the sender and the replica in the browser, the house
 src/machines/     model of three machines: rules, promises, and a search that tries every order of steps
 src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stress, lobster, serve, machines
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, storage for operators, mutation notes, the TLA+ models, the OCaml engine, the design for three machines
+docs/             design notes, storage and security for operators, mutation notes, the TLA+ models, the OCaml engine, the design for three machines
 spec/             TLA+ models of recovery and of matching
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/

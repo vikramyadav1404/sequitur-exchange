@@ -347,6 +347,57 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: bigints in `src/projection/positions.ts`. This is a report beside the engine; no decision depended on it.
 - **Covered by**: `test/projection/projections.test.ts`.
 
+## B31 - REAL: a stranger could take over a name, and trade as its owner
+- **Found by**: a review of the server with one question for every call: what does somebody who is not honest do with it?
+- **Counterexample**: Asha takes her name and the server restarts before her first order. Her page goes on with her token, and she orders. Now a stranger
+  asks for the name Asha: he gets it, with the same token as hers, and cancels her order.
+- **Root cause**: two. After a restart only names with an order were known, and a command did not add its sender to the taken names. And a
+  token was an HMAC of the name alone, so whoever got a name got the token of everybody who ever had it.
+- **Fix**: D75. A claim in the token, a name is taken as soon as a good token of it comes, and the claim is on the disk before the first command.
+- **Covered by**: `test/server/names.test.ts` > "that somebody has used is his, also after a restart: a stranger can't take it, and his old tokens are still
+  good (B31)" and > "a power cut at any moment of a first command leaves a name with one owner".
+
+## B32 - REAL: one visitor could take all the names
+- **Found by**: an experiment with the running server.
+- **Counterexample**: a loop that asks for one name after the other. In less than a second the server is full, and nobody else gets in. With one order for
+  each name that is so for ever.
+- **Root cause**: names were counted, but not who takes them, and a name that nobody uses was never free again.
+- **Fix**: a limit for new names of one client (D76), and names without a command are free after an hour (D75). Many addresses can still fill it; that is
+  written down in docs/security.md.
+- **Covered by**: `test/server/attacks.test.ts` > "new names: a few at once, then one now and then; others and everybody with a token still get in".
+
+## B33 - REAL: one client could take the memory, the files and the places of the server
+- **Found by**: the same experiments: silent connections, a body without an end, questions without reading the answers, 1300 long polls.
+- **Counterexamples**: 300 connections that say nothing, on a system that allows 256 open files: the log can't be opened, and the server ends. A body without an
+  end is read as long as it comes. 1300 long polls without a token: no trader gets his news any more. 32 clients that load the whole log again and
+  again: orders take twenty times as long.
+- **Root cause**: only finished requests were limited, and only the ones of a trader. A body that was too long was dropped, but read to its end.
+- **Fix**: D76.
+- **Covered by**: `test/server/attacks.test.ts` ("one client that takes too much"), `test/cli/serveSafely.test.ts` ("a system that allows few open files").
+
+## B34 - REAL: the page of another site could read a market on this computer
+- **Found by**: the same review.
+- **Counterexample**: a page of attacker.example lets its name point to 127.0.0.1 after it was loaded. For the browser that is still the same site,
+  so it may read `/api/log`, take a name and send orders. The server answered under every name.
+- **Root cause**: the server listened on this computer only, and that was taken for a protection.
+- **Fix**: a list of host names, and no POST from other origins (D77).
+- **Covered by**: `test/server/attacks.test.ts` > "under a name that the server was not told there is nothing, not even the page (DNS rebinding)".
+
+## B35 - REAL: a field that was there twice was taken once, silently
+- **Found by**: reading what `JSON.parse` does with it.
+- **Counterexample**: `{"type":"NewLimit","side":"Buy","price":100,"qty":1,"qty":77}` was an order for 77. A program in between that looks at the first
+  one, for example to check a size, would have seen 1. In the address `after=0&after=1` was taken as well.
+- **Fix**: `src/server/strictJson.ts`, and names in the address only once (D77).
+- **Covered by**: `test/server/strictJson.test.ts`, `test/server/attacks.test.ts`.
+
+## B36 - REAL: other users of the computer could read the key for the names
+- **Found by**: looking at the files of a running server.
+- **Counterexample**: `names.key` had the mode 644. With it anybody can make a token for every name, also for the traders of the house, whose commands nobody counts.
+- **Root cause**: files were made with the usual rights.
+- **Fix**: 0600 and 0700, an old key file is closed at the next start and named, and `--new-names-key` replaces it (D77). A token of the house is good for
+  nothing (D75).
+- **Covered by**: `test/cli/serveSafely.test.ts` ("what is secret"), `test/server/names.test.ts` > "is never good for the traders of the house or of old logs, even with the right key".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

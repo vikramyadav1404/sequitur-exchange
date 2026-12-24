@@ -634,6 +634,7 @@ before, with one exchange per tab.
   log, the server's refusals are not.
 - **Tokens are HMACs of the name**, with a key that is kept next to the log. There is no list of tokens to store, and they
   are still good after a restart. One token can't be taken back; a new key ends all of them.
+  (D75 changes this: a token ends, and can be taken back.)
 - **Every event is fsynced before it is answered** (`per-event`, D39), so nothing that a client has seen can be lost in a
   crash. With `batch:N` or `none` a client can know more than the recovered server; it then starts again from 0.
 - **One server per market.** Two servers on one directory would both append to its log, and recovery would drop everything
@@ -1027,3 +1028,60 @@ every later decision about this trader, and a rounded one stays wrong when it ha
 | Positions as bigints | exact without any bound, but a snapshot has them as JSON numbers, so older versions would read them wrongly, and OCaml has a bound at 2^62 |
 | Refusing a config without a position limit | old logs have none |
 | Writing it down as a limitation, as before | a wrong risk decision is not a limitation |
+
+## D75 - A token ends, can be taken back, and belongs to one claim of a name (extends D58)
+With D58 a token was the name and an HMAC of it. So all tokens of a name were the same one, for ever, and also for somebody else who got the name after a
+restart (B31).
+- **The claim** is a random number, drawn when somebody takes a name. It is in the token, and only the present one is good. So a name that is
+  taken anew, or whose owner says "sign out elsewhere", makes all older tokens worthless without a list of tokens.
+- **Kept only when it matters**: a line in `names.key`, on the disk before the first command of this name gets into the log. So the file grows with the
+  traders, not with the visitors, and a power cut can't leave a command whose owner is not known.
+- **The time** in it: an hour for requests, as RFC 6750 recommends for browsers at most, and 30 days for getting a new token. One token with two times
+  is less to go wrong than two kinds of tokens.
+- **A name without a command** is free again when nobody has used it for an hour. Before, 997 visitors filled the server for good (B32).
+- **Who and what are two questions.** `caller()` in `http.ts` says who sends a request; `market.ts` and each call decide what he may do. A token for
+  the house or for `legacy` proves nothing.
+- **Old tokens** are good for 30 days after the first start of this version. The date is written into `names.key`, so that it is not moved by the next start.
+
+| Rejected | Why |
+|---|---|
+| A list of all tokens on the server | a write to the disk for every visitor, and one more thing that has to survive a crash |
+| JWT | a library, or our own reader of a format with options that we do not need |
+| Passwords | they have to be stored, reset and guessed at; there is nothing here that is worth them |
+| Cookies | the browser would send them by itself, so every POST would need a protection against other sites |
+| A nonce or a signature for every request | a command has its ref for that (D59), and whoever can read a request can use the token anyway. TLS is the answer to that |
+
+## D76 - Everything that a client can take is counted (extends D58)
+Before, only the commands of one trader were counted. One client could take the memory, the open files or all the places for waiting (B33).
+- **By address, before the token is known**, because the first thing to protect is the server, and names cost nothing. An IPv6 client is a /64.
+- **Every limit has a reason** that is not "to have one": [docs/security.md](docs/security.md) says it next to the number.
+- **A place is given back by whoever took it, once**, when the answer is gone or the client is. So no way out of a request can forget it.
+- **Long pieces of the log wait in a line** of their own. They were the one request that is much more work than an order, and it was free.
+- **Connections are 64 fewer than the files that the process may open.** The market needs files, too, and it stops when it can't write (D49).
+- **A mistake in one request no longer ends the process.** It still does if the market itself has failed (D49): `market.hasFailed()`.
+- **The map of the counters has an end, too**: whoever is back at his full budget is forgotten, and if there are too many clients, new ones share one.
+
+| Rejected | Why |
+|---|---|
+| Limits only for requests without a token | a token costs nothing |
+| Slowing clients down in place of refusing them | a request that waits keeps its connection and its memory |
+| A list of bad addresses | somebody would have to look after it; the task of a proxy |
+| Counting the connections of a proxy | then all traders together would have as many as one |
+
+## D77 - One reading of every request, and a server that does not start half open (extends D58)
+- **Host names are a list.** A page of another site can let its own name point to 127.0.0.1. The server only answers under names that it was told.
+- **Strict JSON**: UTF-8, and no field twice. Node's `JSON.parse` takes the last of two equal fields; the text is read once more to find them. Fields in
+  the address are treated in the same way.
+- **The log is for traders** unless `--public-log` says otherwise. It has all names in it.
+- **Settings are checked before anything is opened** (`src/server/config.ts`), and one that is missing stops the start. A warning that nobody reads
+  is not a setting.
+- **What a server that others can reach has to have**: a name or `--lan`, a ref with every command, a key for the operator that can't be guessed.
+- **Files are for their owner only**: 0600 and 0700, and O_NOFOLLOW for new ones. On Windows the folder decides.
+- **A content security policy with hashes** of the scripts in the page. They are computed at the start, so a new build needs no change here.
+
+| Rejected | Why |
+|---|---|
+| Allowing every host name and trusting the token | the page of another site could take a name, and read the log of a market on this computer |
+| TLS in the server | certificates have to be renewed; every host and every tunnel does it already |
+| A JSON reader of our own | `JSON.parse` stays the only one that decides what a text means; the check only refuses more |
+| A nonce for the scripts | the page would have to be put together for every request |

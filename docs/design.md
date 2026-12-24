@@ -227,6 +227,9 @@ book and the other properties are for.
 - `sender.ts`: the sender's side of an order (D60). Sends a command with one ref, again after a pause as long as nothing is
   known for sure, and decides what an answer means. It gets the network and the clock from its caller, so the tests give it
   a network that loses, repeats and delays.
+- `config.ts`: who may reach the server, from its arguments; what makes no sense stops the start (D77). `limits.ts`: budgets, places and a queue, so that
+  no client takes everything (D76). `strictJson.ts`: a text that can be read in two ways is refused. [security.md](security.md) has all of it together.
+- `membership.ts`: the client's side of a name: a new token in time, and "sign out elsewhere" (D75).
 - `names.ts`: tokens. `lock.ts`: only one program per market (D64). `folder.ts`: the directory if none is given. `house.ts`: the
   two traders of the server.
 

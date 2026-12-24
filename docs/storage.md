@@ -15,7 +15,8 @@ market does not open, and what the code takes for granted about the operating sy
 | `log.cut-<seq>` | what recovery has cut off the log; `<seq>` is the number of the first record in it | when nobody needs it any more |
 | `snap-<seq>.json.stale`, `log.mark-<seq>.stale` | a snapshot or a mark that was ahead of the log when a loss was accepted | when nobody needs it any more |
 | `market.lock` | the lock of the program that has the market open; it is always empty | no: see [the lock](#one-program-per-market) |
-| `names.key` | the key for the names of the traders | no: all traders would lose their names |
+| `names.key` | a secret: the key for the names of the traders, and behind it one line for everybody who has sent a command (D75) | no: all traders would lose their names |
+| `operator.link` | a secret: the link for the operator, if others can reach the server ([security](security.md)) | yes; the next start makes a new one |
 
 A second file of the same kind has a number in its name, for example `log.cut-000000000010.2`. Nothing is ever replaced.
 
