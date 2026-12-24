@@ -150,6 +150,7 @@ describe("a damaged market", () => {
     expect(run("replay", log(dir), "--every", "5", "--checkpoints-out", log(dir))).toMatchObject(refused);
     expect(files(dir)).toEqual(before);
     for (let i = 0; i < 2; i++) expect(run("simulate", "--out", join(root, "new.ndjson"))).toMatchObject({ code: 0, err: "" }); // any other file is written anew
+    expect(["first", "second"].map(() => run("simulate", "--out", join(root, "log.ndjson")).code)).toEqual([0, 2]);
   });
 
   it("where there is nothing, `recover` makes nothing", () => {

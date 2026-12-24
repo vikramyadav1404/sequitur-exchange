@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
-import { afterRecord, EMPTY_LOG, encodeEvent, encodeEventV2, scanLog } from "../../src/log/eventLog.js";
+import { afterRecord, EMPTY_LOG, encodeEvent, encodeEventV2, FileLogWriter, scanLog } from "../../src/log/eventLog.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { MemoryFileSystem, type FileSystem } from "../../src/storage/fs.js";
@@ -364,6 +364,8 @@ describe("a snapshot belongs to one log (D63)", () => {
     scanLog(read(fs), (line) => sums.push(afterRecord(sums.at(-1) ?? EMPTY_LOG, line)));
     expect([2, 4, 6].map((n) => (JSON.parse(read(fs, snapshotName(n))) as { log: string }).log)).toEqual([2, 4, 6].map((n) => sums[n]?.sum));
     expect(sums[6]?.length).toBe(read(fs).length);
+
+    expect(new FileLogWriter(LOG, fs).sum()).toBeUndefined(); // a writer that was not told where the log ends
 
     const text = read(fs, snapshotName(6));
     expect(decodeSnapshot(text, () => sums[6]?.sum).ok).toBe(true);

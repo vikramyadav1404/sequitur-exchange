@@ -435,6 +435,45 @@ time out.
 The rest of D60 is in `web/`, which Stryker does not change. It was tried in a browser: answers that get lost, a server that
 is killed between the order and its answer, a request that hangs, double clicks, and a page that is older than the server.
 
+## Damage, kept files and the lock (D63, D64): `logEnd.ts`, `recovery.ts`, `lockFile.ts`, `lock.ts`, and what changed with them
+
+`npx stryker run --mutate "src/storage/logEnd.ts,src/storage/recovery.ts,src/storage/lockFile.ts,src/server/lock.ts" --ignoreStatic --timeoutMS 8000`,
+then the changed lines of `snapshot.ts`, `fs.ts`, `eventLog.ts`, `crc32.ts` and `durableExchange.ts`. What was written after that
+(older snapshots, `outputFile`) was changed by hand in the same way. Stryker runs the tests in threads; a test that changes the
+working directory can't run there and is skipped.
+
+**Gaps** found and fixed. The tests did not notice it when
+- a damaged record and then a write of which nothing got to the disk counted as one unfinished write: the record had been
+  confirmed, and would have been cut off;
+- zeros in a part of a sector were taken for a whole one, in the second sector of a record that begins in the middle of a sector;
+- the address of the older versions was another one, so they would not have seen that the market is open;
+- the copy of a cut-off end was made once more if it had a number in its name, or was trusted although it was not on the disk yet;
+- the message of a refusal had lines about snapshots although there is none;
+- an error of the lock did not say what caused it, or a writer that does not know the end of its log failed when it was asked
+  for its checksum.
+
+Two bugs had no mutant. They came up when the code was read again: which lock is taken first (B18), and `--out` with the name of
+a log that is there (B21).
+
+One change is only noticed if the tests do not run as root: `lockFile.ts` without `PRAGMA user_version = 1`.
+
+Remaining, **equivalent** or not reachable here:
+| Where | Mutant | Why |
+|---|---|---|
+| `lock.ts` | everything about Windows | runs only there |
+| `lock.ts` | ask for an answer although the address is ours | we answer ourselves |
+| `lock.ts` | `socket.destroy()` left out, on one side | the other side closes the connection, too |
+| `recovery.ts` | the checksum after every record is kept, not only where a snapshot is | more memory, same result |
+| `recovery.ts` | `rest === ""` left out, or another text | nothing at all also counts as an unfinished write |
+| `recovery.ts` | another text for a snapshot or a log that is not there | it was in the list, or has no whole line; the result is the same |
+| `logEnd.ts` | a part more in the list of sectors, empty or with a text | it has no zeros, so it says nothing |
+| `logEnd.ts` | one half of "no first or no last record" | there are both or none; satisfies the compiler |
+| `eventLog.ts` | another text for the policy `none`; `every` is looked at for every policy | whatever is not one of the other two does not fsync; `n >= undefined` is false |
+| `eventLog.ts` | `flush` fsyncs although nothing is new | one more fsync, same content |
+| `crc32.ts` | the way over bytes for all texts, or already from 0x7f on | slower, same checksum |
+| `snapshot.ts` | `log: undefined` | JSON has no such field |
+| `durableExchange.ts` | `every !== undefined` -> `true` | `n % undefined` is `NaN`, never `0` |
+
 ## Three machines: `src/machines`
 
 `npx stryker run --mutate "src/machines/**/*.ts" --ignoreStatic`. It is slow, because every mutant of the model means many
