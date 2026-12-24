@@ -536,3 +536,28 @@ Remaining, **equivalent**:
 | `key` | more namings are compared, or the last text in the alphabet counts | any fixed choice gives one text for one situation |
 | `key` | without `shown` | with all rules others have seen exactly what is confirmed |
 | `key` | other characters between the parts | the parts can still be told apart |
+
+## The position limit, the exact auction, and what they need in recovery (D70, D71)
+
+Two runs. First only `test/model` against `orderBook.ts`, `lifecycle.ts`, `engine.ts`, `riskGate.ts`, `uncross.ts` and `phase.ts`, to see what the
+plain market notices without any help from the older tests. Then the tests of the core against the lines that were left, and against all lines
+of `riskGate.ts`, `uncross.ts` and the changed ones of `recovery.ts` and `snapshot.ts`.
+
+What the plain market does not notice: the checks in `lifecycle.ts` that never fail while the book is right, `totalQty` and the
+number of filled lots (no answer and no state has them; the invariants of the book do), and that a snapshot needs positions in a
+fixed order. The older tests notice all of these.
+
+**Gaps** found and fixed:
+- Rule 3 of the auction with `some` in place of `every`: too few auctions in the random logs. There is a test with thousands of small
+  ones now, and it checks that all four rules are needed in it.
+- A position limit that is set for a single trader only (`overrides`) was not tried in a market of an older version.
+- `sameState` could have forgotten the filled lots, or the first part of a very long list of ids.
+
+**Equivalent**, the ones that are new:
+| File | Mutant | Why |
+|---|---|---|
+| `riskGate.ts` | the first line of `wasRefusedBefore` left out or changed | it only saves time: the last line gives the same answer |
+| `riskGate.ts` | `collar !== undefined`, `price !== undefined`, `maxOrderQty !== undefined` -> true | a comparison with `undefined` is false |
+| `recovery.ts` | a second reading of the log more often than needed | it takes longer and comes to the same state |
+| `uncross.ts` | `<` or `<=` in `least`, `greatest` and `size` | two equal numbers: either one is right |
+| `uncross.ts` | the sorting of the limits left out | the engine gives them sorted; `uncross` does not take that for granted |

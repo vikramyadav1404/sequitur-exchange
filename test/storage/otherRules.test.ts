@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { initialState, stepAndCompare, stepInPlace } from "../../src/engine/engine.js";
-import { scanLog } from "../../src/log/eventLog.js";
+import { afterRecord, EMPTY_LOG, encodeEvent, scanLog } from "../../src/log/eventLog.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { randomCommands } from "../../src/sim/logText.js";
@@ -14,8 +14,8 @@ import { recoveryNotes } from "../../src/cli/market.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, OtherRulesError, recover } from "../../src/storage/recovery.js";
 import { encodeSnapshot, readSnapshot, sameState, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
-import type { EngineCommand, SeqNo } from "../../src/domain/types.js";
-import { amend, buy, cancel, marketBuy, sell } from "../support/builders.js";
+import { participantId, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
+import { amend, buy, cancel, marketBuy, must, sell } from "../support/builders.js";
 import { readText } from "../support/text.js";
 
 const DIR = "data";
@@ -61,6 +61,42 @@ describe("a market with answers of an older version", () => {
     const old = readSnapshot(oldMarket(), `${DIR}/${SNAPSHOT}`);
     expect(old.ok && old.value.state.book.restingCount()).toBe(1); // only the last order, which was large enough
     expect(r.state.book.restingCount()).toBe(3); // now the two before it, too
+  });
+
+  /** A market of the older version, made here: `log` as it was written, and a snapshot with these orders refused. */
+  function madeByOld(log: readonly EngineCommand[], refused: readonly number[]): MemoryFileSystem {
+    const fs = new MemoryFileSystem();
+    let end = EMPTY_LOG;
+    let state = initialState();
+    fs.create(`${DIR}/${LOG_NAME}`);
+    log.forEach((command, i) => {
+      const event = { seq: (i + 1) as SeqNo, ts: 0, command };
+      fs.append(`${DIR}/${LOG_NAME}`, `${encodeEvent(event)}\n`);
+      end = afterRecord(end, encodeEvent(event));
+      state = stepInPlace(state, refused.includes(i + 1) ? { ...event, command: cancel(999) } : event).state; // both change nothing
+    });
+    writeSnapshot(fs, DIR, state, end.sum);
+    return fs;
+  }
+
+  it("is found also if the limit is one for a single trader, whatever else the config says", () => {
+    const start = [buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice")]; // alice -10, bob +10
+    const alice = must(participantId("alice"));
+    const other = must(participantId("carol"));
+    const back = buy(3, 99, 2, "alice"); // -10 + 2 = -8: still beyond the limit, and refused by the older version
+    for (const overrides of [[{ participant: alice, maxAbsPosition: 5 }], [{ participant: other, maxOrderQty: 7 }, { participant: alice, maxAbsPosition: 5 }]]) {
+      const log: EngineCommand[] = [...start, { type: "ConfigSet", config: { overrides } }, back];
+      expect(() => recover(madeByOld(log, [4]), DIR), JSON.stringify(overrides)).toThrow(OtherRulesError);
+      expect(recover(madeByOld(log, []), DIR).from).toBe(snapshotName(4));
+    }
+  });
+
+  it("counts all such orders and names the first five", () => {
+    const log: EngineCommand[] = [buy(1, 100, 100, "bob"), sell(2, 100, 100, "alice"), { type: "ConfigSet", config: { maxAbsPosition: 5 } }];
+    for (let id = 3; id <= 9; id++) log.push(buy(id, 99, 1, "alice"));
+    const fs = madeByOld(log, []);
+    for (const name of fs.list(DIR).filter((n) => n !== LOG_NAME)) fs.remove(`${DIR}/${name}`);
+    expect(recover(fs, DIR).decidedAnew).toEqual({ count: 7, first: [4, 5, 6, 7, 8] });
   });
 
   it("opens as ever if all of its answers are still right", () => {
@@ -126,5 +162,16 @@ describe("sameState", () => {
     const filled = [buy(1, 100, 6), sell(2, 100, 3), sell(3, 105, 1), cancel(3)];
     expect(stateHash(build(owner))).toBe(stateHash(build(base)));
     expect([owner, filled, base.slice(0, 3)].map((c) => sameState(build(c), build(base)))).toEqual([false, false, false]);
+    const limited = (max: number): EngineCommand[] => [...base, { type: "ConfigSet", config: { maxAbsPosition: max } }];
+    expect([5, 6].map((max) => sameState(build(limited(max)), build(limited(5))))).toEqual([true, false]);
+    // Only which of two orders has traded before is different, and nothing else.
+    const one = [buy(1, 100, 5), buy(3, 100, 5), sell(2, 100, 2), amend(3, { qty: 4 }), amend(3, { qty: 3 }), amend(3, { qty: 3 })];
+    const two = [buy(3, 100, 5), buy(1, 100, 5), sell(2, 100, 2), amend(3, { qty: 4 }), amend(3, { qty: 3 }), amend(1, { qty: 3 })];
+    expect(stateHash(build(one))).toBe(stateHash(build(two)));
+    expect(sameState(build(one), build(two))).toBe(false);
+    // The same in a market with so many ids that they are looked at in more than one piece.
+    const many = (first: string) => build(Array.from({ length: 8000 }, (_, i) => [buy(i + 1, 100, 5, i === 0 ? first : "alice"), cancel(i + 1)]).flat());
+    expect(sameState(many("alice"), many("alice"))).toBe(true);
+    expect(sameState(many("alice"), many("bob"))).toBe(false);
   });
 });
