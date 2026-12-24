@@ -3,10 +3,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { crc32, crcOfBytes } from "../../src/log/crc32.js";
-import { encodeEvent, scanLog } from "../../src/log/eventLog.js";
+import { encodeEvent, parseLog, scanLog } from "../../src/log/eventLog.js";
 import { randomCommands, randomLog } from "../../src/sim/logText.js";
-import { textFile, type OpenFile } from "../../src/storage/fs.js";
-import { checksum, eachLine, isText, PIECE, sameBytes, scanFile } from "../../src/storage/logFile.js";
+import { MemoryFileSystem, textFile, type OpenFile } from "../../src/storage/fs.js";
+import { checksum, eachLine, isText, PIECE, readEvents, sameBytes, scanFile } from "../../src/storage/logFile.js";
 import type { SeqNo, SequencedEvent } from "../../src/domain/types.js";
 import { buy } from "../support/builders.js";
 
@@ -130,5 +130,39 @@ describe("comparing files", () => {
     expect(hex(crcOfBytes(bytes))).toBe(crc32("123456789 \u20ac"));
     expect(hex(crcOfBytes(bytes.slice(4), crcOfBytes(bytes.slice(0, 4))))).toBe(crc32("123456789 \u20ac"));
     expect(crcOfBytes(new Uint8Array())).toBe(0);
+  });
+});
+
+describe("readEvents", () => {
+  const read = (text: string, stopAt = Infinity) => {
+    const fs = new MemoryFileSystem();
+    fs.create("log");
+    fs.append("log", text);
+    const events: SequencedEvent[] = [];
+    const r = readEvents("log", (event) => events.push(event) < stopAt, fs);
+    return { r, events };
+  };
+
+  it("says the same as readLog about good and bad logs, with the same line numbers, but gives one event at a time", () => {
+    const by = (rand: number) => ["", "\n", "\n\n", " \n", "\t", "x", "\nx\n", line(1), `${line(1)}\r\n`][rand] as string;
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 1_000_000 }), fc.integer({ min: 1, max: 30 }), fc.integer({ min: 0, max: 8 }), fc.boolean(), (seed, n, more, cut) => {
+        const log = randomLog(seed, randomCommands(seed, n)) + by(more);
+        const text = cut ? log.slice(0, -1) : log;
+        const want = parseLog(text);
+        const { r, events } = read(text);
+        expect(r).toEqual(want.ok ? { ok: true, value: undefined } : want);
+        if (want.ok) expect(events).toEqual(want.value);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it("stops when it is told, names a missing file, and does not list problems without end", () => {
+    expect(read(`${line(1)}\n${line(2)}\n${line(3)}\n`, 2).events).toHaveLength(2);
+    expect(readEvents("nothing", () => true, new MemoryFileSystem())).toEqual({ ok: false, error: ["no such file: nothing"] });
+    const { r } = read("x\n".repeat(150));
+    expect(!r.ok && [r.error.length, r.error[0], r.error[99], r.error[100]]).toEqual([101, "line 1: not valid JSON", "line 100: not valid JSON", "... and 50 more"]);
+    expect(read("").r.ok).toBe(true);
   });
 });

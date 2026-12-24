@@ -129,3 +129,26 @@ export function canonicalRisk(risk: RiskState): unknown {
     lastTradePrice: risk.lastTradePrice ?? null,
   };
 }
+
+type Limit = number | null;
+type Canonical = {
+  config: [collar: Limit, qty: Limit, position: Limit, overrides: [ParticipantId, qty: Limit, position: Limit][]];
+  positions: [ParticipantId, number][];
+  lastTradePrice: Price | null;
+};
+
+/** Inverse of canonicalRisk (for snapshots). */
+export function riskFromCanonical(c: unknown): RiskState {
+  const { config, positions, lastTradePrice } = c as Canonical;
+  const [collarTicks, maxOrderQty, maxAbsPosition, overrides] = config;
+  const limits = (q: Limit, a: Limit): RiskLimits => ({ ...(q === null ? {} : { maxOrderQty: q }), ...(a === null ? {} : { maxAbsPosition: a }) });
+  return {
+    config: {
+      ...(collarTicks === null ? {} : { collarTicks }),
+      ...limits(maxOrderQty, maxAbsPosition),
+      ...(overrides.length === 0 ? {} : { overrides: overrides.map(([participant, q, a]) => ({ participant, ...limits(q, a) })) }),
+    },
+    positions: new Map(positions),
+    lastTradePrice: lastTradePrice ?? undefined,
+  };
+}

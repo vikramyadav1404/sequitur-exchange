@@ -447,13 +447,13 @@ export class OrderBook implements Book {
   }): OrderBook {
     const book = new OrderBook();
     for (const [id, who] of parts.owners) book.usedIds.add(id, who);
-    for (const l of parts.levels) {
-      for (const o of l.orders) {
-        const state = resize(resting(o.qty), o.qty, parts.filled.get(o.orderId) ?? 0);
-        book.addResting(o.orderId, o.participant, l.side, l.price, state, o.postOnly ? true : undefined);
-      }
-    }
+    for (const l of parts.levels) for (const o of l.orders) book.restoreOrder(l.side, l.price, o, parts.filled.get(o.orderId) ?? 0);
     return book;
+  }
+
+  /** Put one saved order behind the others at its price. Its id has to be reserved. */
+  restoreOrder(side: Side, price: Price, o: { orderId: OrderId; qty: number; participant: ParticipantId; postOnly: boolean }, filled: number): void {
+    this.addResting(o.orderId, o.participant, side, price, resize(resting(o.qty as Qty), o.qty, filled), o.postOnly ? true : undefined);
   }
 
   /** Every used id with its participant, sorted by id (saved in snapshots so `ownerOf` survives a restore). */

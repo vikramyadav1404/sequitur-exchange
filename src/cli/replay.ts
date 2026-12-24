@@ -5,9 +5,8 @@
 //   node dist/cli/replay.js <log> --verify <checkpoints> [--every <n>]   compare hashes, report first mismatch
 
 import { renderBook } from "../book/render.js";
-import { projectPositions, showPosition } from "../projection/positions.js";
-import { readLog } from "../log/eventLog.js";
-import { firstMismatch, replay, stateHash, type Checkpoint } from "../replay/replay.js";
+import { PositionProjection, showPosition } from "../projection/positions.js";
+import { CheckpointTracker, firstMismatch, replayFile, stateHash, type Checkpoint } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { fail, intFlag, outputFile, parseArgs } from "./args.js";
 
@@ -19,35 +18,42 @@ if (logPath === undefined || args.positional.length > 1) {
 
 const until = intFlag(args, "until");
 const every = intFlag(args, "every") ?? 100;
-let result;
+const out = args.flags.get("checkpoints-out");
+const verifyPath = args.flags.get("verify");
+// A state hash goes over every id that was ever used, so checkpoints are only made if somebody wants them.
+const tracker = out === undefined && verifyPath === undefined ? undefined : new CheckpointTracker(every);
+const positions = new PositionProjection(); // and PnL (D35), rebuilt from the log and the replay's outputs alone
+let state;
 try {
-  result = replay(logPath, { checkpointEvery: every, ...(until === undefined ? {} : { until }) });
+  state = replayFile(
+    logPath,
+    (event, outputs, now) => {
+      positions.apply(event, outputs);
+      tracker?.observe(now);
+    },
+    until,
+  );
 } catch (e) {
   fail(e instanceof Error ? e.message : String(e));
 }
+const checkpoints = tracker?.checkpoints ?? [];
 
-console.log(renderBook(result.state.book.snapshot()));
-console.log(`lastSeq:   ${result.state.lastSeq}`);
-console.log(`stateHash: ${stateHash(result.state)}`);
-// Positions and PnL (D35), rebuilt from the log and the replay's outputs alone.
-const events = readLog(logPath);
-if (events.ok) {
-  const rows = projectPositions(events.value.slice(0, result.outputs.length), result.outputs);
-  console.log(`positions: ${rows.length === 0 ? "none" : ""}`);
-  for (const r of rows) console.log(`  ${showPosition(r)}`);
-}
+console.log(renderBook(state.book.snapshot()));
+console.log(`lastSeq:   ${state.lastSeq}`);
+console.log(`stateHash: ${stateHash(state)}`);
+const rows = positions.report();
+console.log(`positions: ${rows.length === 0 ? "none" : ""}`);
+for (const r of rows) console.log(`  ${showPosition(r)}`);
 
-const out = args.flags.get("checkpoints-out");
 if (out !== undefined) {
   nodeFs.create(outputFile(out));
-  nodeFs.append(out, result.checkpoints.map((c) => JSON.stringify(c) + "\n").join(""));
-  console.log(`wrote ${result.checkpoints.length} checkpoint(s) to ${out}`);
+  nodeFs.append(out, checkpoints.map((c) => JSON.stringify(c) + "\n").join(""));
+  console.log(`wrote ${checkpoints.length} checkpoint(s) to ${out}`);
 }
 
-const verifyPath = args.flags.get("verify");
 if (verifyPath !== undefined) {
   const expected = readCheckpoints(verifyPath);
-  const problem = firstMismatch(expected, result.checkpoints);
+  const problem = firstMismatch(expected, checkpoints);
   if (problem !== undefined) {
     console.log(`VERIFY FAILED at ${problem}`);
     process.exit(1);

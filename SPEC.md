@@ -157,6 +157,10 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D40 | Recovery goes through the log once and never asks for more than one piece of it at a time (D66) | `test/storage/streaming.test.ts` > "is enough with a good snapshot or without one, and never asks for more than one piece" |
 | D41 | A line of the log is as long as it wants to be, up to the longest string; a longer one, or zeros, is passed over without having it in memory (D66) | `test/storage/logFile.test.ts` > "does not hold a long line of zeros in memory, and finds what comes after it" |
 | D42 | If the engine can't handle a good record, recovery names it and changes no file, also if a loss is accepted (D66) | `test/storage/streaming.test.ts` > "is an error of the program that names the event, and no file is changed, also if a loss is accepted" |
+| D43 | With `snapshotGrowth` all snapshots together stay in proportion to the newest one (D69) | `test/storage/growth.test.ts` > "all snapshots together stay in proportion to the last one" |
+| D44 | A mark that is ahead of the log shows that events are gone, like a snapshot (D63, D69) | `test/storage/growth.test.ts` > "shows that the end of the log is gone, as a snapshot does, and nothing is changed" |
+| D45 | The format for large states holds everything that the usual one holds, and is only used if every byte is as it was written (D69) | `test/storage/growth.test.ts` > "holds everything that the usual one holds, for every phase, limit and kind of order" |
+| D46 | A program that only looks at a log reads the same events and names the same bad lines as before, one event at a time (property) (D66) | `test/storage/logFile.test.ts` > "says the same as readLog about good and bad logs, with the same line numbers, but gives one event at a time" |
 
 ## Simulation rules (D48)
 
@@ -176,6 +180,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | S12 | The simulator finds a damaged log that is opened without a word (D63) | `test/sim/simulator.test.ts` > "a damaged log that is opened without a word (BUG_DIARY B14), wherever the damage is" |
 | S13 | It finds a refusal without a reason, and one that changes a file (D63) | `test/sim/simulator.test.ts` > "a log that is refused although nothing has damaged it" |
 | S14 | It finds an end that was cut off and not kept (D63) | `test/sim/simulator.test.ts` > "an end that is cut off and not kept, or kept under a name that a power cut takes away" |
+| S15 | All of this also holds with marks between the snapshots and with snapshots in lines (property) (D69) | `test/sim/sim.prop.test.ts` > "the same with marks between the snapshots and with snapshots in lines (D69)" |
 
 ## Real market data rules (LOBSTER, D52, D53, D56)
 

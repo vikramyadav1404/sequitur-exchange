@@ -25,6 +25,9 @@ export type SimPlan = {
   readonly seed: number;
   readonly durability: Durability;
   readonly snapshotEvery: number | undefined;
+  /** As in DurableOptions (D69). A plan from a seed has none of these; `growing` adds them. */
+  readonly snapshotGrowth?: number;
+  readonly largeSnapshots?: number;
   readonly steps: readonly SimStep[];
 };
 
@@ -69,9 +72,12 @@ export function planFor(seed: number, count: number = DEFAULT_STEPS): SimPlan {
   return { seed, durability, snapshotEvery, steps: Array.from({ length: count }, () => step(rand.weighted(kinds))) };
 }
 
+/** The same plan with marks between the snapshots, and with every snapshot in the format for large states (D69). */
+export const growing = (plan: SimPlan): SimPlan => ({ ...plan, snapshotGrowth: 0.5, largeSnapshots: 0 });
+
 /** The part of a plan that is not a step. */
-export function showSettings({ durability: d, snapshotEvery }: SimPlan): string {
-  return `durability ${d.kind === "batch" ? `batch:${d.every}` : d.kind}, ${snapshotEvery === undefined ? "no periodic snapshots" : `a snapshot every ${snapshotEvery} event(s)`}`;
+export function showSettings({ durability: d, snapshotEvery, snapshotGrowth }: SimPlan): string {
+  return `durability ${d.kind === "batch" ? `batch:${d.every}` : d.kind}, ${snapshotEvery === undefined ? "no periodic snapshots" : `a snapshot ${snapshotGrowth === undefined ? "" : "or a mark "}every ${snapshotEvery} event(s)`}`;
 }
 
 export function showStep(s: SimStep): string {

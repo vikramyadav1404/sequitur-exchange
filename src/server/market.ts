@@ -70,6 +70,7 @@ export type MarketOptions = {
   readonly makeKey: () => string; // a random text, for a new market
   readonly durability?: Durability; // default: every event is on the disk before it is answered
   readonly snapshotEvery?: number;
+  readonly snapshotGrowth?: number; // D69
 };
 
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
@@ -110,14 +111,14 @@ export class Market {
 
   /** Recover the market in `dir`, or start a new one there. */
   static open(o: MarketOptions): Market {
-    const { durability = { kind: "per-event" }, snapshotEvery = 1000 } = o;
+    const { durability = { kind: "per-event" }, snapshotEvery = 1000, snapshotGrowth = 0.25 } = o;
     const history = new History(o.fs, joinPath(o.dir, LOG_NAME));
     const commands = new Commands();
     const each = (event: SequencedEvent, line: string): void => {
       history.add(line);
       commands.add(event);
     };
-    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, each });
+    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, each });
     const market = new Market(exchange, new Names(loadKey(o.fs, o.dir, o.makeKey)), o.clock, history, commands);
     if (market.last() === 0) market.submit(HOUSE.maker, LIMITS, true);
     return market;
@@ -307,6 +308,6 @@ export class Market {
   close(): void {
     this.closed = true;
     this.wakeAll();
-    this.exchange.snapshot();
+    if (!this.exchange.hasSnapshot()) this.exchange.snapshot();
   }
 }

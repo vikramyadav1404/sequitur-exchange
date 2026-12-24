@@ -849,6 +849,8 @@ all of it at once.
 - **The end that is kept** (`log.cut-*`) is copied and compared in pieces, too. That the log has not changed in the meantime is seen
   by a checksum over its end, before and after.
 - `Recovered.events` reads the log again when somebody asks for it. It is for tests and short logs.
+- **`replay` and `feed`** go through the log in the same way (`readEvents`). They only look at it, so they still list every bad line.
+  `replay` computes checkpoints only if they are asked for with `--checkpoints-out` or `--verify`.
 
 | Rejected | Why |
 |---|---|
@@ -893,3 +895,27 @@ that every growth of the Map copied all of it at once, and the state hash went o
 | Refuse ids below the highest one instead of remembering them all | a rule for the ids of clients that did not exist: old logs would get other results |
 | Forget the ids of old orders | the same, and the log of an order would no longer say what happens to a second one with its id |
 | A hash that only takes in what has changed | another state hash (D15): all saved checkpoints would be wrong, and the OCaml engine would need the same |
+
+## D69 - Snapshots follow the growth of the log, and a large one is written in lines (extends D40 and D63)
+The server wrote a snapshot after every thousandth event and never deletes one. Each has every id that was ever used. So all of them
+together grew with the square of the log, and so did the time that the market stood still for them. And a snapshot was one
+JSON object: to write it, the whole of it had to be in memory more than once, and as one string.
+- **When**: with `snapshotGrowth` (the server uses 0.25) one is written when the log is longer by that share than at the last
+  one. All snapshots together are then a fixed multiple of the newest one, and the engine has to replay at most that share of the log
+  after a crash. Without the option nothing changes.
+- **The mark**: a snapshot also shows that the log had at least so many events, which is how a start notices that the end of the log is
+  gone (D63). That must not become rarer. So where there would have been a snapshot, there is a mark at least: an empty file
+  `log.mark-<seq>`, renamed at every step. The log is flushed first, as before a snapshot. A mark that is ahead of the
+  log is damage, exactly like a snapshot that is, and after an accepted loss it gets the same `.stale`.
+- **How**: from about 65,000 ids and orders on the format is v2 (`src/storage/largeSnapshot.ts`): one JSON value per line, so it is
+  written and read in pieces. It has the same content, the same state hash, and a SHA-256 over all lines at the end. Smaller states
+  are written as before, and both formats are read. An older version of this program can't read v2: it says so and replays the log
+  instead, with the same result.
+- The event log is not touched by any of this.
+
+| Rejected | Why |
+|---|---|
+| Delete old snapshots | nothing in a market's directory is ever deleted by the program; and with this there is no need |
+| Only the mark's content instead of its name | a file with content can be damaged by itself; a name is there or not, and renaming it is one step |
+| Write snapshots in a second thread | the state would have to be copied for it first, which is what takes the memory |
+| A binary format | smaller, but nobody can look into it |

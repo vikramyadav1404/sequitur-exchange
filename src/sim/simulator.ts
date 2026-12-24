@@ -10,7 +10,7 @@
 // - what a restart cuts off the log is in a file next to it, and a power cut can't take it away;
 // - k is never less than promised: no acknowledged event is lost with per-event, at most the last N-1
 //   with batch:N, and none under any policy when only the process died;
-// - after a power cut no snapshot is ahead of the log;
+// - after a power cut no snapshot and no mark is ahead of the log;
 // - a failed fsync stops the exchange, and it stays stopped until a restart.
 // An exception that the simulator did not cause is a failure too.
 
@@ -20,7 +20,7 @@ import { encodeEvent } from "../log/eventLog.js";
 import { replayEvents, stateHash } from "../replay/replay.js";
 import { joinPath } from "../storage/fs.js";
 import { CUT_PREFIX, DamagedLogError, LOG_NAME } from "../storage/recovery.js";
-import { listSnapshots, snapshotName } from "../storage/snapshot.js";
+import { eventsOf, listMarks, listSnapshots, snapshotName } from "../storage/snapshot.js";
 import { assertNever, type EngineCommand, type SeqNo, type SequencedEvent } from "../domain/types.js";
 import { showStep, type SimPlan, type SimStep } from "./plan.js";
 import { SimFileSystem } from "./simFs.js";
@@ -176,7 +176,7 @@ class Run {
     this.promised = Math.min(this.promised, this.survivesPowerCut());
     const good = this.goodRecords();
     this.note(`${good} of ${this.records.length} records are on the disk`);
-    const ahead = listSnapshots(this.fs, DIR).find((name) => name > snapshotName(good));
+    const ahead = this.ahead(good);
     if (ahead !== undefined && this.damagedFrom === Infinity) throw new Violation(`${ahead} is ahead of the log, which holds ${good} records`);
   }
 
@@ -225,9 +225,9 @@ class Run {
 
   /** Open the exchange. A damaged log has to be refused; then somebody accepts the loss. Undefined if an fsync failed. */
   private start(damaged: boolean): DurableExchange | undefined {
-    const { durability, snapshotEvery } = this.plan;
+    const { durability, snapshotEvery, snapshotGrowth, largeSnapshots } = this.plan;
     const open = (acceptLoss: boolean) =>
-      this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery, acceptLoss }));
+      this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery, snapshotGrowth, largeSnapshots, acceptLoss }));
     const files = () => JSON.stringify(this.fs.list(DIR).map((name) => [name, this.fs.read(joinPath(DIR, name))]));
     const before = files();
     try {
@@ -327,17 +327,22 @@ class Run {
   }
 
   /**
-   * Is something wrong behind the good records that no crash can leave there? There is a snapshot ahead of them, or the next
+   * Is something wrong behind the good records that no crash can leave there? There is a snapshot or a mark ahead of them, or the next
    * record has its full length but another text. (If its newline is damaged and its text, too, it can't be told from a write
    * that was not finished, so then either answer is right.)
    */
   private isDamaged(good: number): boolean {
-    if (listSnapshots(this.fs, DIR).some((name) => name > snapshotName(good))) return true;
+    if (this.ahead(good) !== undefined) return true;
     const record = this.records[good];
     if (record === undefined) return false;
     const end = record.length - 1;
     const rest = (this.fs.read(LOG) ?? "").slice(this.records.slice(0, good).join("").length);
     return rest.length > end && (rest[end] === "\n" || rest.startsWith(record.slice(0, end)));
+  }
+
+  /** A snapshot or a mark that tells of more than `good` events. */
+  private ahead(good: number): string | undefined {
+    return [...listSnapshots(this.fs, DIR), ...listMarks(this.fs, DIR)].find((name) => eventsOf(name) > good);
   }
 
   /** Index of the record that holds character `at` of the log (the log never holds more than the records). */

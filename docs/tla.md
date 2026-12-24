@@ -31,6 +31,10 @@ different histories, and that is exactly what one of the bugs was about (BUG_DIA
 | `state`, `pending` | `DurableExchange.state`, `FileLogWriter.sinceSync` |
 | `next`, `acked`, `flushed`, `promise`, `hit`, `gone`, `faults` | only for the invariants and the bounds; the exchange does not have them |
 
+A mark (D69) is a snapshot without a state: it is written after the same flush, and only the question if it is ahead of the log is
+asked about it. So for the model it is one of `snaps`, and has no steps of its own. The simulator runs the real code with marks
+(`npm run sim -- --growing`).
+
 A record in the log is good or not (does its checksum fit?), and whole or not (was it written to its end?). A crash can leave one
 that is neither at the end of the log. Damage hits a record that was whole.
 

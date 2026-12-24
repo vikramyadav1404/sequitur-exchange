@@ -1,6 +1,6 @@
 // SNAPSHOTS (D40): the engine state written to a file, so recovery does not replay the whole log.
 //
-// File `snap-<lastSeq, 12 digits>.json`, one JSON object:
+// File `snap-<lastSeq, 12 digits>.json`, one JSON object (a large state is written in another way: src/storage/largeSnapshot.ts, D69):
 //   {"v":1,"lastSeq":N,"hash":"<sha256 of state>","state":"<canonical state JSON text>",
 //    "owners":[[id,participant],...],"filled":[[id,lots],...],"detailsHash":"<sha256 of [owners,filled]>",
 //    "log":"<checksum over the log's records 1 to lastSeq>"}
@@ -17,7 +17,7 @@ import { phaseFromCanonical } from "../auction/phase.js";
 import { OrderBook } from "../book/orderBook.js";
 import type { EngineState } from "../engine/engine.js";
 import { canonicalState, stateHash } from "../replay/replay.js";
-import type { RiskState } from "../risk/riskGate.js";
+import { riskFromCanonical } from "../risk/riskGate.js";
 import {
   err,
   ok,
@@ -25,11 +25,11 @@ import {
   type ParticipantId,
   type Price,
   type Result,
-  type RiskConfig,
   type SeqNo,
   type Side,
 } from "../domain/types.js";
-import { writeWhole, type FileSystem } from "./fs.js";
+import { joinPath, writeWhole, type FileSystem } from "./fs.js";
+import { isLargeSnapshot, largeSnapshot, readLargeSnapshot } from "./largeSnapshot.js";
 import { createHash } from "node:crypto";
 
 const NAME = /^snap-(\d{12})\.json$/;
@@ -57,13 +57,37 @@ export function encodeSnapshot(state: EngineState, logSum?: string): string {
   });
 }
 
+/** From so many ids and resting orders on a snapshot is written in lines (D69). */
+export const LARGE = 1 << 16;
+
 /** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
-export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string): string {
+export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string, large = LARGE): string {
   const name = snapshotName(state.lastSeq);
   writeWhole(fs, dir, name, (tmp) => {
     fs.create(tmp);
-    fs.append(tmp, encodeSnapshot(state, logSum));
+    if (state.book.idCount() + state.book.restingCount() < large) fs.append(tmp, encodeSnapshot(state, logSum));
+    else largeSnapshot(state, logSum, (piece) => fs.append(tmp, piece));
   });
+  return name;
+}
+
+// A MARK (D69) says that the log had at least so many events, and nothing else: an empty file whose name has the number of the last
+// one. Between two snapshots it shows if the end of the log is gone, as a snapshot would.
+const MARK = /^log\.mark-(\d{12})$/;
+export const markName = (lastSeq: number): string => `log.mark-${String(lastSeq).padStart(12, "0")}`;
+
+/** The marks in `dir`. There is only one, unless somebody has put a file there. */
+export const listMarks = (fs: FileSystem, dir: string): string[] => fs.list(dir).filter((n) => MARK.test(n));
+
+/** The number of events that a snapshot or a mark tells of, from its name. */
+export const eventsOf = (name: string): number => Number((MARK.exec(name) ?? NAME.exec(name))?.[1]);
+
+/** Move the mark `old` to `lastSeq`, or make one if there is none. The log has to be durable up to there. */
+export function writeMark(fs: FileSystem, dir: string, lastSeq: number, old: string | undefined): string {
+  const name = markName(lastSeq);
+  if (old === undefined) fs.create(joinPath(dir, name));
+  else fs.rename(joinPath(dir, old), joinPath(dir, name));
+  fs.fsyncDir(dir);
   return name;
 }
 
@@ -81,7 +105,7 @@ type Canonical = {
   bids: [number, (string | number)[][]][];
   asks: [number, (string | number)[][]][];
   usedIds: number[];
-  risk: { config: [number | null, number | null, number | null, [string, number | null, number | null][]]; positions: [string, number][]; lastTradePrice: number | null };
+  risk: unknown;
   phase: unknown;
 };
 
@@ -91,11 +115,13 @@ export type SavedState = { readonly state: EngineState; readonly log: string | u
 /** Read and check a snapshot file. Any problem is an error, never a throw. */
 export function readSnapshot(fs: FileSystem, path: string): Result<SavedState> {
   try {
+    const large = fs.reading(path, (file) => (isLargeSnapshot(file) ? readLargeSnapshot(file) : undefined));
+    if (large !== undefined) return large;
     const text = fs.read(path) ?? "";
     const state = decodeSnapshot(text);
     return state.ok ? ok({ state: state.value, log: /,"log":"([0-9a-f]{8})"\}$/.exec(text)?.[1] }) : state;
   } catch (e) {
-    return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`); // for example, it is too long for one text
+    return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -121,26 +147,7 @@ export function decodeSnapshot(text: string, sumAt: (lastSeq: number) => string 
         orders: orders.map((o) => ({ orderId: o[0] as OrderId, qty: o[1] as number, participant: o[2] as ParticipantId, postOnly: o[3] === "postOnly" })),
       }));
     const book = OrderBook.restore({ levels: [...levels("Buy", c.bids), ...levels("Sell", c.asks)], owners, filled });
-    const [collarTicks, maxOrderQty, maxAbsPosition, overrides] = c.risk.config;
-    const config: RiskConfig = {
-      ...(collarTicks === null ? {} : { collarTicks }),
-      ...(maxOrderQty === null ? {} : { maxOrderQty }),
-      ...(maxAbsPosition === null ? {} : { maxAbsPosition }),
-      ...(overrides.length === 0
-        ? {}
-        : {
-            overrides: overrides.map(([participant, q, a]) => ({
-              participant: participant as ParticipantId,
-              ...(q === null ? {} : { maxOrderQty: q }),
-              ...(a === null ? {} : { maxAbsPosition: a }),
-            })),
-          }),
-    };
-    const risk: RiskState = {
-      config,
-      positions: new Map(c.risk.positions.map(([p, n]) => [p as ParticipantId, n])),
-      lastTradePrice: c.risk.lastTradePrice === null ? undefined : (c.risk.lastTradePrice as Price),
-    };
+    const risk = riskFromCanonical(c.risk);
     const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase) };
     // The rebuilt state must hash to the same values, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");

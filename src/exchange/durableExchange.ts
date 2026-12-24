@@ -6,16 +6,25 @@ import { FileLogWriter, type Durability } from "../log/eventLog.js";
 import { Sequencer, type Clock } from "../sequencer/sequencer.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, recover, type Recovered, type RecoverOptions } from "../storage/recovery.js";
-import { writeSnapshot } from "../storage/snapshot.js";
+import { LARGE, listMarks, writeMark, writeSnapshot } from "../storage/snapshot.js";
 import type { EngineCommand, Output, Ref, SequencedEvent } from "../domain/types.js";
 
 export type DurableOptions = RecoverOptions & {
   readonly durability: Durability;
   readonly snapshotEvery?: number; // write a snapshot after every N-th event; absent = never
+  /**
+   * With this, only if the log has grown by this share since the last one (0.25: by a quarter), and otherwise a mark (D69). A
+   * snapshot holds everything that the market can't forget, so with a fixed interval all of them together would grow with the
+   * square of the log.
+   */
+  readonly snapshotGrowth?: number;
+  readonly largeSnapshots?: number; // from so many ids and orders on a snapshot is written in lines; default LARGE
 };
 
 export class DurableExchange {
   private stopped = false;
+  private mark: string | undefined;
+  private lastSnapshot: number; // the event of the newest one that is good; 0 if there is none
 
   private constructor(
     private state: EngineState,
@@ -25,7 +34,10 @@ export class DurableExchange {
     private readonly sequencer: Sequencer,
     private readonly opts: DurableOptions,
     readonly recovered: Recovered,
-  ) {}
+  ) {
+    this.mark = listMarks(fs, dir)[0];
+    this.lastSnapshot = recovered.from === "empty" ? 0 : recovered.state.lastSeq - recovered.replayed;
+  }
 
   /**
    * Recover whatever is in `dir` (an empty dir is fine), then accept new commands after it. Throws, and changes nothing, if
@@ -50,8 +62,11 @@ export class DurableExchange {
       const event = this.sequencer.sequence(command, ref);
       const r = stepInPlace(this.state, event);
       this.state = r.state;
-      const every = this.opts.snapshotEvery;
-      if (every !== undefined && event.seq % every === 0) this.snapshot();
+      const { snapshotEvery: every, snapshotGrowth: growth = 0 } = this.opts;
+      if (every !== undefined && event.seq % every === 0) {
+        if (event.seq >= this.lastSnapshot * (1 + growth)) this.snapshot();
+        else this.moveMark();
+      }
       return { event, outputs: r.outputs };
     });
   }
@@ -60,8 +75,20 @@ export class DurableExchange {
   snapshot(): string {
     return this.unlessStopped(() => {
       this.writer.flush(); // a snapshot must never be ahead of the durable log
-      return writeSnapshot(this.fs, this.dir, this.state, this.writer.sum());
+      const name = writeSnapshot(this.fs, this.dir, this.state, this.writer.sum(), this.opts.largeSnapshots ?? LARGE);
+      this.lastSnapshot = this.state.lastSeq;
+      return name;
     });
+  }
+
+  /** Is there a good snapshot of the current state? */
+  hasSnapshot(): boolean {
+    return this.lastSnapshot === this.state.lastSeq;
+  }
+
+  private moveMark(): void {
+    this.writer.flush(); // it says how long the durable log is
+    this.mark = writeMark(this.fs, this.dir, this.state.lastSeq, this.mark);
   }
 
   /** fsync whatever the batch policy has not synced yet. */

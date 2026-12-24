@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { canonicalPhase } from "../auction/phase.js";
 import { canonicalRisk } from "../risk/riskGate.js";
 import { initialState, stepInPlace, type EngineState } from "../engine/engine.js";
-import { readLog } from "../log/eventLog.js";
+import { readEvents } from "../storage/logFile.js";
 import type { Output, Price, SeqNo, SequencedEvent, Side } from "../domain/types.js";
 
 export type Checkpoint = { readonly seq: SeqNo; readonly stateHash: string };
@@ -101,11 +101,29 @@ export function replayEvents(events: readonly SequencedEvent[], opts: ReplayOpti
   return { state, checkpoints: tracker.checkpoints, outputs };
 }
 
-/** Read a log file and replay it. Throws with line numbers if the log has bad lines. */
+/** Replay a log file of any length (D66): `each` gets every event with its outputs. Throws with line numbers if the log has bad lines. */
+export function replayFile(logPath: string, each: (event: SequencedEvent, outputs: Output[], state: EngineState) => void, until = Infinity): EngineState {
+  let state = initialState();
+  const read = readEvents(logPath, (event) => {
+    if (event.seq > until) return true; // the rest of the log is still checked
+    const r = stepInPlace(state, event);
+    state = r.state;
+    each(event, r.outputs, state);
+    return true;
+  });
+  if (!read.ok) throw new Error(`bad log ${logPath}:\n${read.error.join("\n")}`);
+  return state;
+}
+
+/** The same with everything that `replayEvents` gives. For short logs. */
 export function replay(logPath: string, opts: ReplayOptions = {}): ReplayResult {
-  const events = readLog(logPath);
-  if (!events.ok) throw new Error(`bad log ${logPath}:\n${events.error.join("\n")}`);
-  return replayEvents(events.value, opts);
+  const tracker = new CheckpointTracker(opts.checkpointEvery ?? 100);
+  const outputs: Output[][] = [];
+  const each = (_event: SequencedEvent, out: Output[], state: EngineState): void => {
+    outputs.push(out);
+    tracker.observe(state);
+  };
+  return { state: replayFile(logPath, each, opts.until), checkpoints: tracker.checkpoints, outputs };
 }
 
 /** Compare expected checkpoints with actual ones. Returns the first problem, or undefined if all match. */

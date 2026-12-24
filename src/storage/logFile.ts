@@ -5,9 +5,10 @@
 // turned into text after that.
 
 import { crcOfBytes } from "../log/crc32.js";
-import { LogScan } from "../log/eventLog.js";
-import type { SequencedEvent } from "../domain/types.js";
-import type { OpenFile } from "./fs.js";
+import { LogScan, parseEventLine } from "../log/eventLog.js";
+import { err, ok, type Result, type SequencedEvent } from "../domain/types.js";
+import type { FileSystem, OpenFile } from "./fs.js";
+import { nodeFs } from "./nodeFs.js";
 
 /** So many bytes are read at once. */
 export const PIECE = 1 << 20;
@@ -70,6 +71,53 @@ export function scanFile(file: OpenFile, each: (event: SequencedEvent, line: str
   const scan = new LogScan(each);
   if (eachLine(file, 0, (line) => scan.take(line), piece)) scan.takeRest();
   return scan;
+}
+
+/** At most so many problems of one log are listed. */
+const MOST_PROBLEMS = 100;
+
+/**
+ * Give every event of a log to `visit`, until it returns false. For programs that only look at a log, so they do not stop at the
+ * first problem but list all of them (`readLog` does the same for a short log). After a problem `visit` gets no more events.
+ */
+export function readEvents(path: string, visit: (event: SequencedEvent) => boolean, fs: FileSystem = nodeFs): Result<void, string[]> {
+  const problems: string[] = [];
+  let more = 0; // problems that are not in the list
+  const problem = (text: string): void => void (problems.length < MOST_PROBLEMS ? problems.push(text) : more++);
+  let lineNo = 0;
+  let blank = false; // the line before this one is empty; only the last one may be
+  const found = fs.reading(path, (file) => {
+    eachLine(withNewline(file), 0, (line) => {
+      if (blank) problem(`line ${lineNo}: empty line`);
+      lineNo++;
+      blank = line?.trim() === "";
+      if (blank) return true;
+      const r = line === undefined ? err("not a record, and too long to be read") : parseEventLine(line);
+      if (!r.ok) problem(`line ${lineNo}: ${r.error}`);
+      return !r.ok || problems.length > 0 || visit(r.value);
+    });
+    return file.size > 0 && file.read(file.size - 1, file.size)[0] === NEWLINE;
+  });
+  if (found === undefined) return err([`no such file: ${path}`]);
+  if (blank && found) problem(`line ${lineNo}: empty line`);
+  return problems.length === 0 ? ok(undefined) : err(more === 0 ? problems : [...problems, `... and ${more} more`]);
+}
+
+/** The file with a newline at its end, if it has none. */
+function withNewline(file: OpenFile): OpenFile {
+  const { size } = file;
+  if (size === 0 || file.read(size - 1, size)[0] === NEWLINE) return file;
+  return {
+    size: size + 1,
+    read: (from, to) => {
+      const bytes = file.read(from, Math.min(to, size));
+      if (to <= size) return bytes;
+      const more = new Uint8Array(bytes.length + 1);
+      more.set(bytes);
+      more[bytes.length] = NEWLINE;
+      return more;
+    },
+  };
 }
 
 /** A checksum over everything from byte `from` on. */

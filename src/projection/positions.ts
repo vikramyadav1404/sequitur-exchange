@@ -9,8 +9,9 @@
 //                    (p1 - p0) x q for a long lot and (p0 - p1) x q for a short lot.
 // FIFO keeps realised PnL an integer; average-cost accounting would make it a fraction.
 
+import { Owners } from "../book/owners.js";
 import { commandSide } from "../domain/aggressor.js";
-import type { OrderId, Output, ParticipantId, SequencedEvent, Side } from "../domain/types.js";
+import type { Output, ParticipantId, SequencedEvent, Side } from "../domain/types.js";
 
 type Lot = { readonly price: number; qty: number }; // qty > 0; the direction is the position's sign
 
@@ -26,13 +27,13 @@ export type PositionReport = {
 const gcd = (a: number, b: number): number => (b === 0 ? Math.abs(a) : gcd(b, a % b));
 
 export class PositionProjection {
-  private readonly owners = new Map<OrderId, ParticipantId>(); // every accepted order id -> participant
+  private readonly owners = new Owners(); // every accepted order id -> participant
   private readonly accounts = new Map<ParticipantId, Account>();
 
   /** Fold in one event and the outputs the engine gave for it. */
   apply(event: SequencedEvent, outputs: readonly Output[]): void {
     const cmd = event.command;
-    if ("participant" in cmd && outputs[0]?.type === "Accepted") this.owners.set(cmd.orderId, cmd.participant);
+    if ("participant" in cmd && outputs[0]?.type === "Accepted") this.owners.add(cmd.orderId, cmd.participant);
     const cmdSide = commandSide(cmd, outputs);
     for (const o of outputs) {
       if (o.type !== "Fill") continue;

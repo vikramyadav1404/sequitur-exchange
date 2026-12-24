@@ -9,10 +9,11 @@ market does not open, and what the code takes for granted about the operating sy
 | File | What it is | May it be deleted? |
 |---|---|---|
 | `log.ndjson` | the event log, the truth about the market | never |
-| `snap-<seq>.json` | the state after event `<seq>`, to start faster | yes, while nothing has the market open; the start then replays more |
+| `snap-<seq>.json` | the state after event `<seq>`, to start faster; a large one is written in lines (D69) | yes, while nothing has the market open; the start then replays more |
+| `log.mark-<seq>` | empty; its name says that the log had at least `<seq>` events | better not: it shows if the end of the log is gone |
 | `*.tmp`, `names.key.part` | a file that was not finished when the process ended | yes, while nothing has the market open |
 | `log.cut-<seq>` | what recovery has cut off the log; `<seq>` is the number of the first record in it | when nobody needs it any more |
-| `snap-<seq>.json.stale` | a snapshot that was ahead of the log when a loss was accepted | when nobody needs it any more |
+| `snap-<seq>.json.stale`, `log.mark-<seq>.stale` | a snapshot or a mark that was ahead of the log when a loss was accepted | when nobody needs it any more |
 | `market.lock` | the lock of the program that has the market open; it is always empty | no: see [the lock](#one-program-per-market) |
 | `names.key` | the key for the names of the traders | no: all traders would lose their names |
 
@@ -30,7 +31,7 @@ A second file of the same kind has a number in its name, for example `log.cut-00
 | a good record with the wrong number (one is missing, or there twice) | no | refused |
 | a record of a newer version, with the right checksum | - | refused (D59); accepting a loss does not help |
 
-And whatever the log looks like: if there is a snapshot that is ahead of it, or if it is gone and there is a snapshot, the market
+And whatever the log looks like: if there is a snapshot or a mark that is ahead of it, or if it is gone and there is one, the market
 is refused. A snapshot that can't be used, but is not ahead of the log, is named and left where it is, and an older one or the whole log
 is used instead.
 
@@ -41,7 +42,7 @@ Nothing has been changed, so there is no hurry.
 1. Copy the whole directory to another place first.
 2. Read the message. It says where the damage is, how many good records are behind it and which snapshot is still good.
 3. **Is there a good copy of the log**, for example a backup? Put it in the place of `log.ndjson`. It may be older than the
-   damaged one. Then the later events are missing, and the market is refused again as long as there is a snapshot of them; go on
+   damaged one. Then the later events are missing, and the market is refused again as long as there is a snapshot or a mark of them; go on
    with step 4. A snapshot from another history does no harm: it names the log that it belongs to, and is not used. One that an
    older version has written does not, so the start first makes sure that the log gives the same state.
 4. **If there is none**, `npm run recover -- <dir> --accept-loss` goes on after the last good record before the damage. All
@@ -93,8 +94,8 @@ as about SQLite, [fsync on Linux](https://man7.org/linux/man-pages/man2/fsync.2.
 ## What is not covered
 
 - **A disk that dies.** There is one copy. A backup has to be on another disk, and the design for three machines is not built (D62).
-- **A log that is gone, empty, or ends too early, before there is a snapshot that shows it.** The server writes a snapshot at every
-  normal stop and after every thousandth event. Until the first one a log without its end looks like a shorter market.
+- **A log that is gone, empty, or ends too early, before there is a snapshot or a mark that shows it.** The server writes a snapshot
+  at every normal stop, and one of the two after every thousandth event. Until the first one a log without its end looks like a shorter market.
 - **A sector at the very end of the log that is wiped**, if what is missing would fit into one record: it looks like an unfinished
   write, and is cut off with a note.
 - **An older version of this program.** It does not know `market.lock`. This version takes the old lock as well, so an older

@@ -3,7 +3,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { planFor, type SimStep } from "../../src/sim/plan.js";
+import { growing, planFor, type SimStep } from "../../src/sim/plan.js";
 import { shrink } from "../../src/sim/shrink.js";
 import { simulate } from "../../src/sim/simulator.js";
 
@@ -16,6 +16,16 @@ describe("simulation (properties)", { timeout: 600_000 }, () => {
       fc.property(seedArb, fc.integer({ min: 1, max: 300 }), (seed, steps) => {
         const { failure } = simulate(planFor(seed, steps));
         if (failure !== undefined) throw new Error(`step ${failure.step}: ${failure.reason}\nrun it again: npm run sim -- --seed ${seed} --steps ${steps} --trace`);
+      }),
+      runs(150),
+    );
+  });
+
+  it("the same with marks between the snapshots and with snapshots in lines (D69)", () => {
+    fc.assert(
+      fc.property(seedArb, fc.integer({ min: 1, max: 300 }), (seed, steps) => {
+        const { failure } = simulate(growing(planFor(seed, steps)));
+        if (failure !== undefined) throw new Error(`step ${failure.step}: ${failure.reason}\nrun it again: npm run sim -- --seed ${seed} --steps ${steps} --growing --trace`);
       }),
       runs(150),
     );

@@ -8,11 +8,11 @@
 //    A snapshot from an older version does not say to which log it belongs. Then the log has to give the same state.
 // 3. Look at what comes after the prefix. A crash can leave one write there that was not finished (src/storage/logEnd.ts). It is
 //    copied to a file of its own and then cut off, so that new appends continue from a clean end.
-//    Anything else is damage: records that were complete once, and maybe confirmed. So is a snapshot that is ahead of the log,
-//    because the log is always flushed first. Then recovery throws DamagedLogError and changes no file. Only somebody
+//    Anything else is damage: records that were complete once, and maybe confirmed. So is a snapshot or a mark (D69) that is
+//    ahead of the log, because the log is always flushed first. Then recovery throws DamagedLogError and changes no file. Only somebody
 //    who runs the market can decide to go on without these events (`acceptLoss`); what is cut off then is kept, too.
 // 4. fsync the log: some of what was just read may only be in the operating system's cache.
-// 5. After an accepted loss, set aside every snapshot beyond the prefix. The log will now grow along another history, and
+// 5. After an accepted loss, set aside every snapshot and mark beyond the prefix. The log will now grow along another history, and
 //    once it is long enough such a snapshot would look usable again.
 // So recovery never invents events and never destroys what it read: the result is always the state after some prefix of the
 // records in the log, all of it is durable, and nothing is left out without a word. A failed fsync is thrown (D39).
@@ -25,7 +25,7 @@ import type { SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import { checksum, eachLine, isText, sameBytes, scanFile } from "./logFile.js";
-import { encodeSnapshot, listSnapshots, readSnapshot, snapshotSeq, type SavedState } from "./snapshot.js";
+import { encodeSnapshot, eventsOf, listMarks, listSnapshots, readSnapshot, snapshotSeq, type SavedState } from "./snapshot.js";
 
 export const LOG_NAME = "log.ndjson";
 /** The name of a file with what was cut off the log begins with this; then comes the number of the first record in it. */
@@ -94,7 +94,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     );
   }
   const rest = (size ?? 0) - scan.validLength;
-  const ahead = snapshots.filter((name) => snapshotSeq(name) > good);
+  const ahead = [...snapshots, ...listMarks(fs, dir)].filter((name) => eventsOf(name) > good).sort((a, b) => eventsOf(b) - eventsOf(a));
   if (!acceptLoss && (ahead.length > 0 || !(rest === 0 || fs.reading(logPath, (file) => canBeUnfinished(file, scan.validLength))))) {
     throw new DamagedLogError(describeDamage(fs, dir, size === undefined ? undefined : scan, ahead));
   }
@@ -138,10 +138,10 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each 
     truncatedChars: rest,
     keptIn,
     logProblem: scan.stop,
-    skippedSnapshots: snapshots.flatMap((name) => {
-      const reason = ahead.includes(name) ? `lastSeq ${snapshotSeq(name)} is beyond the log (${good} events)` : why.get(name);
-      return reason === undefined ? [] : [`${name}: ${reason}`];
-    }),
+    skippedSnapshots: [
+      ...ahead.map((name) => `${name}: lastSeq ${eventsOf(name)} is beyond the log (${good} events)`),
+      ...snapshots.flatMap((name) => (ahead.includes(name) || !why.has(name) ? [] : [`${name}: ${why.get(name)}`])),
+    ],
   };
 }
 
@@ -232,7 +232,7 @@ function describeDamage(fs: FileSystem, dir: string, log: LogScan | undefined, a
   return [
     `${path} ${problem}. No file was changed.`,
     ...(behind === undefined ? [] : [`  Behind the damage there are ${behind.count} good record(s), number ${behind.first} to ${behind.last}.`]),
-    ...(newest === undefined ? [] : [`  ${newest} was written after event ${snapshotSeq(newest)}, so the log had at least that many.`]),
+    ...(newest === undefined ? [] : [`  ${newest} was written after event ${eventsOf(newest)}, so the log had at least that many.`]),
     ...(whole === undefined ? [] : [`  ${whole} is good and has the state after event ${snapshotSeq(whole)}.`]),
     `  A crash does not leave this behind. Events that were confirmed may be lost, so this is not for recovery to decide.`,
     `  - If you have a good copy of the log, put it back.`,
