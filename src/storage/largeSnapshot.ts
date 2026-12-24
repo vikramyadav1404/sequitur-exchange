@@ -1,7 +1,8 @@
 // SNAPSHOTS OF LARGE STATES (D69), format v2. The usual format (src/storage/snapshot.ts) is one JSON object: it has to be in memory as
 // a whole, more than once, and from some size on it can't be written at all. This one has the same content in lines, so it is
 // written and read piece by piece. Every line is JSON:
-//   {"v":2,"lastSeq":N,"hash":"<state hash>","log":"<checksum over the log's records 1 to lastSeq>","risk":...,"phase":...,"names":[...]}
+//   {"v":2,"lastSeq":N,"hash":"<state hash>","log":"<checksum over the log's records 1 to lastSeq>","rules":70,"risk":...,"phase":...,"names":[...]}
+//                                           `rules` is only there if somebody has asked for it (D73). Versions before that do not look at it
 //   {"ids":[step,owner,step,owner,...]}     every id that was ever used, in ascending order: how far it is from the one before, and
 //                                           whose it is, as a place in `names`
 //   {"Buy":[[price,id,qty,owner,filled,postOnly],...]}   the resting orders, best price first and oldest order first; postOnly is 0 or 1
@@ -25,7 +26,7 @@ const PER_LINE = 1000;
 const SIDES = ["Buy", "Sell"] as const;
 
 /** Give the file to `take`, piece by piece. */
-export function largeSnapshot(state: EngineState, logSum: string | undefined, take: (piece: string) => void): void {
+export function largeSnapshot(state: EngineState, logSum: string | undefined, take: (piece: string) => void, rules?: number): void {
   const hash = createHash("sha256");
   let piece = "";
   const give = (): void => {
@@ -53,7 +54,7 @@ export function largeSnapshot(state: EngineState, logSum: string | undefined, ta
   const { book, lastSeq, risk, phase } = state;
   const names = [...book.participants()];
   const owner = new Map(names.map((name, i) => [name, i]));
-  line({ v: 2, lastSeq, hash: stateHash(state), ...(logSum === undefined ? {} : { log: logSum }), risk: canonicalRisk(risk), phase: canonicalPhase(phase), names });
+  line({ v: 2, lastSeq, hash: stateHash(state), ...(logSum === undefined ? {} : { log: logSum }), ...(rules === undefined ? {} : { rules }), risk: canonicalRisk(risk), phase: canonicalPhase(phase), names });
   const ids = list<number>("ids", 2 * PER_LINE);
   let before = 0;
   book.eachId((id, who) => {
@@ -73,11 +74,14 @@ export function largeSnapshot(state: EngineState, logSum: string | undefined, ta
 
 export const isLargeSnapshot = (file: OpenFile): boolean => textOf(file.read(0, HEAD.length)) === HEAD;
 
-type Head = { lastSeq: SeqNo; hash: string; log?: string; risk: unknown; phase: unknown; names: ParticipantId[] };
+/** What a snapshot file has: the state, and the checksum of the log that it belongs to. Older versions did not write that. */
+export type SavedState = { readonly state: EngineState; readonly log: string | undefined; readonly rules: number | undefined };
+
+type Head = { lastSeq: SeqNo; hash: string; log?: string; rules?: number; risk: unknown; phase: unknown; names: ParticipantId[] };
 type Part = { ids?: number[]; end?: string } & { [side in Side]?: [Price, OrderId, Qty, number, number, 0 | 1][] };
 
 /** Read and check such a file. It is only used if every line is as it was written. */
-export function readLargeSnapshot(file: OpenFile): Result<{ readonly state: EngineState; readonly log: string | undefined }> {
+export function readLargeSnapshot(file: OpenFile): Result<SavedState> {
   const hash = createHash("sha256");
   const book = new OrderBook();
   let head: Head | undefined;
@@ -110,5 +114,5 @@ export function readLargeSnapshot(file: OpenFile): Result<{ readonly state: Engi
   if (hash.digest("hex") !== end) return err("the checksum at its end does not match");
   const state: EngineState = { book, lastSeq: head.lastSeq, risk: riskFromCanonical(head.risk), phase: phaseFromCanonical(head.phase) };
   if (stateHash(state) !== head.hash) return err("restored state hashes differently");
-  return ok({ state, log: head.log });
+  return ok({ state, log: head.log, rules: head.rules });
 }

@@ -29,7 +29,7 @@ import {
   type Side,
 } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem } from "./fs.js";
-import { isLargeSnapshot, largeSnapshot, readLargeSnapshot } from "./largeSnapshot.js";
+import { isLargeSnapshot, largeSnapshot, readLargeSnapshot, type SavedState } from "./largeSnapshot.js";
 import { createHash } from "node:crypto";
 
 const NAME = /^snap-(\d{12})\.json$/;
@@ -78,13 +78,22 @@ export function sameState(a: EngineState, b: EngineState): boolean {
 /** From so many ids and resting orders on a snapshot is written in lines (D69). */
 export const LARGE = 1 << 16;
 
-/** Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). */
-export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string, large = LARGE): string {
+/**
+ * The rules that this version answers by, as the number of the decision that has changed them last. A snapshot with it was made by a
+ * version with the same answers (D73).
+ */
+export const RULES = 70;
+
+/**
+ * Write a snapshot of `state` into `dir` safely (temp, fsync, rename, fsync dir). Errors are thrown (fatal). With `rules` it is
+ * written in lines, however small it is: only that format has a place for them.
+ */
+export function writeSnapshot(fs: FileSystem, dir: string, state: EngineState, logSum?: string, large = LARGE, rules?: number): string {
   const name = snapshotName(state.lastSeq);
   writeWhole(fs, dir, name, (tmp) => {
     fs.create(tmp);
-    if (state.book.idCount() + state.book.restingCount() < large) fs.append(tmp, encodeSnapshot(state, logSum));
-    else largeSnapshot(state, logSum, (piece) => fs.append(tmp, piece));
+    if (rules === undefined && state.book.idCount() + state.book.restingCount() < large) fs.append(tmp, encodeSnapshot(state, logSum));
+    else largeSnapshot(state, logSum, (piece) => fs.append(tmp, piece), rules);
   });
   return name;
 }
@@ -127,9 +136,6 @@ type Canonical = {
   phase: unknown;
 };
 
-/** What a snapshot file has: the state, and the checksum of the log that it belongs to. Older versions did not write that. */
-export type SavedState = { readonly state: EngineState; readonly log: string | undefined };
-
 /** Read and check a snapshot file. Any problem is an error, never a throw. */
 export function readSnapshot(fs: FileSystem, path: string): Result<SavedState> {
   try {
@@ -137,7 +143,7 @@ export function readSnapshot(fs: FileSystem, path: string): Result<SavedState> {
     if (large !== undefined) return large;
     const text = fs.read(path) ?? "";
     const state = decodeSnapshot(text);
-    return state.ok ? ok({ state: state.value, log: /,"log":"([0-9a-f]{8})"\}$/.exec(text)?.[1] }) : state;
+    return state.ok ? ok({ state: state.value, log: /,"log":"([0-9a-f]{8})"\}$/.exec(text)?.[1], rules: undefined }) : state;
   } catch (e) {
     return err(`unreadable snapshot: ${e instanceof Error ? e.message : String(e)}`);
   }

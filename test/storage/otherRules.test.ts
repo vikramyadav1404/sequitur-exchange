@@ -13,7 +13,7 @@ import { randomCommands } from "../../src/sim/logText.js";
 import { recoveryNotes } from "../../src/cli/market.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, OtherRulesError, recover } from "../../src/storage/recovery.js";
-import { encodeSnapshot, readSnapshot, sameState, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
+import { encodeSnapshot, listSnapshots, readSnapshot, RULES, sameState, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
 import { participantId, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
 import { amend, buy, cancel, marketBuy, must, sell } from "../support/builders.js";
 import { readText } from "../support/text.js";
@@ -32,6 +32,22 @@ function oldMarket(change: (name: string, text: string) => string | undefined = 
     fs.create(`${DIR}/${name}`);
     fs.append(`${DIR}/${name}`, text);
   }
+  return fs;
+}
+
+/** A market of the older version, made here: `log` as it was written, and a snapshot with these orders refused. */
+function madeByOld(log: readonly EngineCommand[], refused: readonly number[]): MemoryFileSystem {
+  const fs = new MemoryFileSystem();
+  let end = EMPTY_LOG;
+  let state = initialState();
+  fs.create(`${DIR}/${LOG_NAME}`);
+  log.forEach((command, i) => {
+    const event = { seq: (i + 1) as SeqNo, ts: 0, command };
+    fs.append(`${DIR}/${LOG_NAME}`, `${encodeEvent(event)}\n`);
+    end = afterRecord(end, encodeEvent(event));
+    state = stepInPlace(state, refused.includes(i + 1) ? { ...event, command: cancel(999) } : event).state; // both change nothing
+  });
+  writeSnapshot(fs, DIR, state, end.sum);
   return fs;
 }
 
@@ -63,22 +79,6 @@ describe("a market with answers of an older version", () => {
     expect(r.state.book.restingCount()).toBe(3); // now the two before it, too
   });
 
-  /** A market of the older version, made here: `log` as it was written, and a snapshot with these orders refused. */
-  function madeByOld(log: readonly EngineCommand[], refused: readonly number[]): MemoryFileSystem {
-    const fs = new MemoryFileSystem();
-    let end = EMPTY_LOG;
-    let state = initialState();
-    fs.create(`${DIR}/${LOG_NAME}`);
-    log.forEach((command, i) => {
-      const event = { seq: (i + 1) as SeqNo, ts: 0, command };
-      fs.append(`${DIR}/${LOG_NAME}`, `${encodeEvent(event)}\n`);
-      end = afterRecord(end, encodeEvent(event));
-      state = stepInPlace(state, refused.includes(i + 1) ? { ...event, command: cancel(999) } : event).state; // both change nothing
-    });
-    writeSnapshot(fs, DIR, state, end.sum);
-    return fs;
-  }
-
   it("is found also if the limit is one for a single trader, whatever else the config says", () => {
     const start = [buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice")]; // alice -10, bob +10
     const alice = must(participantId("alice"));
@@ -106,6 +106,61 @@ describe("a market with answers of an older version", () => {
     writeSnapshot(fs, DIR, state, logEnd.sum);
     const r = recover(fs, DIR);
     expect([r.from, r.replayed, r.decidedAnew.count, recoveryNotes(r)]).toEqual([snapshotName(4), 0, 0, []]);
+  });
+});
+
+describe("a snapshot of a market whose position limit came late", () => {
+  const limit = (max: number): EngineCommand => ({ type: "ConfigSet", config: { maxAbsPosition: max } });
+  const rulesIn = (fs: MemoryFileSystem) =>
+    listSnapshots(fs, DIR).map((name) => {
+      const r = readSnapshot(fs, `${DIR}/${name}`);
+      return r.ok ? r.value.rules : r.error;
+    });
+  const open = (fs: MemoryFileSystem) => DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" } });
+
+  it("says by which rules it was made; every other one is written as before (D73)", () => {
+    for (const [commands, rules] of [
+      [[buy(1, 100, 5), limit(5)], RULES],
+      [[limit(5), buy(1, 100, 5)], undefined], // in the first event, as the server does it
+      [[buy(1, 100, 5), { type: "ConfigSet", config: { maxOrderQty: 5 } }], undefined],
+      [[buy(1, 100, 5), { type: "ConfigSet", config: { overrides: [{ participant: must(participantId("alice")), maxAbsPosition: 5 }] } }], RULES],
+    ] as [EngineCommand[], number | undefined][]) {
+      const fs = new MemoryFileSystem();
+      let ex = open(fs);
+      for (const c of commands) ex.submit(c);
+      ex.snapshot();
+      expect(rulesIn(fs)).toEqual([rules]);
+      expect(fs.read(`${DIR}/${snapshotName(2)}`)?.startsWith('{"v":2,')).toBe(rules !== undefined);
+      // Also after a restart, from the snapshot and from the log alone.
+      ex = open(fs);
+      ex.submit(buy(2, 100, 1));
+      ex.snapshot();
+      expect(rulesIn(fs)).toEqual([rules, rules]);
+      for (const name of fs.list(DIR).filter((n) => n !== LOG_NAME)) fs.remove(`${DIR}/${name}`);
+      open(fs).snapshot();
+      expect(rulesIn(fs)).toEqual([rules]);
+    }
+  });
+
+  it("is compared with the log only once if an older version has written it", () => {
+    const fs = madeByOld([buy(1, 100, 5, "alice"), sell(2, 100, 5, "bob"), limit(5), buy(3, 99, 1, "bob")], []);
+    expect([rulesIn(fs), recover(fs, DIR).compared]).toEqual([[undefined], true]);
+    const first = open(fs);
+    expect([first.recovered.compared, rulesIn(fs)]).toEqual([true, [RULES]]);
+    const second = open(fs);
+    expect([second.recovered.compared, second.recovered.from]).toEqual([false, snapshotName(4)]);
+    expect(stateHash(second.current())).toBe(stateHash(first.current()));
+  });
+
+  it("is compared again if an older version has run the market in between", () => {
+    const old = madeByOld([buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice"), limit(5), buy(3, 99, 2, "alice")], [4]);
+    const now = new MemoryFileSystem(); // its first three events, with a snapshot of this version
+    const ex = open(now);
+    for (const c of [buy(1, 100, 10, "bob"), sell(2, 100, 10, "alice"), limit(5)]) ex.submit(c);
+    ex.snapshot();
+    old.create(`${DIR}/${snapshotName(3)}`);
+    old.append(`${DIR}/${snapshotName(3)}`, now.read(`${DIR}/${snapshotName(3)}`) as string);
+    expect(() => recover(old, DIR)).toThrow(OtherRulesError);
   });
 });
 

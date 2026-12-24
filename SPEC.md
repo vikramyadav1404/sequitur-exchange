@@ -168,6 +168,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D47 | Wherever a disk is full, nothing that was confirmed is lost, no half snapshot gets a real name, and with some room the market goes on (D69) | `test/storage/fullDisk.test.ts` > "stops the exchange, loses nothing that was confirmed, and with some room the market goes on" |
 | D48 | A market whose snapshots have answers that this version would not give is refused, and nothing is changed (D70) | `test/storage/otherRules.test.ts` > "is refused as long as there is a snapshot that has them; nothing is changed, and a loss that is accepted does not help" |
 | D49 | Orders that an older version refused and this one accepts are named (D70) | `test/storage/otherRules.test.ts` > "without its snapshots it opens with the right rule, and says which orders have another answer now" |
+| D50 | A snapshot of a market whose position limit came late says by which rules it was made; every other one is written as before (D73) | `test/storage/otherRules.test.ts` > "says by which rules it was made; every other one is written as before (D73)" |
+| D51 | Such a market is compared with its log only once after an update, and again if an older version has run it in between (D73) | `test/storage/otherRules.test.ts` > "is compared with the log only once if an older version has written it" |
 
 ## Simulation rules (D48)
 

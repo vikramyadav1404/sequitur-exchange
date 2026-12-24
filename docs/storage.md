@@ -63,6 +63,9 @@ Versions before D70 refused some orders that the position limit allows. If a mar
 it, the message says so and names the event. Nothing is damaged. Either go on with the older version, or move the snapshots away and
 start again: then the log is replayed with the right rule, and these orders count as accepted, although their senders were told otherwise.
 
+To find this out, the first start after the update replays the whole log, if a position limit was set after the first event. That can take
+minutes in a market with a long log and many resting orders. It writes a new snapshot then, and later starts are as fast as before.
+
 ## One program per market
 
 `serve`, `recover` and `simulate --dir` take the lock on `market.lock` before they read anything else, and keep it until they end.

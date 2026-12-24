@@ -5,8 +5,8 @@ import { stepInPlace, type EngineState } from "../engine/engine.js";
 import { FileLogWriter, type Durability } from "../log/eventLog.js";
 import { Sequencer, type Clock } from "../sequencer/sequencer.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
-import { LOG_NAME, recover, type Recovered, type RecoverOptions } from "../storage/recovery.js";
-import { LARGE, listMarks, writeMark, writeSnapshot } from "../storage/snapshot.js";
+import { isLateLimit, LOG_NAME, recover, type Recovered, type RecoverOptions } from "../storage/recovery.js";
+import { LARGE, listMarks, RULES, writeMark, writeSnapshot } from "../storage/snapshot.js";
 import type { EngineCommand, Output, Ref, SequencedEvent } from "../domain/types.js";
 
 export type DurableOptions = RecoverOptions & {
@@ -24,6 +24,7 @@ export type DurableOptions = RecoverOptions & {
 export class DurableExchange {
   private stopped = false;
   private mark: string | undefined;
+  private lateLimit: boolean; // then snapshots say by which rules they were made (D73)
   private lastSnapshot: number; // the event of the newest one that is good; 0 if there is none
 
   private constructor(
@@ -37,6 +38,7 @@ export class DurableExchange {
   ) {
     this.mark = listMarks(fs, dir)[0];
     this.lastSnapshot = recovered.from === "empty" ? 0 : recovered.state.lastSeq - recovered.replayed;
+    this.lateLimit = recovered.lateLimit;
   }
 
   /**
@@ -53,7 +55,9 @@ export class DurableExchange {
       fs.fsyncDir(dir);
     }
     const writer = new FileLogWriter(logPath, fs, opts.durability, r.logEnd);
-    return new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
+    const exchange = new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
+    if (r.compared) exchange.snapshot(); // the next start then does not have to replay the whole log again (D73)
+    return exchange;
   }
 
   /** Log first (durable per the policy), then apply. Any error is thrown and stops the exchange. */
@@ -62,6 +66,7 @@ export class DurableExchange {
       const event = this.sequencer.sequence(command, ref);
       const r = stepInPlace(this.state, event);
       this.state = r.state;
+      this.lateLimit ||= isLateLimit(event);
       const { snapshotEvery: every, snapshotGrowth: growth = 0 } = this.opts;
       if (every !== undefined && event.seq % every === 0) {
         if (event.seq >= this.lastSnapshot * (1 + growth)) this.snapshot();
@@ -75,7 +80,7 @@ export class DurableExchange {
   snapshot(): string {
     return this.unlessStopped(() => {
       this.writer.flush(); // a snapshot must never be ahead of the durable log
-      const name = writeSnapshot(this.fs, this.dir, this.state, this.writer.sum(), this.opts.largeSnapshots ?? LARGE);
+      const name = writeSnapshot(this.fs, this.dir, this.state, this.writer.sum(), this.opts.largeSnapshots ?? LARGE, this.lateLimit ? RULES : undefined);
       this.lastSnapshot = this.state.lastSeq;
       return name;
     });

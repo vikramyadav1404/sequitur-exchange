@@ -62,9 +62,15 @@ describe("one pass", () => {
   it("and a second one, with the engine from the first event on, if a position limit came after the first event (D70)", () => {
     const fs = market(9_000, 1_000, 5, true);
     expect(read(fs)).toMatch(/"seq":\d\d+,"ts":\d+,"command":\{"type":"ConfigSet","config":\{[^}]*"maxAbsPosition"/);
+    // The newest snapshot says that it was made by the rules of today (D73), so one reading is enough.
     const r = recover(fs, DIR);
-    expect([fs.opened, fs.most, r.from, r.replayed, r.skippedSnapshots]).toEqual([2, PIECE, snapshotName(9_000), 0, []]);
-    expect(encodeSnapshot(r.state)).toBe(encodeSnapshot(replayEvents(r.events, { checkpointEvery: 100_000 }).state));
+    expect([fs.opened, fs.most, r.from, r.replayed, r.skippedSnapshots, r.compared]).toEqual([1, PIECE, snapshotName(9_000), 0, [], false]);
+    // A version before that did not write it.
+    writeSnapshot(fs, DIR, r.state, r.logEnd.sum);
+    fs.opened = 0;
+    const again = recover(fs, DIR);
+    expect([fs.opened, fs.most, again.from, again.replayed, again.skippedSnapshots, again.compared]).toEqual([2, PIECE, snapshotName(9_000), 0, [], true]);
+    for (const { state } of [r, again]) expect(encodeSnapshot(state)).toBe(encodeSnapshot(replayEvents(r.events, { checkpointEvery: 100_000 }).state));
   });
 
   it("gives every good event once and in order, with its line, also if a second one is needed", () => {

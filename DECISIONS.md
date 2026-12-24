@@ -992,3 +992,20 @@ limit, and whoever is beyond it can come back. [docs/tla.md](docs/tla.md) says w
 | The auction and all order types in the model | much more to read, and the search would have to stop at two orders |
 | A proof with TLAPS | the rules are small, but a proof about recursive walks through sequences of any length is a project of its own |
 | Making the test vectors from TLC's output | the comparison of all states covers more and needs no second format |
+
+## D73 - A snapshot can say by which rules it was made (extends D69 and D70)
+With D70 a snapshot was compared with a replay of the whole log at every start, if a position limit had been set after the first event. In a
+market with a long log that was minutes in place of seconds, every time, and only because an older version might have run it once.
+- **`rules` in the first line** of a snapshot in lines (format v2) is the number of the decision that has changed an answer last, now 70. Such a
+  snapshot was made by a version with the same answers, so nothing has to be compared.
+- **Only where it is needed**: in markets with such a limit. Their snapshots are always written in lines, because the usual format has no place
+  for another field: older versions refuse a field that they do not know. All other snapshots are written as before.
+- **Versions from D69 on** read these files. They look only at the fields that they know. A snapshot that they write themselves does not say
+  `rules`, so after they have run the market it is compared again.
+- **After a comparison** the market writes a new snapshot at once. So it happens once, at the first start after the update.
+
+| Rejected | Why |
+|---|---|
+| A new field in the usual format | no older version could read the snapshot any more |
+| Comparing only a part of the log | the first order that was answered differently can be anywhere |
+| A file next to the snapshot | it could be kept while the snapshot is replaced, or the other way round |

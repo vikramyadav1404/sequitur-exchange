@@ -13,17 +13,17 @@ import { largeSnapshot, readLargeSnapshot } from "../../src/storage/largeSnapsho
 import { PIECE } from "../../src/storage/logFile.js";
 import { DamagedLogError, LOG_NAME, recover } from "../../src/storage/recovery.js";
 import { encodeSnapshot, LARGE, listMarks, listSnapshots, markName, readSnapshot, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
-import type { OrderId, ParticipantId, SeqNo } from "../../src/domain/types.js";
+import type { EngineCommand, OrderId, ParticipantId, SeqNo } from "../../src/domain/types.js";
 import { iocBuy } from "../support/builders.js";
 
 const DIR = "data";
 const LOG = `${DIR}/${LOG_NAME}`;
 const open = (fs: MemoryFileSystem, more: Partial<DurableOptions> = {}) =>
   DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, snapshotEvery: 10, snapshotGrowth: 0.5, ...more });
-function market(n: number, more: Partial<DurableOptions> = {}, seed = 5): MemoryFileSystem {
+function market(n: number, more: Partial<DurableOptions> = {}, seed = 5, wanted: (c: EngineCommand) => boolean = () => true): MemoryFileSystem {
   const fs = new MemoryFileSystem();
   const ex = open(fs, more);
-  for (const c of randomCommands(seed, n)) ex.submit(c);
+  for (const c of randomCommands(seed, n).filter(wanted)) ex.submit(c);
   return fs;
 }
 const text = (fs: MemoryFileSystem, name = LOG_NAME) => fs.read(`${DIR}/${name}`) as string;
@@ -38,9 +38,12 @@ describe("how often", () => {
   });
 
   it("all snapshots together stay in proportion to the last one", () => {
-    const fs = market(3_000);
-    const sizes = listSnapshots(fs, DIR).map((name) => text(fs, name).length);
-    expect(sizes.reduce((a, b) => a + b)).toBeLessThan(4 * (sizes[0] as number));
+    // In each format. With a position limit in the middle (D73) the later ones would be in the other format. That one is shorter, but
+    // it has more that does not grow with the market.
+    for (const [fs, times] of [[market(3_000, {}, 5, (c) => c.type !== "ConfigSet"), 4], [market(3_000, { largeSnapshots: 1 }), 5]] as const) {
+      const sizes = listSnapshots(fs, DIR).map((name) => text(fs, name).length);
+      expect(sizes.reduce((a, b) => a + b)).toBeLessThan(times * (sizes[0] as number));
+    }
     expect(market(3_000, { snapshotGrowth: undefined }).list(DIR).length).toBe(301); // as before without the option
   });
 
