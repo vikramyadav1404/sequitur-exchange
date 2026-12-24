@@ -17,7 +17,8 @@
 // `authorization: Bearer <token>` says who sends an order, `x-operator` holds the operator's key.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip, gzipSync } from "node:zlib";
 import type { ParticipantId } from "../domain/types.js";
 import { DamagedHistoryError } from "./history.js";
 import type { Answer, Market } from "./market.js";
@@ -54,6 +55,9 @@ export type HttpOptions = {
   readonly waitMs?: number;
   readonly maxWaiting?: number;
 };
+
+/** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
+const pack = promisify(gzip);
 
 type Reply = { readonly status: number; readonly body: object };
 const no = (why: Why, error: string): Reply => ({ status: STATUS[why], body: { why, error } });
@@ -141,17 +145,20 @@ export function createMarketServer(o: HttpOptions): Server {
         o.onError(e);
         return { status: 500, body: { why: "stopped", error: "something went wrong on the server" } };
       })
-      .then((r) => {
+      .then(async (r) => {
         const text = Buffer.from(JSON.stringify(r.body));
-        send(req, res, r.status, JSON_TYPE, text, text.length > 1_000 ? gzipSync(text) : undefined);
-      });
+        send(req, res, r.status, JSON_TYPE, text, text.length > 1_000 && wantsZip(req) ? await pack(text) : undefined);
+      })
+      .catch(o.onError);
   });
   server.keepAliveTimeout = 65_000; // longer than the ones of usual proxies, so that they never write to a closed connection
   return server;
 }
 
+const wantsZip = (req: IncomingMessage): boolean => /\bgzip\b/.test(String(req.headers["accept-encoding"]));
+
 function send(req: IncomingMessage, res: ServerResponse, status: number, type: string, plain: Buffer, small: Buffer | undefined): void {
-  const zip = small !== undefined && /\bgzip\b/.test(String(req.headers["accept-encoding"]));
+  const zip = small !== undefined && wantsZip(req);
   const body = zip ? small : plain;
   res.writeHead(status, {
     "content-type": type,

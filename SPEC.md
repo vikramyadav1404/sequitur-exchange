@@ -161,6 +161,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | D44 | A mark that is ahead of the log shows that events are gone, like a snapshot (D63, D69) | `test/storage/growth.test.ts` > "shows that the end of the log is gone, as a snapshot does, and nothing is changed" |
 | D45 | The format for large states holds everything that the usual one holds, and is only used if every byte is as it was written (D69) | `test/storage/growth.test.ts` > "holds everything that the usual one holds, for every phase, limit and kind of order" |
 | D46 | A program that only looks at a log reads the same events and names the same bad lines as before, one event at a time (property) (D66) | `test/storage/logFile.test.ts` > "says the same as readLog about good and bad logs, with the same line numbers, but gives one event at a time" |
+| D47 | Wherever a disk is full, nothing that was confirmed is lost, no half snapshot gets a real name, and with some room the market goes on (D69) | `test/storage/fullDisk.test.ts` > "stops the exchange, loses nothing that was confirmed, and with some room the market goes on" |
 
 ## Simulation rules (D48)
 
