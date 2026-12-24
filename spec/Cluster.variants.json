@@ -1,0 +1,15 @@
+[
+  { "skip": "disk", "breaks": "CommittedStays", "with": { "MaxRestarts": 1 } },
+  { "skip": "two", "breaks": "OnTwoDisks" },
+  { "skip": "own", "breaks": "CommittedStays", "with": { "MaxTerm": 4, "Later": "TRUE" } },
+  { "skip": "one-vote", "breaks": "OneLeader" },
+  { "skip": "this-term", "breaks": "OneLeader", "with": { "MaxTerm": 3 } },
+  { "skip": "newest", "breaks": "OneHistory" },
+  { "skip": "fence", "breaks": "CommittedStays" },
+  { "skip": "late", "breaks": "CommittedStays" },
+  { "skip": "forward", "breaks": "CommitForward" },
+  { "skip": "number", "breaks": "OrderOnce" },
+  { "skip": "empty", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } },
+  { "skip": "whole", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } },
+  { "skip": "both", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } }
+]

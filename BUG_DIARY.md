@@ -405,6 +405,35 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: the first ten are told of at once, all others together (D82).
 - **Covered by**: `test/server/newcomers.test.ts`.
 
+## B38 - REAL: an answer from before a restart was taken for the answer to a new question
+- **Found by**: the simulator of three machines, seed 1223 of an early version.
+- **Counterexample**: a follower asks its leader and burns. The empty machine in its place counts its questions from 1 again. The old answer arrives late and has the
+  number of the new question.
+- **Root cause**: the numbers of questions were only different within one start of the program.
+- **Fix**: every start has a random name, and it is part of the number. (With real connections an answer can't get that far. The protocol does not depend on that now.)
+- **Covered by**: `test/cluster/member.test.ts`.
+
+## B39 - REAL: a healthy follower went into quarantine because its journal was shorter than the leader's
+- **Found by**: the simulator, twice in 20,000 seeds.
+- **Counterexample**: a follower wants events from the log of its leader. Meanwhile the leader changes, and the new one has kept more old entries than the follower. The follower did
+  not find the first entry of that journal in its own any more, and took that for another history.
+- **Fix**: what is older than its own journal is applied, so there is nothing to compare.
+- **Covered by**: `test/cluster/simulator.test.ts`.
+
+## B40 - REAL: a healthy old leader went into quarantine after a restart
+- **Found by**: the search over all orders of steps, four steps from the start.
+- **Counterexample**: machine 1 has an entry that nobody else has, and restarts. Machine 2 leads. Machine 1 asks it for more, and the answer has a newer term. Because of
+  that machine 1 forgot from where it had asked, and took "we differ there" for a difference in something committed.
+- **Fix**: the answer to the last question is used with the place that was asked for, whatever term it brings.
+- **Covered by**: `test/cluster/member.test.ts`, `test/cluster/simulator.test.ts`.
+
+## B41 - REAL: after a change of the leader a trader's token was worthless
+- **Found by**: real processes, when the leader was killed while orders came.
+- **Counterexample**: Mei signs in at machine 1, which dies before she has sent an order. Her first order goes to machine 3, which accepts her token and tells the new leader "Mei wants
+  this". The leader had never seen her token, so it made a new claim to her name, and with that her token was no good.
+- **Fix**: the token goes along, and the leader looks at it itself. So a machine can't send orders for a trader who did not sign in, either.
+- **Covered by**: `test/cluster/runner.test.ts`, `test/cluster/member.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

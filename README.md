@@ -51,7 +51,8 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Deterministic simulation | one seed drives commands, power cuts, failed fsyncs, flipped bits and restarts against the durable exchange; a failing seed prints a short list of steps and the command to run it again | `npm run sim -- --seeds 500` | D48 |
 | Model of recovery | a TLA+ model of the log, snapshots and recovery; TLC checks every order of steps and faults within bounds, and must find a counterexample in every version of the model with one step left out | `npm run tla` (needs Java) | D51 |
 | Model of matching | a second TLA+ model: price-time priority, amend, self-match prevention and the position limit; within small bounds it has exactly the states and steps of the engine | `npm run tla` (needs Java), `npx vitest run test/engine/smallWorld.test.ts` | D72 |
-| Model of three machines | a design that is not built ([docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
+| Three machines | one market on three machines: an order is confirmed when it is on two disks, one machine can burn, an old leader can confirm nothing. An operator chooses the leader, the machines vote. Not examined by anybody else, never used for real ([docs/cluster.md](docs/cluster.md)) | `npm run cluster:sim`, `npm run cluster -- init`, `npm run serve -- --cluster` | D83 to D86 |
+| Model of three machines | the first design (then with an operator who locks machines; [docs/three-machines.md](docs/three-machines.md)), and a model that checks its rules: what one main machine and two helpers would have to do so that no confirmed order is lost if one of them burns. It tries every order of steps within bounds, and a promise must break for every rule that is left out | `npm run machines`, one story: `npm run machines -- --skip lock` | D61, D62 |
 | A second engine in OCaml | the books, the risk gate, the phases, the auction and the log reader written again; both engines replay the same logs and must print the same bytes | `npm run ocaml:diff` (needs OCaml) | D54 |
 | Positions and PnL | FIFO lots, exact average entry as a fraction, integer realised PnL, rebuilt from the log | `npm run replay -- examples/sample.ndjson` (printed at the end) | D35 |
 | Market data | L2 (price levels) and L3 (every order) feeds with gap detection; indicative price during the auction | `npm run feed -- examples/sample.ndjson --level 3` | D16, D36 |
@@ -385,9 +386,8 @@ One market for everybody who opens the page. The server is the durable exchange 
    leaves them out, so that they do not take an order that was meant for somebody else.
 9. **One client can't take everything**: connections, places for waiting, new names, requests and long answers are counted, and every number has
    its reason in [docs/security.md](docs/security.md). Requests are read strictly, and only under names that the server was told. (D76, D77)
-10. **All of it is on one machine.** If the disk of this machine dies, the market is gone.
-    [docs/three-machines.md](docs/three-machines.md) is a design for three machines, and `npm run machines` checks its rules in
-    a model. It is not built. (D61, D62)
+10. **All of it is on one machine**, unless you want three. If the disk of this machine dies, the market is gone. With three, every confirmed
+    order is on two disks, and the operator chooses another leader if one dies: [docs/cluster.md](docs/cluster.md). (D83 to D86)
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
 closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
@@ -423,6 +423,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, every flipped bit of a log, flipped bytes in snapshots, failed fsyncs, a recovery that is stopped before every step; and the kernel lock with real processes | D | `npx vitest run test/storage` |
 | Durable exchange as a whole | seeded simulation of commands and faults, checked against an in-memory oracle; the simulator itself is tested on an exchange that is broken on purpose | S | `npx vitest run test/sim` or `npm run sim` |
+| Three machines | every rule by itself; seeded runs with power cuts, bad networks, full, damaged and burnt disks; every order of steps within very small bounds; real connections | Z | `npx vitest run test/cluster`, `npm run cluster:sim -- --seeds 10000`, `npm run cluster:sim -- --all`, `npm run tla` |
 | Three machines (a model) | all situations within bounds, with all rules and without each single one; the search itself is compared with a slow and simple one, and the design document with the model | Q | `npx vitest run test/machines` or `npm run machines` |
 | Market data and positions | L2 and L3 clients rebuilt from the feed equal the engine book after every event; positions always sum to zero and match the risk gate's positions | F, P | `npx vitest run test/marketdata test/projection` |
 | Real market data adapter | generated engine runs written as LOBSTER files by an independent writer and read back: exact book, partial depth, start in the middle, one wrong number found at its row | LB | `npx vitest run test/adapters` |
@@ -630,9 +631,9 @@ incoming order, U = order ids accepted so far.
 - Every price, quantity and position is exact, up to 2^53 - 1, and so are all trades. An order that would bring a trader beyond that is refused.
   Only totals over several traders can be above it (a level in the feed, the volume that an auction reports). They are rounded then,
   because JavaScript numbers are doubles. (D54, D74)
-- The market is on one machine: one log file, and snapshots in the same directory. If the disk dies, the market is gone.
-  A design for three machines exists only on paper and as a model ([docs/three-machines.md](docs/three-machines.md), D62).
-  The model is checked within small bounds, and it says nothing about code (D61).
+- With one machine the market is gone if its disk dies. With three ([docs/cluster.md](docs/cluster.md), D83) it stands still until a person has chosen another leader, two of
+  them have to reach each other, and every event is written twice on each. It was tried with simulated disks, with a model within small bounds, and with
+  processes on one computer; not with three real machines, and nobody else has examined it.
 - A damaged log can't be repaired here, only refused or cut. The market can't go on from a good snapshot behind the damage either,
   because every browser replays the log from its first event (D63).
 - The market lock was tried on Linux only. On a network drive, or between a virtual machine and its host, it may not hold; then
@@ -683,13 +684,14 @@ src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engin
 src/bench/        seeded benchmark workload, long logs
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
 src/server/       the live server: shared market, names, HTTP, limits, settings, the sender and the replica in the browser, the house
-src/machines/     model of three machines: rules, promises, and a search that tries every order of steps
-src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stress, lobster, serve, machines
+src/cluster/      three machines at work: protocol, journal, connections, the leader's desk, a simulator and a search over the real code
+src/machines/     the first design of three machines as a model: rules, promises, and a search that tries every order of steps
+src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stress, lobster, serve, cluster, clusterSim, machines
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, storage and security for operators, mutation notes, the TLA+ models, the OCaml engine, the design for three machines
-spec/             TLA+ models of recovery and of matching
+docs/             design notes, storage and security for operators, mutation notes, the TLA+ models, the OCaml engine, three machines: the guide and the first design
+spec/             TLA+ models of recovery, of matching and of three machines
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/
 ```

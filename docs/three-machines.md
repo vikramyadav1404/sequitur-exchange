@@ -1,7 +1,7 @@
 # Three machines: how the market would survive a fire
 
-This is a design, and it is not built. Today the market is on one machine, and if the disk of that machine dies, the market
-is gone. What exists is a model of the design (`src/machines`, D61): a program that tries every order in which things can
+This is a design, and it is not built. What is built came from it, and is another one in two points: [cluster.md](cluster.md), D83 and D84. With one machine the market
+is gone if the disk of that machine dies. What exists is a model of the design (`src/machines`, D61): a program that tries every order in which things can
 happen, within bounds. All rules and stories below come from it.
 
 1. [What it promises, and what it does not](#1-what-it-promises-and-what-it-does-not)

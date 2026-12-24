@@ -443,9 +443,37 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | N32 | Without a definite answer a command is sent again after a pause, but not after ten seconds (D60) | `test/server/sender.test.ts` > "sends again after 0.5, 1, 2 and 4 seconds, and gives up after 10" |
 | N33 | Only what the server says about the command itself is a definite answer (D60) | `test/server/sender.test.ts` > "everything else says nothing: a server that can't go on, a page from somewhere in between, an empty answer" |
 
+## Three machines at work (D83 to D86)
+
+`npm run serve -- --cluster` runs one market on three machines. The guide and the promises are in docs/cluster.md. The simulator and the search try these rules in orders that
+nobody thinks of: `npm run cluster:sim`.
+
+| ID | Rule | Test |
+|---|---|---|
+| Z1 | An order is confirmed only when it is on two disks, and nobody sees it before (D83) | `test/cluster/member.test.ts` > "is confirmed when it is on two disks, and nobody sees it before that" |
+| Z2 | A leader without followers confirms nothing (D83) | `test/cluster/member.test.ts` > "is not confirmed as long as the leader is alone, and by nobody else than the leader" |
+| Z3 | An order counts once: on its way, confirmed, and at the next leader (D59, D83) | `test/cluster/member.test.ts` > "counts once, however often it comes: while it is on its way, after it was confirmed, and to the next leader" |
+| Z4 | What was not confirmed when the leader changed is said to be unknown, and can be sent again (D84) | `test/cluster/member.test.ts` > "whose leader is replaced before it is confirmed: the sender hears that nobody knows, and the next leader takes it once" |
+| Z5 | A machine votes once in a term, durably, and only for somebody with as much (D83) | `test/cluster/member.test.ts` > "is given once in a term, is on the disk before it is given, and goes only to somebody with as much" |
+| Z6 | Asking if an election can be won changes nothing, and a late vote counts for its own term only (D84) | `test/cluster/member.test.ts` > "that comes late is for its own term only, and the first question changes nothing" |
+| Z7 | An old leader confirms nothing, and nobody leads after a start (D83) | `test/cluster/member.test.ts` > "confirms nothing any more, stops when it hears of the new term, and is a follower after every start" |
+| Z8 | Entries of older terms are committed only together with one of the own term (D83) | `test/cluster/member.test.ts` > "can't use what somebody had before: entries of an older term are committed only with one of its own" |
+| Z9 | Only the answer to the last question counts (B38) | `test/cluster/member.test.ts` > "count only for the question that was asked last, also after a restart (B38)" |
+| Z10 | A changed entry is noticed and asked for again | `test/cluster/member.test.ts` > "with a changed entry are used up to there, and the rest is asked for again" |
+| Z11 | An empty machine does not vote, count or follow before it knows both others and has everything (D83) | `test/cluster/member.test.ts` > "does not vote or count before it has everything, and first hears from both others which terms there are" |
+| Z12 | A machine that is far behind gets events from the log, and a crash in the middle does no harm (D86) | `test/cluster/member.test.ts` > "gets the events from the log if the journal does not go back that far, also after a crash in the middle (snapshots of its own, D86)" |
+| Z13 | A machine with another history does not start or stops for good (D86) | `test/cluster/member.test.ts` > "does not start if its journal knows better, and stops for good if the state hashes differ" |
+| Z14 | Without a vote somebody leads only if both others are new (D84) | `test/cluster/member.test.ts` > "may lead without a vote only if both others say that they are new" |
+| Z15 | A crash can only cost the write that was not finished, and nobody was told of that (D86) | `test/cluster/journal.test.ts` > "a write that a crash has cut short is cut off, wherever it ends, and what was durable stays" |
+| Z16 | A journal with any changed bit is refused, and not cut (D86) | `test/cluster/journal.test.ts` > "every changed bit is noticed: the journal is refused, and no file is changed" |
+| Z17 | All promises hold under power cuts, bad networks, full and damaged disks and burnt machines, and everything goes on in the end (D86) | `test/cluster/simulator.test.ts` > "keep all promises, whatever goes wrong, and in the end everything goes on (fixed seeds)" |
+| Z18 | Nobody gets in without the key of his pair, and nobody can speak for somebody else (D85) | `test/cluster/link.test.ts` > "does not come about with a wrong key, with the key of another machine, or from another cluster" |
+| Z19 | Keys can be changed without a stop (D85) | `test/cluster/link.test.ts` > "goes on while keys are being changed" |
+| Z20 | Every machine takes orders, the operator changes the leader, and everything else is refused (D84) | `test/cluster/runner.test.ts` > "begin, take orders at every machine, change the leader, and refuse what is not allowed" |
+
 ## Three machines (a model, D61)
 
-Not built: today the market is on one machine. The model says what one main machine and two helpers would have to do so that
+The first design, with an operator who does what the machines do themselves now (D84). It is not built like this. The model says what one main machine and two helpers would have to do so that
 no confirmed order is lost if one of them burns. Checked in every situation within its bounds: small ones in `npm test`,
 larger ones with `npm run machines`. The first rows are the promises, then come the rules.
 

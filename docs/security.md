@@ -130,6 +130,11 @@ where `KEY` comes from the host's own store for secrets, not from a file in the 
 The server does not start, and says why, if `--host` lets others in without `--lan` or `--name`, if `--proxy` has no `--name`, if the operator's key
 could be guessed, if the port or a name makes no sense, or if the process may open too few files. There is no default that would do instead.
 
+## Three machines
+
+The connections between the machines of a cluster have their own port, their own keys and TLS of their own: [cluster.md](cluster.md), "Security". `cluster.json` is a secret, and on Linux and macOS a machine
+does not start if other users can read it.
+
 ## What is left
 
 - **Many addresses.** The limits are for each address. Whoever has very many can take all connections, all names, or a large part of the commands.

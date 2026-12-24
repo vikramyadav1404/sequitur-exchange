@@ -138,12 +138,11 @@ export class Runner {
       const { name, token } = body as { name: unknown; token: unknown };
       return this.here().join(name, token);
     }
+    if (path !== "/order" && path !== "/revoke") throw new Error("there is nothing at this address");
     const { who, body: command, proof } = body as { who: ParticipantId; body: unknown; proof: Proof };
     const trader = this.o.ledger.market.who(String(proof.token));
     if (trader === undefined || (trader !== who && !proof.operator)) return { ok: false, why: "not signed in", error: "the leader does not accept this token" };
-    if (path === "/order") return this.here().submit(who, command, proof);
-    if (path === "/revoke") return this.here().revoke(who, proof);
-    throw new Error("there is nothing at this address");
+    return path === "/order" ? this.here().submit(who, command, proof) : this.here().revoke(who, proof);
   }
 
   /** The question itself is news: it says what the follower has. The answer can wait until there is something in it. */

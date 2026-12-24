@@ -1,7 +1,8 @@
-# Two TLA+ models
+# Three TLA+ models
 
 Most of this page is about the first one, of the log, snapshots and recovery. The second one, of
-[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), is at the end.
+[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), and the third one, of
+[three machines](#the-third-model-three-machines), are at the end.
 
 [spec/Recovery.tla](../spec/Recovery.tla) describes the durable exchange as a small state machine, and
 the model checker TLC tries every order in which its steps and the faults can happen, within bounds.
@@ -12,7 +13,7 @@ model can't see a bug below its level of detail.
 ## Run it
 
 ```bash
-npm run tla                               # both models must pass, and every broken variant must fail
+npm run tla                               # all models must pass, and every broken variant must fail
 npm run tla -- --skip refuse-damage       # one broken variant: prints its counterexample, exit code 1
 ```
 
@@ -258,3 +259,56 @@ file, `npm run tla` the model. So within these bounds nothing can happen in the 
 FOK and post-only orders, the collar, the largest order size, limits for single traders, orders without a participant, refused commands (they change nothing), trading phases
 and the closing auction, and all large numbers. These are tested: [SPEC.md](../SPEC.md), "Checks that do not depend on the engine". The bounds are small,
 so what needs a fifth order or a third price is not found. This is a check of all cases within the bounds and no proof for all markets.
+
+## The third model: three machines
+
+[spec/Cluster.tla](../spec/Cluster.tla) is the protocol by which three machines keep one history (D83, D84; [cluster.md](cluster.md)). Messages are a
+set, and one that has arrived can stay in it. So it can come late, twice, in another order or never, and that includes every way to
+cut the network. A step of the model is one message, one decision of the operator, or one accident.
+
+| Action | Function | Step |
+|---|---|---|
+| `Propose` | `src/cluster/member.ts` > `propose`, `src/cluster/leaderDesk.ts` > `submit` | an order comes to a leader, for the first time or again; it goes into its journal |
+| `Answer` | `src/cluster/member.ts` > `entries`, `src/cluster/member.ts` > `commitWhatTwoHave` | the leader notes what the other one has, commits, and sends what comes next |
+| `Ask` | `src/cluster/member.ts` > `ask` | a follower asks for what comes behind a place in its journal |
+| `Take` | `src/cluster/member.ts` > `takeEntries` | it drops what differs, writes down what is new, and commits |
+| `Stand` | `src/cluster/member.ts` > `standNow` | the operator wants this machine to lead |
+| `Vote` | `src/cluster/member.ts` > `vote` | another machine votes, or not |
+| `Lead` | `src/cluster/member.ts` > `takeVote` | with one other vote it leads, and writes the first entry of its term |
+| `Restart` | `src/cluster/member.ts` > `open` | only what is on the disk is left |
+| `Replace` | `src/cluster/member.ts` > `open` | the machine has burned, and an empty one takes its place |
+| `Hear` | `src/cluster/member.ts` > `takeWho` | the empty machine hears from another one which term that knows |
+| `Lose` | `src/cluster/runner.ts` > `ask` | a message gets lost |
+
+| Must always hold | Meaning |
+|---|---|
+| `OneLeader` | no term has two leaders |
+| `OneHistory` | no two histories become committed, and what a machine knows to be committed is just that |
+| `CommittedStays` | what was committed is in the journal of every later leader, at the same place |
+| `OnTwoDisks` | what is committed is on two disks, unless a machine has just burned |
+| `OrderOnce` | no order is committed twice, however often it was sent |
+| `CommitForward` | as long as a machine runs, what it knows to be committed never becomes less |
+
+| Rule left out | Breaks | Test of the real code |
+|---|---|---|
+| `disk` | `CommittedStays` | `test/cluster/journal.test.ts` > "has the same entries after a power cut, and knows their terms and events" |
+| `two` | `OnTwoDisks` | `test/cluster/member.test.ts` > "is confirmed when it is on two disks, and nobody sees it before that" |
+| `own` | `CommittedStays` | `test/cluster/member.test.ts` > "can't use what somebody had before: entries of an older term are committed only with one of its own" |
+| `one-vote` | `OneLeader` | `test/cluster/member.test.ts` > "is given once in a term, is on the disk before it is given, and goes only to somebody with as much" |
+| `this-term` | `OneLeader` | `test/cluster/member.test.ts` > "that comes late is for its own term only, and the first question changes nothing" |
+| `newest` | `OneHistory` | `test/cluster/member.test.ts` > "is given once in a term, is on the disk before it is given, and goes only to somebody with as much" |
+| `fence` | `CommittedStays` | `test/cluster/member.test.ts` > "confirms nothing any more, stops when it hears of the new term, and is a follower after every start" |
+| `late` | `CommittedStays` | `test/cluster/member.test.ts` > "count only for the question that was asked last, also after a restart (B38)" |
+| `forward` | `CommitForward` | `test/cluster/simulator.test.ts` > "keep all promises, whatever goes wrong, and in the end everything goes on (fixed seeds)" |
+| `number` | `OrderOnce` | `test/cluster/member.test.ts` > "counts once, however often it comes: while it is on its way, after it was confirmed, and to the next leader" |
+| `empty` | `CommittedStays` | `test/cluster/member.test.ts` > "does not vote or count before it has everything, and first hears from both others which terms there are" |
+| `whole` | `CommittedStays` | `test/cluster/member.test.ts` > "gets the events from the log if the journal does not go back that far, also after a crash in the middle (snapshots of its own, D86)" |
+| `both` | `CommittedStays` | `test/cluster/member.test.ts` > "does not vote or count before it has everything, and first hears from both others which terms there are" |
+
+The bounds are in `spec/Cluster.cfg`, and `spec/Cluster.bounds.json` has the other ones that are checked, too: two terms, one order, one message on its way at
+a time, and one restart or one burnt machine. One search begins later, in the situation of figure 8 of the Raft paper, because the way there is long.
+
+What it leaves out: what is in an order and what the engine does with it; time, so it does not say that anything gets done in the end; how a follower finds the
+place from which it has to ask (the model lets it ask from everywhere); that old entries leave the journal and a machine gets them from the log; the claims of names;
+damaged disks; two machines that burn at once; and keys. `npm run cluster:sim` has most of that, with the real code: along single paths, and with `--all` in every
+order within small bounds. **None of this is a proof.** What needs a third order, a fifth term or two slow messages at once is not looked at here.

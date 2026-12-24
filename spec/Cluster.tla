@@ -118,7 +118,7 @@ Init ==
 \* ---------- the leader ----------
 
 \* An order comes, for the first time or again. The leader looks for it in its whole journal.
-Propose(n) ==
+ProposeAt(n) ==
   /\ role[n] = "leader"
   /\ \E order \in 1..Min(MaxOrders, sent + 1) :
        /\ LET known == IF Does("number") THEN mem[n].log ELSE SubSeq(mem[n].log, 1, commit[n])
@@ -128,7 +128,7 @@ Propose(n) ==
   /\ UNCHANGED <<life, role, commit, peer, heard, asked, msgs, ghosts, faults>>
 
 \* "Everything up to entry m.at is on my disk, and it is from term m.t." The leader compares, counts, commits, and answers with what comes next.
-Answer(n) ==
+AnswerAt(n) ==
   \E m \in msgs :
     /\ m.type = "ask" /\ m.to = n
     /\ LET me    == Heard(n, m.term)
@@ -139,7 +139,8 @@ Answer(n) ==
            known == IF old.known /\ old.life = m.life THEN old ELSE [Nobody EXCEPT !.known = TRUE, !.life = m.life, !.whole = Last(log)]
            now   == IF fits THEN [known EXCEPT !.joined = @ \/ m.joined, !.has = IF known.joined \/ m.joined THEN Max(@, m.at) ELSE @] ELSE known
            most  == [p \in Nodes \ {n} |-> IF p = m.from THEN now.has ELSE peer[n][p].has]
-           two   == CHOOSE k \in {most[p] : p \in DOMAIN most} : \A p \in DOMAIN most : most[p] <= k
+           best  == CHOOSE k \in {most[p] : p \in DOMAIN most} : \A p \in DOMAIN most : most[p] <= k
+           two   == IF Does("two") THEN best ELSE Last(log)   \* the leader has everything itself, so one other machine makes two
            next  == IF two > commit[n] /\ (TermAt(log, two) = mem[n].term \/ ~Does("own")) THEN two ELSE commit[n]
        IN IF leads
           THEN /\ peer' = [peer EXCEPT ![n][m.from] = now]
@@ -160,7 +161,7 @@ Answer(n) ==
 \* ---------- a follower ----------
 
 \* It asks from the end of its journal, or, if that did not fit, from any place that is not before what it knows to be committed.
-Ask(n) ==
+AskAt(n) ==
   /\ role[n] # "leader"
   /\ mem[n].joined \/ ~Does("both") \/ heard[n] = Nodes \ {n}
   /\ \E l \in Nodes \ {n}, at \in commit[n]..Last(mem[n].log) :
@@ -170,7 +171,7 @@ Ask(n) ==
   /\ UNCHANGED <<mem, disk, life, role, commit, peer, heard, ghosts, sent, faults>>
 
 \* It takes an answer to the question that it has asked last, and to no other one. What it has and the leader does not have is dropped.
-Take(n) ==
+TakeAt(n) ==
   \E m \in msgs :
     /\ m.type = "next" /\ m.to = n
     /\ role[n] # "leader"
@@ -180,7 +181,7 @@ Take(n) ==
            j     == Len(m.entries)
            same  == \A i \in 1..j : m.at + i <= Last(log) /\ log[m.at + i].t = m.entries[i].t
            after == IF same /\ Does("late") THEN log ELSE SubSeq(log, 1, m.at) \o m.entries
-           to    == Max(commit[n], Min(m.commit, m.at + j))
+           to    == IF Does("forward") THEN Max(commit[n], Min(m.commit, m.at + j)) ELSE Min(m.commit, m.at + j)
            whole == mem[n].joined \/ m.at + j >= m.whole \/ ~Does("whole")
        IN /\ Save(n, [Heard(n, m.term) EXCEPT !.log = after, !.joined = whole])
           /\ commit' = [commit EXCEPT ![n] = to]
@@ -193,7 +194,7 @@ Take(n) ==
 \* ---------- elections ----------
 
 \* The operator asks a machine to lead. Its own vote is on its disk before it asks anybody.
-Stand(n) ==
+StandAt(n) ==
   /\ Counts(n) /\ role[n] # "leader" /\ mem[n].term < MaxTerm
   /\ Save(n, [mem[n] EXCEPT !.term = @ + 1, !.vote = <<n, life[n]>>])
   /\ role' = [role EXCEPT ![n] = "candidate"]
@@ -203,7 +204,7 @@ Stand(n) ==
   /\ UNCHANGED <<life, commit, peer, heard, ghosts, sent, faults>>
 
 \* A machine votes once in a term, and only for somebody whose journal is not older than its own.
-Vote(n) ==
+VoteAt(n) ==
   \E m \in msgs :
     /\ m.type = "stand" /\ m.to = n
     /\ LET me    == Heard(n, m.term)
@@ -218,7 +219,7 @@ Vote(n) ==
   /\ UNCHANGED <<life, commit, heard, ghosts, sent, faults>>
 
 \* One other vote is enough. A leader begins its term with an entry of its own.
-Lead(n) ==
+LeadAt(n) ==
   \E m \in msgs :
     /\ m.type = "vote" /\ m.to = n /\ m.life = life[n]
     /\ role[n] = "candidate"
@@ -233,7 +234,7 @@ Lead(n) ==
 \* ---------- trouble ----------
 
 \* A power cut, or the process dies: only what is on the disk is left, and nobody is the leader after a start.
-Restart(n) ==
+RestartAt(n) ==
   /\ faults.restarts < MaxRestarts
   /\ mem' = [mem EXCEPT ![n] = disk[n]]
   /\ role' = [role EXCEPT ![n] = "follower"]
@@ -245,7 +246,7 @@ Restart(n) ==
   /\ UNCHANGED <<disk, life, msgs, ghosts, sent>>
 
 \* A machine burns together with its disk, and an empty one takes its place.
-Replace(n) ==
+ReplaceAt(n) ==
   /\ faults.burnt < MaxBurnt
   /\ \A m \in Nodes : mem[m].joined
   /\ LET new == [term |-> 0, vote |-> NoVote, log |-> <<>>, joined |-> FALSE]
@@ -260,7 +261,7 @@ Replace(n) ==
   /\ UNCHANGED <<msgs, ghosts, sent>>
 
 \* An empty machine asks both others which terms there are: it does not know what the one before it has promised.
-Hear(n) ==
+HearAt(n) ==
   /\ ~mem[n].joined
   /\ \E o \in Nodes \ (heard[n] \cup {n}) :
        /\ heard' = [heard EXCEPT ![n] = @ \cup {o}]
@@ -271,17 +272,28 @@ Lose == /\ msgs # {}
         /\ \E m \in msgs : msgs' = msgs \ {m}
         /\ UNCHANGED <<mem, disk, life, role, commit, peer, heard, asked, ghosts, sent, faults>>
 
+Propose == \E n \in Nodes : ProposeAt(n)
+Answer  == \E n \in Nodes : AnswerAt(n)
+Ask     == \E n \in Nodes : AskAt(n)
+Take    == \E n \in Nodes : TakeAt(n)
+Stand   == \E n \in Nodes : StandAt(n)
+Vote    == \E n \in Nodes : VoteAt(n)
+Lead    == \E n \in Nodes : LeadAt(n)
+Restart == \E n \in Nodes : RestartAt(n)
+Replace == \E n \in Nodes : ReplaceAt(n)
+Hear    == \E n \in Nodes : HearAt(n)
+
 Next ==
-  \/ \E n \in Nodes : Propose(n)
-  \/ \E n \in Nodes : Answer(n)
-  \/ \E n \in Nodes : Ask(n)
-  \/ \E n \in Nodes : Take(n)
-  \/ \E n \in Nodes : Stand(n)
-  \/ \E n \in Nodes : Vote(n)
-  \/ \E n \in Nodes : Lead(n)
-  \/ \E n \in Nodes : Restart(n)
-  \/ \E n \in Nodes : Replace(n)
-  \/ \E n \in Nodes : Hear(n)
+  \/ Propose
+  \/ Answer
+  \/ Ask
+  \/ Take
+  \/ Stand
+  \/ Vote
+  \/ Lead
+  \/ Restart
+  \/ Replace
+  \/ Hear
   \/ Lose
 Spec == Init /\ [][Next]_vars
 

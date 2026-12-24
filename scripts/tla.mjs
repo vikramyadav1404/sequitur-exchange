@@ -1,7 +1,7 @@
 // @ts-check
-// Usage: npm run tla                     check both models, then check that every broken variant fails
+// Usage: npm run tla                     check all models, then check that every broken variant fails
 //    or: npm run tla -- --skip <step>    run one broken variant and print its counterexample (exit code 1)
-// Model checks spec/Recovery.tla and spec/Matching.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
+// Model checks spec/Recovery.tla, spec/Matching.tla and spec/Cluster.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
 // .tools/ (not committed) and their SHA-256 is checked before every run. Uses only Node's own modules.
 
 import { spawnSync } from "node:child_process";
@@ -16,7 +16,7 @@ const SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 const JAR = join(".tools", `tla2tools-${VERSION}.jar`);
 const BROKEN = [12, 13]; // TLC's exit codes: something is not true in a state, or not of a step
 
-/** @typedef {{ skip: string, breaks: string }} Variant */
+/** `with`: other bounds, if the mistake does not show within the usual ones.  @typedef {{ skip: string, breaks: string, with?: Record<string, number | string> }} Variant */
 /** @typedef {{ name: string, text: string, config: string, variants: Variant[] }} Model */
 /** @returns {Model} */
 const read = (/** @type {string} */ name, /** @type {string} */ variants) => ({
@@ -27,7 +27,12 @@ const read = (/** @type {string} */ name, /** @type {string} */ variants) => ({
 });
 const recovery = read("Recovery", "variants.json");
 const matching = read("Matching", "Matching.variants.json");
-const models = [recovery, matching];
+const cluster = read("Cluster", "Cluster.variants.json");
+const models = [recovery, matching, cluster];
+/** Other bounds in which the real model of three machines is checked, too. @type {Record<string, number | string>[]} */
+const clusterBounds = JSON.parse(readFileSync("spec/Cluster.bounds.json", "utf8"));
+/** @param {string} config @param {Record<string, number | string>} [bounds] */
+const within = (config, bounds = {}) => Object.entries(bounds).reduce((c, [name, value]) => c.replace(new RegExp(`^  ${name} = .*$`, "m"), `  ${name} = ${value}`), config);
 /** Every state that the engine reaches within small bounds, and every step between them; test/engine/smallWorld.test.ts checks the same file. */
 const small = JSON.parse(readFileSync("spec/Matching.states.json", "utf8"));
 
@@ -68,7 +73,7 @@ function runTlc(/** @type {Model} */ m, cfg = m.config, dump = false) {
 /** The configuration of a broken variant: one step left out, and only the one thing that this has to break. */
 function brokenConfig(/** @type {Model} */ m, /** @type {Variant} */ v) {
   const kind = /PROPERTIES\n([\s\S]*)$/.exec(m.config)?.[1]?.includes(v.breaks) ? "PROPERTY" : "INVARIANT";
-  const cfg = m.config.replace("Skip = {}", `Skip = {"${v.skip}"}`).replace(/INVARIANTS[\s\S]*$/, `${kind} ${v.breaks}\n`);
+  const cfg = within(m.config, v.with).replace("Skip = {}", `Skip = {"${v.skip}"}`).replace(/INVARIANTS[\s\S]*$/, `${kind} ${v.breaks}\n`);
   if (!cfg.includes(v.skip)) fail(`spec/${m.name}.cfg has no line \`Skip = {}\``);
   return cfg;
 }
@@ -131,7 +136,13 @@ if (argv.length > 0) {
 let problems = 0;
 for (const m of models) {
   const real = runTlc(m);
-  const unused = unusedActions(real.output).filter((a) => a !== "CarryOnAfterFailedFsync"); // broken variant only
+  let unused = unusedActions(real.output).filter((a) => a !== "CarryOnAfterFailedFsync"); // broken variant only
+  for (const bounds of m === cluster && real.status === 0 ? clusterBounds : []) {
+    const more = runTlc(m, within(m.config, bounds));
+    unused = unused.filter((a) => unusedActions(more.output).includes(a));
+    if (more.status !== 0) problems++;
+    console.log(`${m.name}, ${JSON.stringify(bounds)}: ${more.status === 0 ? `everything holds in all ${states(more.output)} states` : `FAILED:\n${more.output}`}`);
+  }
   if (real.status !== 0) {
     problems++;
     console.log(`${m.name}: the model FAILED:\n${real.output}`);

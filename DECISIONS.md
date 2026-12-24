@@ -1158,3 +1158,65 @@ Everybody who waits is told when a new trader comes. When many come at the same 
 were a quarter of a million answers, and an order waited for seconds.
 - The first ten are told of at once. Then all others together, twice a second.
 - Events are not touched by this: they are still sent at once.
+
+## D83 - Three machines: Raft, with a journal beside the log (builds D61 and D62)
+The design of D62 is built now, in `src/cluster`, with two changes. The operator's guide and the promises are in docs/cluster.md.
+- **The protocol is Raft's** (Ongaro and Ousterhout, 2014) wherever it decides something: terms, one vote for each term, the comparison of journals before a vote, and
+  committing older entries only together with one of the leader's own term. It is known, others have examined it, and the thirteen rules of D61 are all in it
+  or beside it. Not taken: elections by timeout (D84), changing the number of machines, snapshots that are sent.
+- **A journal of its own.** D62 wanted a term in every record of the log. Now entries wait in `journal.ndjson`, with their terms, and only what is
+  committed goes into `log.ndjson`. So the format of the log stays as it is, for both engines, all tools and all old markets; the log is never cut;
+  recovery, snapshots, refs and the pages work as before; and a machine can always be used alone again.
+- **What it costs**: each event is written and fsynced twice on every machine.
+- **A follower asks** for what comes behind its last entry, and that is its confirmation for everything before it (D62). It says it only after its fsync.
+- **Before a leader takes orders** it has to commit an entry of its own and apply everything before it. Only then it knows all refs, ids and names.
+- **The engine knows nothing of all this.** It gets committed events, in order.
+
+| Rejected | Why |
+|---|---|
+| The term in every record of the log | a new format, for both engines, and a log whose end can be dropped again |
+| A library for Raft | the project has no dependencies, and the point is to see every step. For a market that people depend on, take a library (three-machines.md, section 9) |
+| Answering before the entry is on two disks | then a fire can take confirmed orders |
+| The leader sends entries to its followers before its own fsync | allowed in Raft, and quicker. Not worth another order of steps to check |
+
+## D84 - The operator says who shall stand, the machines vote (changes D62)
+In D62 the operator himself locked two machines, compared their logs and chose. That is right as long as he makes no mistake, or his program does not.
+- **Now he asks one machine to stand for election**, and the others vote. A vote is on the disk before it is given, and there is one in each term. So the rules `first`,
+  `again`, `newest` and `one`, which he had to keep, are kept by the machines, and two operators at once are no danger.
+- **It asks twice.** The first question changes nothing. Otherwise a machine that can't win would stop a leader that is at work.
+- **Nobody stands by himself.** Whoever is cut off can't start anything, and every change has somebody who wanted it. The price is as in D62: without the operator
+  the market stands still.
+- **The very first leader**, and the last machine after two have burned, can't get a vote. `lead --alone` lets it lead if both others say that they are new.
+- **Commands go to a desk** (`src/server/desk.ts`), and the web server does not know if one machine is behind it or three. Any machine takes orders and brings them to the leader. The leader
+  looks at the token itself (B41).
+- **Whoever does not know** if his order counts hears just that (`not confirmed`), and his page sends it again with the same ref (D59, D60).
+
+| Rejected | Why |
+|---|---|
+| The operator compares and chooses | safety would depend on a person or on a program that has crashed in the middle |
+| Automatic elections | they need times that fit the network, and they decide when nobody looks. The votes are there, so this could be added |
+| Sending the page to the leader's address | the token is stored for one address, and nobody could prove his name at another one |
+
+## D85 - Keys between the machines
+The machines decide together what is confirmed, so nobody else may take part. TLS with pre-shared keys (`ECDHE-PSK-CHACHA20-POLY1305`), from Node itself.
+- **Every pair has a key of its own.** With one for all, each machine could speak for the two others and confirm alone.
+- **The connection says who it is**, and a question that says something else is refused.
+- **Claims to names go through the journal** (D75). All machines have the same key for names, so a token is good at each of them.
+
+| Rejected | Why |
+|---|---|
+| Certificates | Node can't make them, so it needs another program, a small authority, and somebody who renews them in time |
+| An HMAC on every message | then replaying old ones, mixing directions and secrecy have to be solved here, and TLS has done that |
+| Trusting the network, or the proxy of the web pages | the proxy does not see these connections |
+
+## D86 - How three machines are tried (extends D48 and D61)
+- **The protocol has no network, no clock and no chance in it** (`src/cluster/member.ts`), so a simulator can run it: real protocol, journal, market and engine, on three
+  simulated disks, all from one seed. After every step it checks the promises, and in the end everything has to go on again.
+- **Every run has other kinds of trouble.** With all of it at once hardly any order ever got through, and nothing interesting happened.
+- **A search over the real code** goes through every order of steps within small bounds (`explore.ts`). It found in seconds what 20,000 runs had not (B40).
+- **A TLA+ model** has every message by itself, late, doubled or lost (docs/tla.md).
+- **New machines get events and not a snapshot.** They run all of them and compare the state, so nothing has to be believed. A snapshot would save about a second for a million
+  events, and the log has to be there anyway.
+- **A machine that differs is not repaired.** It stops, because nobody knows why it differs.
+- **A damaged journal is never cut** where something was complete: the machine may have promised it. Cutting there is how other systems have lost confirmed data
+  (Alagappan and others, 2018). Only a write that a crash has cut short is dropped, and nobody was told of that.

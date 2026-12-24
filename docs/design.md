@@ -253,7 +253,8 @@ there is one order of events without any locks.
 
 ## 11. Three machines (a design, not built)
 
-[three-machines.md](three-machines.md) says how the market would survive a machine that burns: one main, two helpers that copy
+[cluster.md](cluster.md) is about the market on three machines (`src/cluster`, D83). The first design for it,
+[three-machines.md](three-machines.md), says how the market would survive a machine that burns: one main, two helpers that copy
 its log, and an operator who changes the main. `src/machines` is the model behind it (D61).
 - `model.ts`: `next()` lists everything that can happen in a situation, and what it breaks. Every rule can be left out.
 - `search.ts`: goes through all situations, breadth first, so the first mistake that it finds has a shortest story. It keeps
