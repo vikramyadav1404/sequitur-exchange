@@ -670,3 +670,29 @@ Remaining, **equivalent**, unreachable or only about time:
 | `leaderDesk.ts` | what is forgotten when a machine does not lead any more | it is forgotten again before it takes the first command of its next term |
 | `runner.ts` | what it says for the operator's log | for people |
 | `runner.ts` | wait a little longer or shorter, ask once more, forget a timer that does nothing any more | time, or one more question |
+
+## An amend names the whole order (D87)
+
+`npx stryker run --mutate` over the changed lines of the book, the risk gate, the engine, the state hash, the log, the snapshots and the server, and over the form of the page
+(`web/src/exchange/amend.ts`), each part with the tests that belong to it. The OCaml side: `npm run ocaml:mutants`, whose logs now have these amends, too.
+
+**Gaps** found and fixed. The tests did not notice it when
+- a large snapshot (D69) did not say that what the orders have filled is in the state hash. Such a snapshot does not fit its own hash, so a start left it out and replayed the whole log: the right
+  state, but slowly, and without a word. Now the test of restarts asks that no snapshot is left out;
+- a large snapshot had the new field also in a market without such an amend, where older versions have to find what they know;
+- the text of an answer (`src/replay/canonical.ts`) did not say what was filled, or that an amend has ended the order: only `npm run ocaml:diff` compared that;
+- the book was asked what an order has filled that is not there.
+
+One condition of the form could not make a difference and was removed.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `engine.ts` | an amend with the new field is recognized by the field alone; the answer of an amend might be missing | no other command has the field; there is always one |
+| `engine.ts` | an amend without a new price is compared with the band | nothing is less or more than `undefined` |
+| `engine.ts` | cancels and new limits take the longer way in `stepAndCompare` | the risk gate has never refused one of them |
+| `riskGate.ts` | the largest quantity is compared although there is none; a market order is asked for its price | the same; it has none |
+| `eventLog.ts`, `canonical.ts`, `largeSnapshot.ts` | write a field without a value | JSON leaves it out |
+| `quickRecord.ts` | another value before the first record | every amend sets it before it is read |
+| `recovery.ts` | commands without a quantity are asked for one | they have none, and that counts as 0 |
+| `market.ts` | the old field in another command than an amend | it is refused anyway, with another text |

@@ -14,6 +14,8 @@ that came first. Then the questions start.
 
 - An order is changed. Does it keep its place in the queue? [With a smaller quantity it does](../test/stories/amendStp.stories.test.ts "A1. qty decrease at the same price keeps the queue place"), [with a
   bigger one it goes to the back](../test/stories/amendStp.stories.test.ts "A2. qty increase loses priority: the order moves to the tail of its level").
+- An order for 10 is changed to 8, and 5 of it fill while the change is on its way. How many are left? [Three](../test/stories/amendWhole.stories.test.ts "W1. the fill comes first: of 8 lots in all, 5 are filled, so 3 are left"), because
+  8 is the whole order. My first answer was eight, and all my tests agreed with it ([bug 46](../BUG_DIARY.md#b46---real-lots-that-were-filled-while-an-amend-was-on-its-way-were-traded-a-second-time)).
 - A trader's new order would trade with an older order of the same trader. There are [four answers](../DECISIONS.md#d30---self-match-prevention-stp), and the
   order says which one it wants.
 - A fill-or-kill order could fill completely, but the first order it meets is from the same trader. If it asked to
