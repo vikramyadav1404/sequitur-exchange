@@ -102,6 +102,8 @@ It is good for ever: also when the log has gone on, it says if the first 5700 ev
 
 **If a market is refused because of this**, put a good copy of the log back. If you know who has changed it, and want to go on with the log as it is, move `log.chain` to another place. The next start begins a new one.
 
+**A copy of the folder** is best made while the server is stopped. If it has to be made while the market runs, copy `log.chain` first and the log after it. The other way round the chain can be ahead of the log, and then the copy looks as if its end were gone.
+
 A log from before D97 gets its first line at the first start of this version. No byte of it changes. The line says what the log was like at that moment, and not if it was right.
 
 ### If this version gives other answers
