@@ -1583,3 +1583,28 @@ that much only to nobody.
 | Server-sent events or a WebSocket | the long poll is there, with its limits and its tests, and a reader who wants the newest state needs no more |
 | On by default if everybody can take a name anyway | then the switch for names would silently decide about this, too |
 | CORS headers for pages of other sites | nobody has asked for it, and "no other site may read an answer" is a sentence without exceptions as long as there is none |
+
+## D97 - A chain over the log shows if somebody has changed it (extends D38, D41, D63 and D66)
+The checksum of a record finds a flipped bit. It is no protection against somebody who changes a quantity: he computes the new checksum with one line of code. The start then opened the market with his log, also if an event was missing, if two had
+changed places, or if there was one more.
+
+- **A head is the SHA-256 of the log up to an event.** SHA-256 works through its input piece by piece, and each step takes the result of the one before. So a head stands for everything before it, in this order. That is what a chain of hashes from
+  record to record gives, too.
+- **It is not in the records but in a file next to the log**, `log.chain`. The format of the log stays v3. Older logs get heads for all of their events, older versions, the OCaml engine and every page can read the log as before, and
+  the machines of a cluster write the same bytes. And a head can be worked out with `head` and `sha256sum`, so nobody has to believe this program.
+- **A head after every hundredth event, after a second without one, and at every stop.** More of them would not make it safer: each one stands for all events before it. How many there are only says how exactly the place can be named, and how many events have none when the process is killed.
+- **It is never ahead of the disk.** A head is only written when the log is flushed up to there, and orders no fsync of its own. So a power cut can take heads away, but never leave one that the log does not have. That is what makes it
+  possible to refuse without a doubt. The simulator checks it with power cuts, failed fsyncs and flipped bits.
+- **A line that can't be read is passed over.** After a power cut the end of this file can be anything. The heads around it say the same, so nothing is lost. A line has a checksum, so that a mistake of the disk in this file is not taken for a change of the log.
+- **A clean stop is written down.** Otherwise somebody could add events to a market that is off: a start would take them for the ones that came in after the last head.
+- **A changed log is refused, and `--accept-loss` does not help.** That is for events that are gone. Here all of them are there, and some are wrong. Whoever wants to go on has to take the chain away with his own hands.
+- **It has no key, and says so.** The program has to be able to write heads, so whoever has its rights can do it, too. What is out of his reach is a head that is somewhere else. The server prints one for that at every start and stop, and `npm run chain` compares.
+
+| Rejected | Why |
+|---|---|
+| A hash of the previous record in every record | the same protection and no more: whoever can change one record can also compute all that follow. It needs a new format of the log, which older versions, the other engine and every reader have to learn, and old events would have none |
+| A head for each block of events, made from the head before it and the block | a head would depend on where the blocks begin. Two machines with the same log would have different ones, and nobody could work one out from the log alone |
+| An HMAC, or a signature | the key would be in the same folder, or in the memory of the same process. It would look stronger than it is |
+| To put the head into the snapshots | they are deleted now and then, and a market can do without them |
+| To send heads to somebody else, for example a public log | a service that has to be there, and somebody who has to look. The line that is printed can go anywhere |
+| A Merkle tree | it can prove that one event is in the log without showing the others. Here everybody has the whole log |

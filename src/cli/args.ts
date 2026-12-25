@@ -2,6 +2,7 @@
 
 import { basename } from "node:path";
 import type { Durability } from "../log/eventLog.js";
+import { ChangedLogError } from "../storage/chain.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { DamagedLogError, LOG_NAME, OtherRulesError, UnknownRecordError } from "../storage/recovery.js";
 
@@ -60,7 +61,7 @@ export function openLog<T>(open: () => T): T {
   try {
     return open();
   } catch (e) {
-    if (e instanceof UnknownRecordError || e instanceof DamagedLogError || e instanceof OtherRulesError) fail(e.message);
+    if (e instanceof UnknownRecordError || e instanceof DamagedLogError || e instanceof ChangedLogError || e instanceof OtherRulesError) fail(e.message);
     throw e;
   }
 }

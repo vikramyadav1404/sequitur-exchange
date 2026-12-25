@@ -39,7 +39,7 @@ import { Watch } from "../server/watch.js";
 import { joinPath } from "../storage/fs.js";
 import { makePrivate, nodeFs, othersCanRead } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
-import { recoveryNotes, takeMarket } from "./market.js";
+import { chainNotes, recoveryNotes, takeMarket } from "./market.js";
 
 const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster", "accounts"], ["first", "lan", "proxy", "public-log", "public-data", "new-names-key", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
@@ -126,6 +126,10 @@ if (absent !== undefined) {
   setInterval(() => absent.tick(market.isOpen(), send), TICK_MS);
 }
 
+// Heads for what comes in slowly (D97). Whoever kills the server can change what came after the last one without anybody noticing it.
+const SEAL_MS = 1_000;
+setInterval(() => guard(() => market.seal()), SEAL_MS);
+
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
   const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), haltedAt: () => market.haltedAt(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, { token: undefined, operator: false }).catch(onError) };
@@ -176,8 +180,9 @@ server.listen(port, host, () => {
   if (args.switches.has("lan")) for (const a of lanAddresses()) console.log(`  same Wi-Fi:  http://${a}:${port}`);
   console.log(`  operator:    ${operatorLine()}`);
   if (runner !== undefined) console.log(`  cluster:     machine ${cluster?.me} of ${cluster?.cluster}. It is a follower until the operator says something else: npm run cluster -- state`);
+  console.log(`  log:         SHA-256 ${headLine()}`);
   console.log(`  market:      ${dir}, ${state.lastSeq === 0 ? "new" : `${state.lastSeq} events recovered (${from === "empty" ? "all" : `${from} and ${replayed}`} replayed)`}`);
-  for (const note of recoveryNotes(recovered)) console.log(`  recovery:    ${note}`);
+  for (const note of [...recoveryNotes(recovered), ...chainNotes(market.chainNews())]) console.log(`  recovery:    ${note}`);
   for (const note of notes) console.log(`  ${note}`);
   for (const warning of warnings(config)) console.log(`  careful:     ${warning}`);
   console.log("\nCtrl+C stops it. The market is kept.");
@@ -200,9 +205,15 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     guard(() => market.close());
     server.close();
     server.closeAllConnections();
-    console.log(`\nStopped after event ${market.last()}. The next start goes on from there.`);
+    console.log(`\nStopped after event ${market.last()}. The next start goes on from there.\nSHA-256 of the log ${headLine()}. Whoever keeps this line in another place can find out later if somebody has changed the log (npm run chain).`);
     process.exit(0);
   });
+}
+
+/** As `npm run chain -- <dir> --expect` takes it. */
+function headLine(): string {
+  const { seq, head } = market.head();
+  return `${seq}:${head}`;
 }
 
 function clusterConfig(): ClusterConfig | undefined {

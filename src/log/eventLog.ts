@@ -178,6 +178,8 @@ export class FileLogWriter implements LogWriter {
     private readonly fs: FileSystem = nodeFs,
     private readonly durability: Durability = { kind: "none" },
     private end?: LogEnd,
+    /** Gets every record with its newline (D97). */
+    private readonly follower?: { add(record: string): void },
   ) {
     if (durability.kind === "batch" && (!Number.isSafeInteger(durability.every) || durability.every <= 0)) {
       throw new Error(`batch size must be a positive integer, got ${durability.every}`);
@@ -188,6 +190,7 @@ export class FileLogWriter implements LogWriter {
     if (this.waits) this.held.push(`${line}\n`);
     else this.fs.append(this.path, `${line}\n`, this.end?.length);
     if (this.end !== undefined) this.end = afterRecord(this.end, line);
+    this.follower?.add(`${line}\n`);
     this.sinceSync++;
     if (this.waits) return;
     if (this.durability.kind === "per-event" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
@@ -211,6 +214,10 @@ export class FileLogWriter implements LogWriter {
     }
     this.fs.fsync(this.path);
     this.sinceSync = 0;
+  }
+  /** Is everything that was appended on the disk? */
+  isFlushed(): boolean {
+    return this.sinceSync === 0;
   }
   /** The checksum over all records so far; undefined if the writer was not told where the log ends. */
   sum(): string | undefined {

@@ -14,13 +14,14 @@
 // 4. fsync the log: some of what was just read may only be in the operating system's cache.
 // 5. After an accepted loss, set aside every snapshot and mark beyond the prefix. The log will now grow along another history, and
 //    once it is long enough such a snapshot would look usable again.
+//    The heads of `log.chain` beyond it go the same way (src/storage/chain.ts, D97).
 // So recovery never invents events and never destroys what it read: the result is always the state after some prefix of the
 // records in the log, all of it is durable, and nothing is left out without a word. A failed fsync is thrown (D39).
 // 6. Versions before D70 refused some orders that the position limit allows, so the same log can give another state there. Where
 //    that is possible, a snapshot only counts if the log still gives its state. If not, recovery refuses (OtherRulesError). A
 //    snapshot that says that it was made by the same rules needs no such comparison (D73). The same for markets with so many lots
 //    that older versions have rounded something (D74).
-// Two more things are refused, and no file is changed: a record with the right checksum that this version can't read, because a
+// Three more things are refused, and no file is changed: a log that is not the one that `log.chain` tells of (ChangedLogError, D97); a record with the right checksum that this version can't read, because a
 // newer version has written it (UnknownRecordError, D59), and a good record that the engine can't handle (EngineError, D66).
 
 import { initialState, stepAndCompare, type EngineState } from "../engine/engine.js";
@@ -28,6 +29,7 @@ import { EMPTY_LOG, GrowingEnd, LogScan, type LogEnd } from "../log/eventLog.js"
 import type { QuickRecord } from "../log/quickRecord.js";
 import { LARGEST_POSITION } from "../risk/riskGate.js";
 import type { OrderId, Output, ParticipantId, RiskConfig, SequencedEvent } from "../domain/types.js";
+import { Chain, CHAIN_NAME, ChangedLogError, compare, readHeads, shorten, type Compared, type Head } from "./chain.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import type { SavedState } from "./largeSnapshot.js";
@@ -53,6 +55,8 @@ export type RecoverOptions = {
   readonly follow?: (ownerOf: (id: OrderId) => ParticipantId | undefined) => RecordReader;
   /** Gets what the engine answers to every event that it goes through again, which are the ones after the snapshot. Some may come twice. */
   readonly answered?: (event: SequencedEvent, outputs: readonly Output[]) => void;
+  /** Go on with `log.chain`, or begin one (D97). If there is one, the log is always compared with it. */
+  readonly chain?: boolean;
 };
 
 export type Recovered = {
@@ -71,6 +75,8 @@ export type Recovered = {
   readonly watch: RulesWatch;
   /** Was the whole log replayed to find out that the answers in a snapshot are still right? A new snapshot saves the next start that. */
   readonly compared: boolean;
+  /** Ready to go on after the last good event. Undefined if there is none and nobody wants one. */
+  readonly chain: Chain | undefined;
 };
 
 /** Orders among the replayed events that older versions answer differently (D70, D74): how many, and the events of the first ones. */
@@ -90,7 +96,7 @@ export class DamagedLogError extends Error {}
 export class EngineError extends Error {}
 
 /** The steps are above. On a real disk the caller has to hold the lock of the market (src/server/lock.ts, D64). */
-export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each, follow: reader, answered }: RecoverOptions = {}): Recovered {
+export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each, follow: reader, answered, chain: wantsChain = false }: RecoverOptions = {}): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
   const snapshots = listSnapshots(fs, dir);
   const why = new Map<string, string>(); // why a snapshot can't be used
@@ -120,8 +126,13 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
   }
   const rest = (size ?? 0) - scan.validLength;
   const ahead = [...snapshots, ...listMarks(fs, dir)].filter((name) => eventsOf(name) > good).sort((a, b) => eventsOf(b) - eventsOf(a));
-  if (!acceptLoss && (ahead.length > 0 || !(rest === 0 || fs.reading(logPath, (file) => canBeUnfinished(file, scan.validLength))))) {
-    throw new DamagedLogError(describeDamage(fs, dir, size === undefined ? undefined : scan, ahead));
+  const heads = readHeads(fs, dir)?.heads;
+  const { hash, wrong, ahead: beyond } = heads === undefined && !wantsChain ? NO_CHAIN : compare(fs, logPath, scan.validLength, good, heads ?? []);
+  // This comes first: an event that was taken out makes the log shorter, too, and that is no loss that somebody could accept.
+  const closed = heads?.at(-1);
+  if (wrong !== undefined || (closed?.end === true && scan.validLength > closed.bytes)) throw new ChangedLogError(describeChange(dir, good, wrong, closed));
+  if (!acceptLoss && (ahead.length > 0 || beyond !== undefined || !(rest === 0 || fs.reading(logPath, (file) => canBeUnfinished(file, scan.validLength))))) {
+    throw new DamagedLogError(describeDamage(fs, dir, size === undefined ? undefined : scan, ahead, beyond));
   }
 
   let last = first;
@@ -158,6 +169,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
     fs.truncate(logPath, scan.validLength);
   }
   if (size !== undefined) fs.fsync(logPath);
+  if (beyond !== undefined) shorten(fs, dir, scan.validLength, freeName(fs, dir, CHAIN_NAME, STALE_SUFFIX));
 
   for (const name of ahead) fs.rename(joinPath(dir, name), joinPath(dir, freeName(fs, dir, name, STALE_SUFFIX))); // kept, but never read again
   // The new names, and the log's own name (its creator may have died before this), must survive a crash.
@@ -177,6 +189,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
     decidedAnew: last.decidedAnew,
     watch,
     compared,
+    chain: hash === undefined ? undefined : new Chain(fs, dir, hash, good, scan.validLength),
     skippedSnapshots: [
       ...ahead.map((name) => `${name}: lastSeq ${eventsOf(name)} is beyond the log (${good} events)`),
       ...snapshots.flatMap((name) => (ahead.includes(name) || !why.has(name) ? [] : [`${name}: ${why.get(name)}`])),
@@ -188,6 +201,7 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+const NO_CHAIN = { hash: undefined, wrong: undefined, ahead: undefined };
 const OTHER_LOG = "it was made from another log than the one next to it";
 
 /** A snapshot to begin with. */
@@ -382,8 +396,21 @@ function describeOtherRules(dir: string, snapshot: string, seq: number | undefin
   ].join("\n");
 }
 
+/** The log is complete and can be read, but it is another one. */
+function describeChange(dir: string, good: number, wrong: Compared["wrong"], closed: Head | undefined): string {
+  const what = wrong === undefined ? `has ${good} events, but the market was closed after event ${closed?.seq}: the others are not from this program` : `is not as it was written: something between event ${wrong.after + 1} and event ${wrong.upTo} is different`;
+  return [
+    `${joinPath(dir, LOG_NAME)} ${what}. No file was changed.`,
+    `  Every record there can be read and has the right checksum, so this was no accident of the disk. Somebody, or another program, has changed the log.`,
+    ...(wrong === undefined ? [`  It is also like this if a version of this program that does not know ${CHAIN_NAME} has run the market since then.`] : []),
+    `  - If you have a good copy of the log, put it back.`,
+    `  - If you know who has changed it, and want to go on with the log as it is, move ${CHAIN_NAME} out of ${dir}. The next start begins`,
+    `    a new one, and nobody can say later if the events before it are as they were written.`,
+  ].join("\n");
+}
+
 /** What is wrong, what is still there, and what somebody can do about it. */
-function describeDamage(fs: FileSystem, dir: string, log: LogScan | undefined, ahead: readonly string[]): string {
+function describeDamage(fs: FileSystem, dir: string, log: LogScan | undefined, ahead: readonly string[], beyond: Head | undefined): string {
   const path = joinPath(dir, LOG_NAME);
   const behind = log === undefined ? undefined : fs.reading(path, (file) => goodRecordsBehind(file, log.validLength));
   const newest = ahead[0];
@@ -393,6 +420,7 @@ function describeDamage(fs: FileSystem, dir: string, log: LogScan | undefined, a
     `${path} ${problem}. No file was changed.`,
     ...(behind === undefined ? [] : [`  Behind the damage there are ${behind.count} good record(s), number ${behind.first} to ${behind.last}.`]),
     ...(newest === undefined ? [] : [`  ${newest} was written after event ${eventsOf(newest)}, so the log had at least that many.`]),
+    ...(beyond === undefined ? [] : [`  ${CHAIN_NAME} was written until event ${beyond.seq}, so the log had at least that many.`]),
     ...(whole === undefined ? [] : [`  ${whole} is good and has the state after event ${snapshotSeq(whole)}.`]),
     `  A crash does not leave this behind. Events that were confirmed may be lost, so this is not for recovery to decide.`,
     `  - If you have a good copy of the log, put it back.`,

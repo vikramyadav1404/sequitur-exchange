@@ -345,7 +345,7 @@ describe("restarts", () => {
     before.close();
     const after = open();
     expect([after.last(), after.who(token), after.book()]).toEqual([2, who, before.book()]);
-    expect(readdirSync(dir).sort()).toEqual(["log.ndjson", KEY_NAME, "snap-000000000002.json"]);
+    expect(readdirSync(dir).sort()).toEqual(["log.chain", "log.ndjson", KEY_NAME, "snap-000000000002.json"]);
     rmSync(dir, { recursive: true });
   });
 
@@ -360,7 +360,7 @@ describe("restarts", () => {
     await waits;
     await m.news(2, new AbortController().signal);
     expect(m.submit(who, buy(100, 5))).toEqual({ ok: false, why: "stopped", error: "the server is closing" });
-    expect(fs.list(DIR)).toEqual(["log.ndjson", KEY_NAME, "snap-000000000002.json"]);
+    expect(fs.list(DIR)).toEqual(["log.chain", "log.ndjson", KEY_NAME, "snap-000000000002.json"]);
     expect(openMarket(fs).recovered()).toMatchObject({ from: "snap-000000000002.json", replayed: 0 });
   });
 

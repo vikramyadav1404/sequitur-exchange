@@ -4,7 +4,7 @@
 // it, and prints what it did plus the recovered state hash.
 // If the log is damaged, it only says so and changes nothing. With --accept-loss it then goes on without everything after the
 // damage: it cuts the log there and renames later snapshots to *.stale. What it cuts off is always kept, in log.cut-<seq>.
-// It also changes nothing if a newer version has written the log (D59), or if another program has the market open (D64).
+// It also changes nothing if somebody has changed the log and `log.chain` shows it (D97), if a newer version has written the log (D59), or if another program has the market open (D64).
 
 import { renderBook } from "../book/render.js";
 import { isHalted } from "../engine/engine.js";
@@ -31,5 +31,6 @@ console.log(`replayed:  ${r.replayed} event(s)`);
 console.log(renderBook(r.state.book.snapshot()));
 console.log(`lastSeq:   ${r.state.lastSeq}`);
 console.log(`stateHash: ${stateHash(r.state)}`);
+if (r.chain !== undefined) console.log(`chain:     the log is as it was written; SHA-256 ${r.state.lastSeq}:${r.chain.head().head}`);
 if (isHalted(r.state)) console.log(`halted:    since event ${r.state.haltedAt}`);
 for (const [who, since] of r.state.disabled) console.log(`disabled:  ${who}, since event ${since}`);

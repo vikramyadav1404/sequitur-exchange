@@ -51,7 +51,7 @@ if (out !== undefined) {
 } else {
   await takeMarket(dir as string, "Use an empty directory.");
   const snapshotEvery = intFlag(args, "snapshot-every");
-  const options = { durability: durabilityFlag(args) ?? { kind: "per-event" as const }, ...(snapshotEvery === undefined ? {} : { snapshotEvery }) };
+  const options = { durability: durabilityFlag(args) ?? { kind: "per-event" as const }, chain: true, ...(snapshotEvery === undefined ? {} : { snapshotEvery }) };
   dw = openLog(() => DurableExchange.open(nodeFs, dir as string, new FakeClock(1_000, 1), options));
   if (dw.current().lastSeq !== 0) fail(`${dir} already holds a log (${dw.current().lastSeq} events); use an empty directory`);
   live = dw;
@@ -77,7 +77,7 @@ for (let i = 0; i < n; i++) {
   live.submit(cmd);
 }
 
-dw?.flush();
+dw?.close();
 const cpOut = args.flags.get("checkpoints-out");
 if (cpOut !== undefined) {
   if (lw === undefined) fail("--checkpoints-out works with --out only");

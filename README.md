@@ -50,6 +50,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Accounts | a name on the server can have a password: kept as a salted scrypt hash, limited against guessing, taken only over https or on the server's own computer; the operator can say that every new name needs one, or that only he gives out names ([docs/security.md](docs/security.md#passwords)) | `npx vitest run test/server/passwords.test.ts` | D95 |
 | Public market data | prices, quantities and trades for everybody, without a name and without saying whose they are; off by default ([docs/security.md](docs/security.md#who-can-see-what)) | `npx vitest run test/server/publicData.test.ts` | D96 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
+| Tamper detection | a file next to the log has its SHA-256 after every hundredth event and at every stop; a start refuses a log in which an event was changed, taken out, put in, moved or cut off, although all checksums are right. Whoever can write a new one of these files can only be found out with a line that was kept in another place ([docs/storage.md](docs/storage.md#has-somebody-changed-the-log)) | `npx vitest run test/storage/chain.test.ts` | D97 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
 | Long logs and large events | a log is read piece by piece and never as a whole, and an event can have any number of outputs; what a market has to remember for ever takes a few bytes for each order | `npm run stress -- --events 300000` | D65-D69 |
@@ -286,6 +287,7 @@ in one directory: `log.ndjson` (the event log) and `snap-<seq>.json` (snapshots)
      that this command counts. It is copied to `log.cut-<seq>` and then cut off;
    - anything else was complete once and is damaged now, and so is a log that ends before its newest snapshot or mark. **Then recovery
      changes nothing and does not open the market.** It says where the damage is and what is still good;
+   - compare the log with `log.chain`, which has its SHA-256 after some of its events. If somebody has changed an event and made its checksum right again, it is another log: refused, too (D97);
    - if the snapshot belongs to this log, the engine replays the records after it; otherwise an older one is tried, and
      without any the engine replays all of them;
    - fsync the log and the directory, so everything that was just read is really on the disk.
@@ -454,6 +456,7 @@ npm run test:prop        # property tests only
 PROP_RUNS=5000 npm run test:prop -- --testTimeout=0   # more generated cases
 PROP_SEED=<seed> PROP_PATH=<path> npm run test:prop   # replay one exact failure (printed on failure)
 npm run sim -- --seeds 500                            # simulate the durable exchange under faults
+npm run chain -- data/market                          # is the log still the one that was written?
 npm run stress -- --events 300000                     # long logs, large events, kills, no memory, with real processes
 npm run ocaml:diff                                    # the same logs through the OCaml engine (needs OCaml)
 npm run test:mutation    # slow; also a manual GitHub Actions workflow
@@ -610,6 +613,8 @@ incoming order, U = order ids accepted so far.
   Added. Simpler to trust, more work per event. (D16, D36)
 - **A checksum per log record**: CRC-32 over the record's exact text catches any changed character, so recovery can tell a
   damaged record from a write that was not finished. (D38, D63)
+- **Hashes of the log in a file next to it, and not a hash in every record**: the same protection against a changed log, and the format, the older logs and the other
+  readers stay as they are. (D97)
 - **Refuse a damaged log instead of cutting it**: a market that asks before it starts is a nuisance; one that starts without
   a part of its confirmed orders is worse. (D63)
 - **The lock that SQLite takes instead of a native module**: Node has no function for a lock on a file, but its built-in SQLite

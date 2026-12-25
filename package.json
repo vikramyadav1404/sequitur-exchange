@@ -11,6 +11,7 @@
     "replay": "npm run build --silent && node dist/cli/replay.js",
     "feed": "npm run build --silent && node dist/cli/feed.js",
     "test:mutation": "stryker run",
+    "chain": "npm run build --silent && node dist/cli/chain.js",
     "recover": "npm run build --silent && node dist/cli/recover.js",
     "bench": "npm run build --silent && node dist/cli/bench.js",
     "stress": "npm run build --silent && node dist/cli/stress.js",

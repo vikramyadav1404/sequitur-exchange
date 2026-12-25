@@ -19,6 +19,7 @@ import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent } from "../log/eventLog.js";
 import { replayEvents, stateHash } from "../replay/replay.js";
 import { joinPath } from "../storage/fs.js";
+import { CHAIN_NAME, readHeads } from "../storage/chain.js";
 import { CUT_PREFIX, DamagedLogError, LOG_NAME } from "../storage/recovery.js";
 import { eventsOf, listMarks, listSnapshots, snapshotName } from "../storage/snapshot.js";
 import { assertNever, type EngineCommand, type SeqNo, type SequencedEvent } from "../domain/types.js";
@@ -225,9 +226,9 @@ class Run {
 
   /** Open the exchange. A damaged log has to be refused; then somebody accepts the loss. Undefined if an fsync failed. */
   private start(damaged: boolean): DurableExchange | undefined {
-    const { durability, snapshotEvery, snapshotGrowth, largeSnapshots } = this.plan;
+    const { durability, snapshotEvery, snapshotGrowth, largeSnapshots, sealEvery } = this.plan;
     const open = (acceptLoss: boolean) =>
-      this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery, snapshotGrowth, largeSnapshots, acceptLoss }));
+      this.attempt(() => DurableExchange.open(this.fs, DIR, { now: () => this.now }, { durability, snapshotEvery, snapshotGrowth, largeSnapshots, acceptLoss, chain: sealEvery !== undefined, sealEvery }));
     const files = () => JSON.stringify(this.fs.list(DIR).map((name) => [name, this.fs.read(joinPath(DIR, name))]));
     const before = files();
     try {
@@ -340,8 +341,9 @@ class Run {
     return rest.length > end && (rest[end] === "\n" || rest.startsWith(record.slice(0, end)));
   }
 
-  /** A snapshot or a mark that tells of more than `good` events. */
+  /** A snapshot or a mark that tells of more than `good` events, or a head of the chain. */
   private ahead(good: number): string | undefined {
+    if (readHeads(this.fs, DIR)?.heads.some((h) => h.seq > good) === true) return CHAIN_NAME;
     return [...listSnapshots(this.fs, DIR), ...listMarks(this.fs, DIR)].find((name) => eventsOf(name) > good);
   }
 

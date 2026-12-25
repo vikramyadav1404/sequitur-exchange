@@ -3,6 +3,7 @@
 // shows that every program really uses them. It compiles the sources to a folder of its own first.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
+import { encodeEvent, parseEventLine } from "../../src/log/eventLog.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { nodeFs } from "../../src/storage/nodeFs.js";
 import type { EngineCommand, ParticipantId } from "../../src/domain/types.js";
@@ -52,7 +54,7 @@ async function freePort(): Promise<number> {
 }
 
 /** Start `serve`. Resolves with everything that it has printed once it is up. */
-async function serve(dir: string): Promise<{ process: ChildProcess; printed: string; port: number }> {
+async function serve(dir: string): Promise<{ process: ChildProcess; printed: string; all: () => string; port: number }> {
   const port = await freePort();
   const p = spawn(process.execPath, [program("serve"), "--dir", dir, "--port", String(port), "--no-house"], { stdio: ["ignore", "pipe", "pipe"] });
   running.add(p);
@@ -62,7 +64,7 @@ async function serve(dir: string): Promise<{ process: ChildProcess; printed: str
     p.stderr?.on("data", (d) => (printed += String(d)));
     p.once("exit", (code) => down(new Error(`serve ended with ${code}: ${printed}`)));
   });
-  return { process: p, printed, port };
+  return { process: p, printed, all: () => printed, port };
 }
 
 let n = 0;
@@ -123,7 +125,7 @@ describe("a damaged market", () => {
     expect([accepted.code, accepted.err]).toEqual([0, ""]);
     expect(accepted.out).toMatch(/^log: {7}2 valid record\(s\), cut \d+ char\(s\) off the end\n {11}stopped at: record 3: checksum mismatch\n {11}kept in: log\.cut-000000000003\nskipped: {3}snap-000000000020\.json: lastSeq 20 is beyond the log \(2 events\)\n/);
     expect(readFileSync(log(dir), "latin1") + readFileSync(join(dir, "log.cut-000000000003"), "latin1")).toBe(before.find(([f]) => f === "log.ndjson")?.[1]);
-    expect((await serve(dir)).printed).toContain("2 events recovered (all replayed)\n\n"); // nothing more to say
+    expect((await serve(dir)).printed).toMatch(/2 events recovered \(all replayed\)\n {2}recovery: {4}log\.chain had no head, so nobody can say if the 2 events in the log are as they were written\. .*\n\n/); // the only one was behind the damage (D97)
 
     writeFileSync(log(`${dir}-backup`), readFileSync(log(`${dir}-backup`)));
     expect(run("recover", `${dir}-backup`).out).toBe(good); // a good copy is as good as before
@@ -131,11 +133,62 @@ describe("a damaged market", () => {
 
   it("a write that was cut short does not stop the server; it says what it has cut off", async () => {
     const dir = market(12);
-    const text = readFileSync(log(dir), "latin1");
-    writeFileSync(log(dir), text.slice(0, -50), "latin1");
+    const written = readFileSync(log(dir), "latin1");
+    const next = (written.split("\n").at(-2) as string).replace('"seq":12', '"seq":13'); // a crash in the middle of event 13
+    const text = `${written}${next.slice(0, -50)}`;
+    writeFileSync(log(dir), text, "latin1");
     const { printed } = await serve(dir);
-    expect(printed).toMatch(/11 events recovered \(snap-000000000010\.json and 1 replayed\)\n {2}recovery: {4}the last write was not finished: \d+ character\(s\) after event 11 were cut off and kept in log\.cut-000000000012\n/);
-    expect(readFileSync(log(dir), "latin1") + readFileSync(join(dir, "log.cut-000000000012"), "latin1")).toBe(text.slice(0, -50));
+    expect(printed).toMatch(/12 events recovered \(snap-000000000010\.json and 2 replayed\)\n {2}recovery: {4}the last write was not finished: \d+ character\(s\) after event 12 were cut off and kept in log\.cut-000000000013\n/);
+    expect(readFileSync(log(dir), "latin1") + readFileSync(join(dir, "log.cut-000000000013"), "latin1")).toBe(text);
+  });
+
+  it("a log that somebody has changed, with all checksums right, is refused by every program; `chain` says where, and compares it with a head from another place (D97)", async () => {
+    const dir = join(root, "forged");
+    expect(run("simulate", "--n", "250", "--seed", "5", "--dir", dir).code).toBe(0);
+    const s = await serve(dir); // the last word of the server is a line that somebody can keep
+    s.process.kill("SIGTERM");
+    await once(s.process, "exit");
+    running.delete(s.process);
+    const [, seq, head] = /\nStopped after event (\d+)\..*\nSHA-256 of the log \d+:([0-9a-f]{64})\. /.exec(s.all()) as unknown as [string, string, string];
+    const good = run("chain", dir, "--expect", `${seq}:${head}`);
+    expect([good.code, good.out]).toEqual([0, `log:       ${seq} events, SHA-256 ${seq}:${head}\nlog.chain: 5 head(s), and all of them are right. The last one is after event ${seq}, when the market was closed\nexpected:  right, up to event ${seq} it is the log that was expected\n`]);
+
+    const lines = readFileSync(log(dir), "latin1").trimEnd().split("\n");
+    const first = createHash("sha256").update(`${lines.slice(0, 120).join("\n")}\n`).digest("hex"); // a line from an earlier day
+    expect(run("chain", dir, "--expect", `120:${first}`)).toMatchObject({ code: 0, out: expect.stringContaining("right, up to event 120 it is the log that was expected") });
+    expect(run("chain", dir, "--expect", `9999:${first}`)).toMatchObject({ code: 1, out: expect.stringContaining(`WRONG, the log has only ${seq} events`) });
+    const event = parseEventLine(lines[119] as string);
+    if (!event.ok) throw new Error(event.error);
+    lines[119] = encodeEvent({ ...event.value, ts: event.value.ts + 1 });
+    writeFileSync(log(dir), `${lines.join("\n")}\n`);
+    const before = files(dir);
+    const refused = run("recover", dir);
+    expect([refused.code, refused.out, refused.err.split("\n")[0]]).toEqual([2, "", `error: ${log(dir)} is not as it was written: something between event 101 and event 200 is different. No file was changed.`]);
+    expect(run("recover", dir, "--accept-loss")).toEqual(refused);
+    expect(run("serve", "--dir", dir, "--port", String(await freePort()))).toEqual(refused);
+    const forged = run("chain", dir, "--expect", `${seq}:${head}`);
+    expect([forged.code, forged.out.split("\n").slice(1)]).toEqual([1, ["log.chain: NOT the log that was written: something between event 101 and event 200 is different", `expected:  WRONG, up to event ${seq} it is another log`, ""]]);
+    expect(files(dir)).toEqual(before);
+
+    // A server that is killed: what came in a second before has a head already.
+    const quiet = market(5);
+    const killed = await serve(quiet);
+    const ask = async (path: string, body: object, token = "") => (await (await fetch(`http://127.0.0.1:${killed.port}/api/${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) })).json()) as { token: string; seq: number };
+    const { token } = await ask("join", { name: "Asha" });
+    expect((await ask("orders", { type: "NewLimit", side: "Buy", price: 80, qty: 1 }, token)).seq).toBe(6);
+    await expect.poll(() => run("chain", quiet).out, { timeout: 5_000 }).toContain("The last one is after event 6\n");
+    await kill(killed.process);
+    expect(run("chain", quiet).code).toBe(0);
+
+    const broken = market(12);
+    damage(broken, 7);
+    expect(run("chain", broken)).toMatchObject({ code: 1, out: expect.stringMatching(/^log: {7}6 events, .*\n {11}behind them it can't be read: record 7: checksum mismatch\nlog\.chain: the log had at least 12 events\n$/) });
+
+    // Without the file next to it only the head from another place is left.
+    rmSync(join(dir, "log.chain"));
+    expect([run("chain", dir).code, run("chain", log(dir), "--expect", `${seq}:${head}`).code]).toEqual([0, 1]);
+    expect((await serve(dir)).printed).toContain(`log.chain had no head, so nobody can say if the ${seq} events in the log are as they were written`);
+    expect([run("chain").code, run("chain", dir, "--expect", "12").code, run("chain", join(root, "nothing")).code]).toEqual([2, 2, 2]);
   });
 
   it("a snapshot that can't be used is named", async () => {

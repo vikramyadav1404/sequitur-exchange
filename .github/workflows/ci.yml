@@ -18,6 +18,7 @@ jobs:
       - run: npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson
       - run: npm run sim -- --seeds 500
       - run: npm run sim -- --seeds 500 --growing
+      - run: npm run sim -- --seeds 500 --chain
       - run: npm run stress -- --events 300000 --kills 10 --garbage 64 --heap 64
       - run: npm ci
         working-directory: web

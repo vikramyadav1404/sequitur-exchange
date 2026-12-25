@@ -6,6 +6,7 @@ import { FileLogWriter, type Durability } from "../log/eventLog.js";
 import { Sequencer, type Clock } from "../sequencer/sequencer.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, recover, type Recovered, type RecoverOptions } from "../storage/recovery.js";
+import type { Chain, ChainNews, Head } from "../storage/chain.js";
 import { LARGE, listMarks, RULES, writeMark, writeSnapshot } from "../storage/snapshot.js";
 import type { EngineCommand, Output, Ref, SequencedEvent } from "../domain/types.js";
 
@@ -18,11 +19,17 @@ export type DurableOptions = RecoverOptions & {
    * square of the log.
    */
   readonly snapshotGrowth?: number;
+  /** With `chain`: write a head after so many events (D97); default SEAL_EVERY. */
+  readonly sealEvery?: number | undefined;
   readonly largeSnapshots?: number; // from so many ids and orders on a snapshot is written in lines; default LARGE
 };
 
+/** More would make `log.chain` longer, and fewer would leave more events without a head if the process is killed. */
+export const SEAL_EVERY = 100;
+
 export class DurableExchange {
   private stopped = false;
+  private closed = false;
   private mark: string | undefined;
   private lastSnapshot: number; // the event of the newest one that is good; 0 if there is none
 
@@ -34,6 +41,9 @@ export class DurableExchange {
     private readonly sequencer: Sequencer,
     private readonly opts: DurableOptions,
     readonly recovered: Recovered,
+    private readonly chain: Chain | undefined,
+    /** What the start has found out about `log.chain`. Undefined without one. */
+    readonly chainNews: ChainNews | undefined,
   ) {
     this.mark = listMarks(fs, dir)[0];
     this.lastSnapshot = recovered.from === "empty" ? 0 : recovered.state.lastSeq - recovered.replayed;
@@ -52,8 +62,9 @@ export class DurableExchange {
       fs.fsync(logPath);
       fs.fsyncDir(dir);
     }
-    const writer = new FileLogWriter(logPath, fs, opts.durability, r.logEnd);
-    const exchange = new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r);
+    const news = r.chain?.begin();
+    const writer = new FileLogWriter(logPath, fs, opts.durability, r.logEnd, r.chain);
+    const exchange = new DurableExchange(r.state, fs, dir, writer, new Sequencer(clock, writer, r.state.lastSeq), opts, r, r.chain, news);
     if (r.compared) exchange.snapshot(); // the next start then does not have to replay the whole log again (D73)
     return exchange;
   }
@@ -73,7 +84,10 @@ export class DurableExchange {
 
   /** Many of them, with one fsync at the end (D86): for a machine that gets old events from another one and does not count before it has them. */
   takeAll(work: () => void): void {
-    this.unlessStopped(() => this.writer.together(work));
+    this.unlessStopped(() => {
+      this.writer.together(work);
+      this.sealIfDue();
+    });
   }
 
   /** The event is in the log now. */
@@ -86,6 +100,7 @@ export class DurableExchange {
       if (event.seq >= this.lastSnapshot * (1 + growth)) this.snapshot();
       else this.moveMark();
     }
+    this.sealIfDue();
     return { event, outputs: r.outputs };
   }
 
@@ -97,6 +112,30 @@ export class DurableExchange {
       this.lastSnapshot = this.state.lastSeq;
       return name;
     });
+  }
+
+  /** Heads for `log.chain` (D97), when the log is on the disk up to here anyway. Its `flush` is not called for them. */
+  private sealIfDue(): void {
+    if (this.chain !== undefined && this.chain.open() >= (this.opts.sealEvery ?? SEAL_EVERY) && this.writer.isFlushed()) this.chain.seal();
+  }
+  /** Write a head now, if there is something new and the log is on the disk up to here. */
+  seal(): void {
+    this.unlessStopped(() => {
+      if (this.writer.isFlushed()) this.chain?.seal();
+    });
+  }
+  /** The SHA-256 of the whole log, for somebody who wants to keep it elsewhere. Undefined without a chain. */
+  head(): Head | undefined {
+    return this.chain?.head();
+  }
+  /** Nothing comes after this any more. */
+  close(): void {
+    if (this.closed) return;
+    this.unlessStopped(() => {
+      this.writer.flush();
+      this.chain?.close();
+    });
+    this.closed = true;
   }
 
   /** Is there a good snapshot of the current state? */
@@ -129,6 +168,7 @@ export class DurableExchange {
    */
   private unlessStopped<T>(work: () => T): T {
     if (this.stopped) throw new Error("the exchange stopped after an error; open it again to recover");
+    if (this.closed) throw new Error("the exchange is closed");
     try {
       return work();
     } catch (e) {

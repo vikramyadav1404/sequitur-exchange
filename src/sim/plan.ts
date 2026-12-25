@@ -28,6 +28,8 @@ export type SimPlan = {
   /** As in DurableOptions (D69). A plan from a seed has none of these; `growing` adds them. */
   readonly snapshotGrowth?: number;
   readonly largeSnapshots?: number;
+  /** With `log.chain`, and a head in it after so many events (D97); `chained` adds it. */
+  readonly sealEvery?: number;
   readonly steps: readonly SimStep[];
 };
 
@@ -74,6 +76,9 @@ export function planFor(seed: number, count: number = DEFAULT_STEPS): SimPlan {
 
 /** The same plan with marks between the snapshots, and with every snapshot in the format for large states (D69). */
 export const growing = (plan: SimPlan): SimPlan => ({ ...plan, snapshotGrowth: 0.5, largeSnapshots: 0 });
+
+/** The same plan, and somebody looks at every start if the log is still the one that was written (D97). */
+export const chained = (plan: SimPlan): SimPlan => ({ ...plan, sealEvery: 3 });
 
 /** The part of a plan that is not a step. */
 export function showSettings({ durability: d, snapshotEvery, snapshotGrowth }: SimPlan): string {

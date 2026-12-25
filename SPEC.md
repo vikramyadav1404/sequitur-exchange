@@ -702,6 +702,27 @@ larger ones with `npm run machines`. The first rows are the promises, then come 
 | Q21 | docs/three-machines.md has the rules of the model, and the stories that it tells today (D62) | `test/machines/design.test.ts` > "every rule is needed: without it the promise breaks that SPEC.md names, and the story in the document is the one that the model tells today" |
 | Q22 | The guide for the operator works in the model: every step is possible, and the market goes on (D62) | `test/machines/design.test.ts` > "the guide for the operator, step by step in the model" |
 
+## Is this still the log that was written (D97)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| C1 | An event that was changed, taken out, put in or moved is noticed at the next start, although every checksum is right; no file is changed (D97) | `test/storage/chain.test.ts` > "wherever it is and whatever it is (fixed seeds)" |
+| C2 | A log whose end was cut off is refused. Whoever accepts the loss keeps the heads before it (D97) | `test/storage/chain.test.ts` > "the end cut off is noticed, and there somebody can accept the loss: the heads before it still count, and the old file is kept" |
+| C3 | Events that were added to a closed market are noticed (D97) | `test/storage/chain.test.ts` > "more events at the end are noticed if the market was closed" |
+| C4 | Whoever makes a new chain is only noticed with a head from another place (D97) | `test/storage/chain.test.ts` > "whoever makes a new one for his log is not noticed by a start, but by somebody who has kept a head in another place" |
+| C5 | A start without a chain says so (D97) | `test/storage/chain.test.ts` > "whoever takes it away is not refused, but the start says that there was none" |
+| C6 | After a kill only the events behind the last head have none, and the next start gives them one (D97) | `test/storage/chain.test.ts` > "after a kill the events behind the last head have none; from the next start on they have one" |
+| C7 | A head is the SHA-256 of the first bytes of the log, so everybody can work it out (D97) | `test/storage/chain.test.ts` > "has the SHA-256 of the log up to an event, so everybody can work it out with other tools" |
+| C8 | The chain changes nothing about the log, the snapshots or the state (D97) | `test/storage/chain.test.ts` > "changes nothing about the log, the snapshots, the answers or the state" |
+| C9 | There is a head after every hundredth event, at every close, and whenever somebody asks and something is new (D97) | `test/storage/chain.test.ts` > "gets a head every hundred events, with every close, and when somebody asks for one and there is something new" |
+| C10 | No head says more than what is on the disk (D97) | `test/storage/chain.test.ts` > "never says more than what is on the disk, whatever the policy is, and orders no fsync of its own" |
+| C11 | No power cut makes a log look as if somebody had changed it (D97) | `test/storage/chain.test.ts` > "a power cut at any moment, also in the middle of a head or right after a start, never looks like a change (fixed seeds)" |
+| C12 | The same with failed fsyncs and flipped bits (D97) | `test/sim/sim.prop.test.ts` > "the same with a chain over the log (D97): no crash makes it look as if somebody had changed the log, and no head is ahead of it" |
+| C13 | Lines of the chain that can't be read are passed over (D97) | `test/storage/chain.test.ts` > "lines of the chain that can't be read are passed over, wherever they are; the others still count" |
+| C14 | Older logs get a chain and keep every byte (D97) | `test/storage/chain.test.ts` > "%s gets one, keeps every byte, and gives the same state" |
+| C15 | Three machines have the same head, and one whose log was changed does not start (D97) | `test/storage/chain.test.ts` > "all have the same log and so the same head, whoever leads; a machine whose log somebody has changed does not start" |
+| C16 | Every program refuses a changed log, and `chain` says where it is and compares it with a head from another place (D97) | `test/cli/programs.test.ts` > "a log that somebody has changed, with all checksums right, is refused by every program; `chain` says where, and compares it with a head from another place (D97)" |
+
 ## Documentation
 
 | ID | Rule | Checked by |

@@ -17,6 +17,7 @@ import { Answers } from "./answers.js";
 import { Budgets, type Rate } from "./limits.js";
 import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Durability } from "../log/eventLog.js";
+import type { Head } from "../storage/chain.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, type RecoverOptions } from "../storage/recovery.js";
 import type { QuickRecord } from "../log/quickRecord.js";
@@ -224,7 +225,7 @@ export class Market {
         event: (event, line) => (history.skip(line.length + 1), commands.event(event)),
       };
     };
-    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow, answered: (event, outputs) => answers.keep(event, outputs) });
+    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, chain: true, follow, answered: (event, outputs) => answers.keep(event, outputs) });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
     const market = new Market(exchange, names, o.clock, history, commands, answers, o.onEvent);
@@ -765,6 +766,9 @@ export class Market {
   }
 
   /** What recovery found when the market was opened. */
+  chainNews() {
+    return this.exchange.chainNews;
+  }
   recovered() {
     return this.exchange.recovered;
   }
@@ -774,5 +778,17 @@ export class Market {
     this.closed = true;
     this.wakeAll();
     if (!this.exchange.hasSnapshot()) this.exchange.snapshot();
+    if (!this.failed) this.exchange.close();
+  }
+
+  // ---------- is this still the log that was written (src/storage/chain.ts, D97)? ----------
+
+  /** To be called now and then: a head for what has come since the last one. Costs nothing if that is nothing. */
+  seal(): void {
+    if (!this.closed && !this.failed) this.write(() => this.exchange.seal());
+  }
+  /** The SHA-256 of the whole log, and after which event. */
+  head(): Head {
+    return this.exchange.head() as Head;
   }
 }

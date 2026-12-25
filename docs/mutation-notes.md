@@ -786,3 +786,9 @@ mistake is noticed.
 
 Planted by hand in `publicData.ts`, `http.ts`, `orderBook.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that an answer that somebody had already got went on changing, that every event ordered a look of its own, that a
 new process could have the numbers of the old one, or that a place was not given back after a wait without news. There are tests for these now, and every mistake is noticed.
+
+## A chain over the log (D97)
+
+Planted by hand in `chain.ts`, `recovery.ts`, `durableExchange.ts`, `eventLog.ts`, `market.ts`, `serve.ts` and the program `chain`, one at a time, with the tests of the chain, the programs, the market and the simulation. At first nobody noticed that a
+new line went into one that a power cut had cut short, that the name of the new file was not on the disk yet, that a closed market with the policy `none` had a head for events that were not on the disk, or that an old "closed" could
+come to the end of the file when a loss was accepted. There are tests for these now, and every mistake is noticed. One line that nothing could break was not needed, and is gone.

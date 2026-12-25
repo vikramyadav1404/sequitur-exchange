@@ -1,7 +1,7 @@
 # Security: who can do what to a market, and what stops them
 
 For somebody who lets others into a market (`npm run serve`), and for somebody who wants to know what was thought of. The decisions are D75 to
-D77, D91, D95 and D96 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N144 in [SPEC.md](../SPEC.md). Nobody from outside has examined
+D77, D91 and D95 to D97 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N144 in [SPEC.md](../SPEC.md). Nobody from outside has examined
 this. The tests show that certain attacks do not work. They can't show that there are no others.
 
 ## Where trust ends
@@ -12,7 +12,7 @@ this. The tests show that certain attacks do not work. They can't show that ther
 | a request with a token | `src/server/market.ts` | whose name it is, whose order it is, how many commands a second, if the ref is new |
 | a command | `parseCommand` (`src/log/eventLog.ts`), then the engine | every field; then the rules of the market |
 | the server | the browser | the page may run only its own scripts and talk only to its own server; a replica checks every line and the state hashes |
-| other users of this computer | the files of the market | the rights of the files; the lock; checksums, which find mistakes, not forgeries |
+| other users of this computer | the files of the market | the rights of the files; the lock; checksums, which find mistakes; `log.chain`, which finds a changed log ([storage.md](storage.md#has-somebody-changed-the-log)) |
 
 The engine knows nothing about names, tokens or HTTP. A request that is refused in front of it is in no log and changes no state.
 
@@ -238,7 +238,8 @@ does not start if other users can read it.
 - **A name with a password is taken for good** as soon as it is made, and there is room for 1000. On an open server somebody with many addresses could take them all.
 - **A script inside the page** could use the token that is in the browser. The content security policy makes that hard, not impossible. An extension
   of the browser can do it in any case.
-- **The same user, or the administrator, of this computer** can read and change everything. The checksums of the log have no key.
+- **The same user, or the administrator, of this computer** can read and change everything. If he changes only the log, the next start notices it. If he makes a new `log.chain` as well, only somebody who has kept a line that the server has
+  printed can find it out ([storage.md](storage.md#has-somebody-changed-the-log)). There is no signature: the key for it would be on the same computer.
 - **The old lock** (D64) is a socket with a name that can be guessed in the folder for temporary files. Another user of a shared Linux computer could
   take it first, and then the server does not start. Set `TMPDIR` to a folder of your own there.
 - **The fonts of the page come from Google**, which sees the address of whoever opens it. Without them the page takes a font of the system.
