@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { initialState, step, type EngineState } from "../../src/engine/engine.js";
+import { canonicalState } from "../../src/replay/replay.js";
 import { orderId, participantId, price, qty, STP_MODES, type EngineCommand, type Fill, type SeqNo } from "../../src/domain/types.js";
 import { must } from "../support/builders.js";
 import { readText } from "../support/text.js";
@@ -22,11 +23,13 @@ type Order = readonly [id: number, who: number, side: string, price: number, qty
 type Trade = readonly [maker: number, taker: number, buyer: number, seller: number, price: number, qty: number];
 type Seen = { readonly key: string; readonly state: EngineState; readonly book: readonly Order[]; readonly limit: number; readonly sent: number };
 
+const run = (state: EngineState, command: EngineCommand) => step(state, { seq: (state.lastSeq + 1) as SeqNo, ts: 0, command });
+
 /**
  * Every state that can be reached with this many accepted orders, and every step from one to another, as text. The states alone would
  * not be enough: an order that is refused by mistake could also have been sent before the limit was lowered.
  */
-function everything(orders: number): { states: ReadonlySet<string>; steps: ReadonlySet<string> } {
+function everything(orders: number, visit: (state: EngineState, book: readonly Order[]) => void = () => {}): { states: ReadonlySet<string>; steps: ReadonlySet<string> } {
   const states = new Set<string>();
   const steps = new Set<string>();
   let next: Seen[] = [];
@@ -39,7 +42,6 @@ function everything(orders: number): { states: ReadonlySet<string>; steps: Reado
     states.add(key);
     if (from !== undefined) steps.add(`${from} ${key}`);
   };
-  const run = (state: EngineState, command: EngineCommand) => step(state, { seq: (state.lastSeq + 1) as SeqNo, ts: 0, command });
   const setLimit = (state: EngineState, limit: number) => run(state, { type: "ConfigSet", config: { maxAbsPosition: limit } }).state;
 
   for (const limit of LIMITS) add(undefined, setLimit(initialState(), limit), limit, 0, []);
@@ -47,6 +49,7 @@ function everything(orders: number): { states: ReadonlySet<string>; steps: Reado
     const now = next;
     next = [];
     for (const { key, state, book, limit, sent } of now) {
+      visit(state, book);
       const send = (command: Exclude<EngineCommand, { type: "ConfigSet" | "PhaseChange" }>, side: string, more: number): void => {
         const r = run(state, command);
         if (r.outputs[0]?.type === "Rejected") return; // no step in the model
@@ -88,5 +91,31 @@ describe("a market where everything is tried", { timeout: 60_000 }, () => {
     const { states, steps } = everything(expected.orders);
     const sha256 = createHash("sha256").update([...steps].sort().join("\n")).digest("hex");
     expect({ orders: expected.orders, states: states.size, steps: steps.size, sha256 }).toEqual(expected);
+  });
+
+  // The model knows amends by what should be left, and cancels. So what it says about those holds for amends by the whole quantity, too (D87).
+  it("an amend to a whole quantity does what one to the rest of it does, or a cancel if nothing is left of it", () => {
+    const seen = { rest: 0, end: 0, refused: 0, afterFills: 0 };
+    const withoutCounts = (r: ReturnType<typeof run>) => [canonicalState({ ...r.state, filledCounts: false }), r.state.book.filledList()];
+    everything(expected.orders, (state, book) => {
+      for (const [id, , , p, q] of book) {
+        const filled = state.book.filledOf(must(orderId(id)));
+        if (filled > 0) seen.afterFills++;
+        for (const newPrice of PRICES) {
+          for (let whole = 1; whole <= filled + q + 1; whole++) {
+            const asked = { orderId: must(orderId(id)), ...(newPrice === p ? {} : { newPrice: must(price(newPrice)) }) };
+            const got = run(state, { type: "Amend", ...asked, newTotalQty: must(qty(whole)) });
+            const same = run(state, whole > filled ? { type: "Amend", ...asked, newQty: must(qty(whole - filled)) } : { type: "Cancel", orderId: asked.orderId });
+            const [first, ...rest] = got.outputs;
+            const [sameFirst, ...sameRest] = same.outputs;
+            const extra = whole <= filled ? { byAmend: true } : first?.type === "Amended" ? { filled } : {};
+            expect([first, rest]).toEqual([{ ...sameFirst, ...extra }, sameRest]);
+            expect(withoutCounts(got)).toEqual(withoutCounts(same));
+            seen[first?.type === "Rejected" ? "refused" : whole <= filled ? "end" : "rest"]++;
+          }
+        }
+      }
+    });
+    for (const n of Object.values(seen)) expect(n).toBeGreaterThan(1000);
   });
 });

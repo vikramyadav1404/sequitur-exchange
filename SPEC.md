@@ -254,7 +254,7 @@ comparison itself.
 
 ## Model rules (TLA+, D51)
 
-Checked by TLC in every reachable state of two models, within their bounds (`npm run tla`).
+Checked by TLC in every reachable state of its model, within the bounds (`npm run tla`).
 
 | ID | Rule | Checked by |
 |---|---|---|
@@ -275,6 +275,13 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | T15 | No accepted command brings anybody beyond the position limit, also when the limit is lowered and raised (D32, D70) | `spec/Matching.tla` > "LimitHolds" |
 | T16 | Whoever is beyond the limit can come back lot by lot (D70) | `spec/Matching.tla` > "WayBackIsOpen" |
 | T17 | Within small bounds the engine has exactly the states and steps of the model (D72) | `test/engine/smallWorld.test.ts` > "the engine has exactly the states and steps of the TLA+ model" |
+| T18 | Whatever crosses on the way, nobody trades more than the largest quantity that he has ever asked for (D87) | `spec/Amend.tla` > "NeverMoreThanAskedFor" |
+| T19 | Once an amend has arrived, the order gets no further than it says, or stays where it is if it is further already (D87) | `spec/Amend.tla` > "AnAmendIsKept" |
+| T20 | An open order is as large as what it has filled and what is left of it (D87) | `spec/Amend.tla` > "WholeIsFilledAndLeft" |
+| T21 | No order gets beyond the largest quantity in steps (D32, D87) | `spec/Amend.tla` > "NoLargerThanAllowed" |
+| T22 | A finished order stays finished (D87) | `spec/Amend.tla` > "FinishedStaysFinished" |
+| T23 | Within small bounds the engine does with an order exactly what this model says (D87) | `test/engine/amendWorld.test.ts` > "the engine has exactly the states and steps of the TLA+ model, and every answer to a request comes" |
+| T24 | An amend by the whole quantity is one by the rest of it, or a cancel, so what the model of matching says holds for it, too (D72, D87) | `test/engine/smallWorld.test.ts` > "an amend to a whole quantity does what one to the rest of it does, or a cancel if nothing is left of it" |
 
 ## Trading phase and closing auction rules
 

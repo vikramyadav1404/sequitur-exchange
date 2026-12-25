@@ -17,6 +17,7 @@ describe.each([
   ["Recovery", "variants.json", 10],
   ["Matching", "Matching.variants.json", 3],
   ["Cluster", "Cluster.variants.json", 9],
+  ["Amend", "Amend.variants.json", 3],
 ])("TLA+ model: %s", (name, file, atLeast) => {
   const model = readText(`spec/${name}.tla`);
   const config = readText(`spec/${name}.cfg`);

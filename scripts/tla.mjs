@@ -1,7 +1,7 @@
 // @ts-check
 // Usage: npm run tla                     check all models, then check that every broken variant fails
 //    or: npm run tla -- --skip <step>    run one broken variant and print its counterexample (exit code 1)
-// Model checks spec/Recovery.tla, spec/Matching.tla and spec/Cluster.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
+// Model checks spec/Recovery.tla, spec/Matching.tla, spec/Amend.tla and spec/Cluster.tla with TLC. Needs Java 11 or newer. The TLA+ tools are downloaded once to
 // .tools/ (not committed) and their SHA-256 is checked before every run. Uses only Node's own modules.
 
 import { spawnSync } from "node:child_process";
@@ -27,14 +27,17 @@ const read = (/** @type {string} */ name, /** @type {string} */ variants) => ({
 });
 const recovery = read("Recovery", "variants.json");
 const matching = read("Matching", "Matching.variants.json");
+const amend = read("Amend", "Amend.variants.json");
 const cluster = read("Cluster", "Cluster.variants.json");
-const models = [recovery, matching, cluster];
+const models = [recovery, matching, amend, cluster];
 /** Other bounds in which the real model of three machines is checked, too. @type {Record<string, number | string>[]} */
 const clusterBounds = JSON.parse(readFileSync("spec/Cluster.bounds.json", "utf8"));
 /** @param {string} config @param {Record<string, number | string>} [bounds] */
 const within = (config, bounds = {}) => Object.entries(bounds).reduce((c, [name, value]) => c.replace(new RegExp(`^  ${name} = .*$`, "m"), `  ${name} = ${value}`), config);
 /** Every state that the engine reaches within small bounds, and every step between them; test/engine/smallWorld.test.ts checks the same file. */
 const small = JSON.parse(readFileSync("spec/Matching.states.json", "utf8"));
+/** The same for one order that is changed while it fills; test/engine/amendWorld.test.ts checks this file. */
+const changed = JSON.parse(readFileSync("spec/Amend.states.json", "utf8"));
 
 /** @param {string} message @returns {never} */
 function fail(message) {
@@ -97,17 +100,32 @@ function unusedActions(/** @type {string} */ output) {
 
 const states = (/** @type {string} */ output) => /(\d+) distinct states found, 0 states left/.exec(output)?.[1];
 
-/** The states and steps of the matching model in the form that test/engine/smallWorld.test.ts has for the ones of the engine. */
-function graphOf(/** @type {string} */ dot) {
+/** The states and steps of a model in the form that the tests of the engine have for the ones of the engine. A step that changes nothing is none. */
+function graphOf(/** @type {string} */ dot, /** @type {(text: string) => string} */ stateFrom) {
   /** @type {Map<string, string>} */
   const nodes = new Map();
   for (const [, id = "", label = ""] of dot.matchAll(/^(-?\d+) \[label="(.*?)"(?:,style = filled)?\];?$/gm)) nodes.set(id, stateFrom(label.replaceAll("\\n", "\n").replaceAll("\\\\", "\\").replaceAll('\\"', "")));
-  const steps = new Set([...dot.matchAll(/^(-?\d+) -> (-?\d+) /gm)].map(([, from = "", to = ""]) => `${nodes.get(from)} ${nodes.get(to)}`));
+  const steps = new Set([...dot.matchAll(/^(-?\d+) -> (-?\d+) /gm)].filter(([, from = "", to = ""]) => nodes.get(from) !== nodes.get(to)).map(([, from = "", to = ""]) => `${nodes.get(from)} ${nodes.get(to)}`));
   return { states: new Set(nodes.values()).size, steps };
 }
 
-function stateFrom(/** @type {string} */ text) {
-  const value = (/** @type {string} */ name) => new RegExp(`^/\\\\ ${name} = ([\\s\\S]*?)(?=^/\\\\ |(?![\\s\\S]))`, "m").exec(text)?.[1] ?? "";
+/** Does TLC come to the states and steps that the engine has? */
+function isTheEngine(/** @type {ReturnType<typeof graphOf>} */ found, /** @type {{ states: number, steps: number, sha256: string }} */ engine, /** @type {string} */ what, /** @type {string} */ file) {
+  const same = found.states === engine.states && found.steps.size === engine.steps && createHash("sha256").update([...found.steps].sort().join("\n")).digest("hex") === engine.sha256;
+  console.log(`${what}: ${found.states} states and ${found.steps.size} steps, ${same ? "the same ones that the engine has" : `NOT the ones that the engine has (spec/${file})`}`);
+  return same;
+}
+
+const variable = (/** @type {string} */ text, /** @type {string} */ name) => new RegExp(`^/\\\\ ${name} = ([\\s\\S]*?)(?=^/\\\\ |(?![\\s\\S]))`, "m").exec(text)?.[1] ?? "";
+
+function amendState(/** @type {string} */ text) {
+  const [left, filled, whole, most, sent] = ["left", "filled", "whole", "most", "sent"].map((name) => Number(variable(text, name)));
+  const wire = [...variable(text, "wire").matchAll(/\[([^\]]*)\]/g)].map(([, r = ""]) => ["number", "total"].map((f) => Number(new RegExp(`${f} \\|-> (\\d+)`).exec(r)?.[1])));
+  return JSON.stringify([left, filled, whole, most, wire.sort(([a = 0], [b = 0]) => a - b), sent]);
+}
+
+function matchingState(/** @type {string} */ text) {
+  const value = (/** @type {string} */ name) => variable(text, name);
   const records = (/** @type {string} */ name, /** @type {string[]} */ fields) =>
     [...value(name).matchAll(/\[([^\]]*)\]/g)].map((m) => {
       const all = new Map((m[1] ?? "").split(",").map((x) => /** @type {[string, string]} */ (x.split("|->").map((y) => y.trim()))));
@@ -128,8 +146,8 @@ if (argv.length > 0) {
   const { m, v } = chosen;
   const r = runTlc(m, brokenConfig(m, v));
   if (r.status === null || !BROKEN.includes(r.status)) fail(`expected ${v.breaks} to fail, TLC says:\n${r.output}`);
-  const first = /^\/\\ (policy|limit) = (\d+)/m.exec(r.output); // chosen in the first state
-  console.log(`without the step "${v.skip}", ${v.breaks} is false after these steps (${first?.[1]} = ${first?.[2]}):\n${counterexample(r.output).join("\n")}`);
+  const first = /^\/\\ ((?:policy|limit|whole) = \d+)/m.exec(r.output); // chosen in the first state
+  console.log(`without the step "${v.skip}", ${v.breaks} is false after these steps${first === null ? "" : ` (${first[1]})`}:\n${counterexample(r.output).join("\n")}`);
   process.exit(1);
 }
 
@@ -159,10 +177,8 @@ for (const m of models) {
     console.log(ok ? `without "${v.skip}": ${v.breaks} fails after ${counterexample(r.output).length} steps, as it should` : `without "${v.skip}": NO counterexample for ${v.breaks}\n${r.output}`);
   }
 }
-const found = graphOf(runTlc(matching, matching.config.replace(/MaxOrders = \d+/, `MaxOrders = ${small.orders}`), true).dump);
-const sha256 = createHash("sha256").update([...found.steps].sort().join("\n")).digest("hex");
-const same = found.states === small.states && found.steps.size === small.steps && sha256 === small.sha256;
-if (!same) problems++;
-console.log(`Matching, with ${small.orders} orders: ${found.states} states and ${found.steps.size} steps, ${same ? "the same ones that the engine has" : "NOT the ones that the engine has (spec/Matching.states.json)"}`);
+const matched = graphOf(runTlc(matching, matching.config.replace(/MaxOrders = \d+/, `MaxOrders = ${small.orders}`), true).dump, matchingState);
+if (!isTheEngine(matched, small, `Matching, with ${small.orders} orders`, "Matching.states.json")) problems++;
+if (!isTheEngine(graphOf(runTlc(amend, amend.config, true).dump, amendState), changed, "Amend", "Amend.states.json")) problems++;
 console.log(problems === 0 ? "\nall as expected; see a counterexample with: npm run tla -- --skip <step>" : `\n${problems} problem(s)`);
 process.exit(problems === 0 ? 0 : 1);

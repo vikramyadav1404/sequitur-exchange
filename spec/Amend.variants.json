@@ -1,0 +1,8 @@
+[
+  { "skip": "the-whole-order", "breaks": "NeverMoreThanAskedFor" },
+  { "skip": "end-if-it-has-enough", "breaks": "AnAmendIsKept" },
+  { "skip": "finished-is-final", "breaks": "FinishedStaysFinished" },
+  { "skip": "limit-for-the-whole", "breaks": "NoLargerThanAllowed" },
+  { "skip": "keep-the-count", "breaks": "WholeIsFilledAndLeft" },
+  { "skip": "a-smaller-order", "breaks": "WholeIsFilledAndLeft" }
+]

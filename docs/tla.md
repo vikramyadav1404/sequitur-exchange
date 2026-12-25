@@ -1,8 +1,9 @@
-# Three TLA+ models
+# Four TLA+ models
 
 Most of this page is about the first one, of the log, snapshots and recovery. The second one, of
-[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), and the third one, of
-[three machines](#the-third-model-three-machines), are at the end.
+[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), the third one, of
+[three machines](#the-third-model-three-machines), and the fourth one, of [an order that is changed while others trade with
+it](#the-fourth-model-an-order-that-is-changed-while-others-trade-with-it), are at the end.
 
 [spec/Recovery.tla](../spec/Recovery.tla) describes the durable exchange as a small state machine, and
 the model checker TLC tries every order in which its steps and the faults can happen, within bounds.
@@ -256,6 +257,7 @@ file, `npm run tla` the model. So within these bounds nothing can happen in the 
 
 ### What it leaves out
 
+Amends by the whole quantity: `test/engine/smallWorld.test.ts` shows that in every one of these states each of them is an amend by what is left, or a cancel, and both are here.
 FOK and post-only orders, the collar, the largest order size, limits for single traders, orders without a participant, refused commands (they change nothing), trading phases
 and the closing auction, and all large numbers. These are tested: [SPEC.md](../SPEC.md), "Checks that do not depend on the engine". The bounds are small,
 so what needs a fifth order or a third price is not found. This is a check of all cases within the bounds and no proof for all markets.
@@ -312,3 +314,49 @@ What it leaves out: what is in an order and what the engine does with it; time, 
 place from which it has to ask (the model lets it ask from everywhere); that old entries leave the journal and a machine gets them from the log; the claims of names;
 damaged disks; two machines that burn at once; and keys. `npm run cluster:sim` has most of that, with the real code: along single paths, and with `--all` in every
 order within small bounds. **None of this is a proof.** What needs a third order, a fifth term or two slow messages at once is not looked at here.
+
+## The fourth model: an order that is changed while others trade with it
+
+In the second model a command counts in the moment in which it is sent. A real one needs time to arrive, and the order goes on trading meanwhile. [spec/Amend.tla](../spec/Amend.tla) has one
+order, the requests of its sender, and the way between them and the market (D87). A request can arrive at any time, after a later one, or twice.
+
+| Action | Function | Step |
+|---|---|---|
+| `SomeRequest` | `web/src/exchange/amend.ts` > `amendCommand` | the trader asks for another quantity of the whole order, or for its end; he does not know what has filled |
+| `SomeArrival` | `src/risk/riskGate.ts` > `checkOrder`, `src/book/orderBook.ts` > `amend`, `src/book/orderBook.ts` > `endByAmend`, `src/book/orderBook.ts` > `cancel` | what is left is the whole minus what is filled by now; if that is nothing, the order ends |
+| `SomeTrade` | `src/book/lifecycle.ts` > `fill` | others trade with it |
+| `SomeSelfMatch` | `src/book/orderBook.ts` > `selfMatch` | self-match prevention takes lots off it, so the order itself gets smaller (D30) |
+
+| Must always hold | Meaning |
+|---|---|
+| `NeverMoreThanAskedFor` | whatever crosses on the way, nobody trades more than the largest quantity that he has ever asked for |
+| `AnAmendIsKept` | once an amend has arrived, the order gets no further than it says, or stays where it is if it is further already |
+| `WholeIsFilledAndLeft` | the whole order is what it has filled and what is left of it, as long as it is open |
+| `NoLargerThanAllowed` | no order gets beyond the largest quantity in steps |
+| `FinishedStaysFinished` | an order that is filled or cancelled is never open again |
+
+| Rule left out | Breaks | Test of the real code |
+|---|---|---|
+| `the-whole-order` | `NeverMoreThanAskedFor` | `test/stories/amendWhole.stories.test.ts` > "W1. the fill comes first: of 8 lots in all, 5 are filled, so 3 are left" |
+| `end-if-it-has-enough` | `AnAmendIsKept` | `test/stories/amendWhole.stories.test.ts` > "W6. fewer lots than are filled already: a trade can't be taken back, but the rest is cancelled" |
+| `finished-is-final` | `FinishedStaysFinished` | `test/stories/amendWhole.stories.test.ts` > "W8. an order that is filled stays finished, also if the amend asks for more" |
+| `limit-for-the-whole` | `NoLargerThanAllowed` | `test/stories/amendWhole.stories.test.ts` > "E1. the largest quantity of an order is about the whole order, so nobody gets beyond it in steps" |
+| `keep-the-count` | `WholeIsFilledAndLeft` | `test/stories/amendWhole.stories.test.ts` > "W3. several fills, before the amend and after it, and then another amend" |
+| `a-smaller-order` | `WholeIsFilledAndLeft` | `test/stories/amendWhole.stories.test.ts` > "W13. lots that DecrementAndCancel takes away make the order itself smaller; they are not filled" |
+
+`the-whole-order` is B46: until then an amend said what should be left. `npm run tla -- --skip the-whole-order`, for an order of 2:
+
+```
+   1  Request             an amend to 2 is on its way
+   2  SomeTrade           filled = 1, left = 1
+   3  SomeArrival         left = 2
+   4  SomeTrade           filled = 3, and 2 is the most that he has ever asked for
+```
+
+As with the second model, the engine is compared with this one step by step. `test/engine/amendWorld.test.ts` does everything that can happen here with the real engine, every amend also with a new price, so
+that the order leaves its place in the book and comes back. `spec/Amend.states.json` holds how many steps there are and their SHA-256. `npm test` compares the engine with it, `npm run tla` the model.
+
+The bounds (`spec/Amend.cfg`): quantities from 1 to 5, no order above 4, and 3 requests. Every rule that is left out shows with 2 requests and an order of 2.
+
+What it leaves out: prices and the other orders in the book (the second model), the position limit and the phases, and that the page asks again until it has an answer (D60). A request with a ref counts once
+(D59). Here one can count twice, and nothing of the above needs that it does not.
