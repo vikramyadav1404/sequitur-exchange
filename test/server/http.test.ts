@@ -76,7 +76,7 @@ describe("the server", () => {
     expect(await asha.order({ type: "Cancel", orderId: 1 })).toMatchObject({ seq: 4 });
     expect(market.book().asks).toEqual([]);
     const status = (await (await fetch(`${base}/api/status`)).json()) as StatusReply;
-    expect(status).toEqual({ market: "sequitur", last: 4, online: 1 });
+    expect(status).toEqual({ market: "sequitur", last: 4, online: 1, phase: "Continuous", halted: null });
   });
 
   it("an order that is sent again with its ref is in the log once, and both answers name the same place", async () => {
@@ -97,10 +97,10 @@ describe("the server", () => {
       expect([res.status, res.headers.get("retry-after")]).toEqual([200, null]);
       return res.json();
     };
-    expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0 });
+    expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null });
     stop?.();
     const cluster = { machine: 2, role: "follower", leader: 1, term: 3 } as const;
-    expect(await status((await start({ cluster: () => cluster })).base)).toEqual({ market: "sequitur", last: 1, online: 0, cluster });
+    expect(await status((await start({ cluster: () => cluster })).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null, cluster });
   });
 
   it("hands a request to its desk with everything that proves who has sent it: in a cluster the leader looks at that itself (B41)", async () => {

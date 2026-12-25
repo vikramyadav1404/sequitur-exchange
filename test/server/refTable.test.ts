@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
+import { crc32 } from "../../src/log/crc32.js";
 import { PARTS, RefHash, RefTable } from "../../src/server/refTable.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -121,6 +122,23 @@ describe("a market that is opened again", () => {
       m = openMarket(fs, clock);
       check();
     }
+  });
+
+  it("knows the ref of a cancel and of an amend that another program has written in its own way", () => {
+    const fs = new MemoryFileSystem();
+    const m = openMarket(fs);
+    const { who } = join(m, "Asha");
+    m.submit(who, buy(90, 5));
+    // Another order of the fields: the short way of the reader leaves such a record to the long one.
+    for (const [seq, ref, command] of [[3, "a1", '{"orderId":1,"type":"Amend","newTotalQty":4}'], [4, "c1", '{"orderId":1,"type":"Cancel"}']] as const) {
+      const body = `{"v":3,"seq":${seq},"ts":1000000,"ref":"${ref}","command":${command}}`;
+      fs.append(`${DIR}/log.ndjson`, `${body.slice(0, -1)},"crc":"${crc32(body)}"}\n`);
+    }
+    const again = openMarket(fs);
+    expect(again.last()).toBe(4);
+    expect(again.submit(who, { type: "Amend", orderId: 1, newTotalQty: 4, ref: "a1" })).toEqual({ ok: true, value: 3 });
+    expect(again.submit(who, { type: "Cancel", orderId: 1, ref: "c1" })).toEqual({ ok: true, value: 4 });
+    expect(again.last()).toBe(4);
   });
 
   it("opens also if somebody has once cancelled an order that never was: such a ref belongs to nobody", () => {

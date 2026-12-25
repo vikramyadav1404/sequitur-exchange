@@ -20,6 +20,28 @@ describe("a budget", () => {
     expect(take("a", 1)).toBe(0);
   });
 
+  it("gives back what was taken for nothing, to the same key and never above the burst", () => {
+    const clock = new ManualClock();
+    const b = new Budgets({ burst: 2, perSecond: 1 }, () => clock.ms, 2);
+    const left = (key: string) => Array.from({ length: 5 }, () => b.take(key)).filter(Boolean).length;
+    for (let i = 0; i < 50; i++) {
+      expect(b.take("a")).toBe(true);
+      b.giveBack("a");
+    }
+    expect(left("a")).toBe(2); // as if nothing had happened 50 times
+    b.giveBack("a");
+    expect(left("a")).toBe(1);
+    b.take("b");
+    for (let i = 0; i < 9; i++) b.giveBack("b");
+    expect([left("b"), left("a")]).toEqual([2, 0]);
+    b.giveBack("nobody"); // has never taken anything, and there is no shared budget yet
+    expect([b.size(), left("a"), left("b")]).toEqual([2, 0, 0]);
+    // Two keys are all that it may remember: every other one shares a budget, and it gets back what they have taken.
+    expect([b.take("c"), b.take("d"), b.take("c")]).toEqual([true, true, false]);
+    b.giveBack("d");
+    expect([left("e"), left("a")]).toEqual([1, 0]);
+  });
+
   it("does not remember more keys than it may: the ones that are full again are forgotten, and further ones share one budget", () => {
     const clock = new ManualClock();
     const b = new Budgets({ burst: 2, perSecond: 1 }, () => clock.ms, 100);

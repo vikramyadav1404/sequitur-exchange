@@ -44,6 +44,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Participants and self-match prevention | every order has a participant; four STP modes (cancel resting, cancel aggressing, cancel both, decrement and cancel) | `npx vitest run test/stories/amendStp.stories.test.ts` | D19, D30, D31 |
 | Pre-trade risk gate | max order qty, max absolute position (open orders counted as if filled), price collar around the last trade, per-participant overrides; set by a logged `ConfigSet` command | `npx vitest run test/risk` | D32-D34 |
 | Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
+| Trading halt and mass cancel | the operator stops the market in any phase and lets it go on where it was; all orders of one trader, or of everybody, are cancelled in one event; every trader can do it for his own ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/halt.stories.test.ts test/server/halt.test.ts` | D88 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
@@ -62,7 +63,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Benchmarks | the matching core alone: seeded workload, warm-up, per-command latency histogram; and storage: long logs, large events, snapshots, memory | `npm run bench`, `npm run bench:large` | D46, D66 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
 | Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes; a kernel lock lets only one program have a market | `npm run serve`, then open `http://localhost:8080` in two windows | D58, D64 |
-| Web app | trade, amend, cancel, change the market phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
+| Web app | trade, amend, cancel, halt the market, change its phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
 
 ## Design
 
@@ -392,7 +393,8 @@ One market for everybody who opens the page. The server is the durable exchange 
     order is on two disks, and the operator chooses another leader if one dies: [docs/cluster.md](docs/cluster.md). (D83 to D86)
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
-closing auction with everybody. `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
+closing auction with everybody. If something goes wrong he can halt the market and cancel all orders, of one trader or of everybody:
+[docs/halt.md](docs/halt.md). `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
 
 **On the internet.** GitHub Pages only serves files, so it can't run this. Two ways that can:
 
@@ -421,6 +423,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 | Risk gate | examples per limit, and a property that no accepted order breaks a limit | K | `npx vitest run test/risk` |
 | The engine against its rules, without its own code | a third market written from the rules only (exact integers, no imports), checks from the outside, and markets that are related in a known way | X | `npx vitest run test/model` |
 | Auction | worked uncross examples, a brute-force reference uncross with its own tie-break code, properties (maximum volume, nobody filled beyond their limit, at most one partial fill per side, book not crossed after the uncross), seeded random close pinned against an independent RNG | A | `npx vitest run test/auction` |
+| Halts and mass cancels | stories that both engines tell word for word alike; every state of a small market, with every command in it; crashes after every byte of a mass cancel; real HTTP requests; three machines whose leader is lost at a chosen moment | H | `npx vitest run halt haltWorld marketBeforeHalts` |
 | Log and versions | exact round trip, append-only writes, bad lines reported with line numbers, v1/v2/v3 logs load (CRC mismatches: see durability) | G | `npx vitest run test/log` |
 | Replay and hashing | live run -> log -> replay gives the same outputs, hash and checkpoints; `step` never mutates its input; the core uses no clock, randomness or I/O | R | `npx vitest run test/replay test/engine test/purity.test.ts` |
 | Durability and recovery | fault injection on an in-memory file system: power cuts that keep only fsynced bytes, a torn log at every offset, every flipped bit of a log, flipped bytes in snapshots, failed fsyncs, a recovery that is stopped before every step; and the kernel lock with real processes | D | `npx vitest run test/storage` |
@@ -626,7 +629,8 @@ incoming order, U = order ids accepted so far.
 - Every page that is open on the server keeps one connection. Over HTTP/1.1 a browser opens only six to one address, so at
   most six windows of the same browser can be in the market. (D58)
 - The risk gate has static limits per participant (max order qty, max position, price collar); no
-  margin, credit or kill switch.
+  margin and no credit.
+- The market is halted by a person and not by itself when prices jump. Nobody's orders are cancelled because his connection ends (D88).
 - Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).
@@ -692,7 +696,7 @@ src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stres
 test/             stories, unit, property, fault-injection and type-level tests
 examples/         sample log + checkpoints (older checkpoint versions kept as .vN.), a tiny LOBSTER file pair
 ocaml/            the same engine in OCaml, with its own tests
-docs/             design notes, storage and security for operators, mutation notes, the TLA+ models, the OCaml engine, three machines: the guide and the first design
+docs/             design notes, storage, security and stopping the market for operators, mutation notes, the TLA+ models, the OCaml engine, three machines: the guide and the first design
 spec/             TLA+ models of recovery, of matching and of three machines
 scripts/          runs the model checker, mutation testing for the OCaml engine
 web/              browser app (Vite + React) on top of src/

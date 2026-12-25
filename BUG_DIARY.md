@@ -481,6 +481,33 @@ A bug in the first version of the fix for B14. It was found before that was comm
   who gets more than he has ever asked for after four steps.
 - **Covered by**: `test/stories/amendWhole.stories.test.ts`, `test/server/amend.test.ts`, `test/web/amend.test.ts`, `test/engine/amendWorld.test.ts`.
 
+## B47 - REAL: one program that sends without a pause kept everybody else out, also the operator
+- **Found by**: asking if the operator can stop the market when he has to (D88), and trying it with a running server.
+- **Counterexample**: one trader's program sends orders without a pause. It may send 5 a second, and the server refuses all others. But of the orders of somebody else, one every 250 ms from another
+  address, 34 of 40 were refused as well ("this server gets too many commands"), and the operator had to send his command up to nine times, for eight seconds. A program that sends one and the same
+  request again and again did it, too: it counts once, and it was answered before the limit of its sender was asked.
+- **Root cause**: a command was first taken from the limit for all traders together, 200 a second, and only then from the one of its sender. What the second one refused had used up the first.
+- **Fix**: what is not written to the log is given back. What the operator does does not count at all, and for a trader who cancels all of his orders there is another limit. After it none of the 40 was
+  refused, and the operator got through at once.
+- **Covered by**: `test/server/halt.test.ts` > "one program that sends without a pause does not use up the limit of all traders, and the operator gets through in any case (B47)" and > "a program that sends the
+  same request again and again does not use it up either: it is in the log once, so it counts once (B47)".
+
+## B48 - REAL: a request that had begun before a token was taken back still got in
+- **Found by**: looking for a way to put one trader out for good: take his tokens back, then cancel his orders. Can anything of his come after that?
+- **Counterexample**: he sends the headers of an order and the first bytes of its body. The operator takes his tokens back. A second later he sends the rest, and the order is in the log. A request may take
+  20 seconds, so for so long nobody could be sure.
+- **Root cause**: the server found out who is asking when the headers were there, and then waited for the body.
+- **Fix**: it finds that out when everything has arrived, immediately before the command is taken.
+- **Covered by**: `test/server/halt.test.ts` > "a request whose body comes slowly does not outlive the token that it was sent with (B48)".
+
+## B49 - REAL: a program at the operator's own address kept him from stopping it
+- **Found by**: reading the way of a halt through the server once more after B47: which limits does it still meet? The first one is for all requests of one address.
+- **Counterexample**: somebody tries his own program on the computer on which he also runs the server, or sits behind the same router as the operator. The program asks without a pause on 40
+  connections. In 15 seconds and 16 tries the server took no halt from the operator: "too many requests from this address".
+- **Root cause**: that limit comes before anybody is looked at, because it is there to protect the server from strangers. But the key of the operator is in the headers, and to compare it costs nothing.
+- **Fix**: a request with the right key is not counted. One with a wrong key is, so nobody can try keys faster than before.
+- **Covered by**: `test/server/halt.test.ts` > "a program at the operator's own address that asks without a pause does not keep him out either, and a wrong key does not help it (B49)".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMarketServer, type HttpOptions } from "../../src/server/http.js";
-import type { LogReply } from "../../src/server/protocol.js";
+import { crcOf, type LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
 import { decodeState, type StateReply } from "../../src/server/startState.js";
 import { stateHash } from "../../src/replay/replay.js";
@@ -87,5 +87,17 @@ describe("GET /api/state", () => {
     expect(all.some(({ status }) => status === 200)).toBe(true);
     expect(market.last()).toBe(last);
     expect((await get("/api/state", auth)).status).toBe(200);
+  });
+
+  it("whoever has no place left hears why, for the state and for a long piece of the log", async () => {
+    const { market, trade, get, auth } = await start({ limits: { bulk: { atOnce: 1, inLine: 1, perClient: 0 } } });
+    trade(250);
+    for (const path of ["/api/state", "/api/log?after=0&crc=00000000"]) {
+      const { status, body } = await get(path, auth);
+      expect([status, JSON.parse(String(body))], path).toEqual([503, { why: "full", error: "too many clients are loading the log" }]);
+    }
+    // Who is almost up to date needs none.
+    const after = market.last() - 10;
+    expect((await get(`/api/log?after=${after}&crc=${crcOf(market.lineOf(after))}`, auth)).status).toBe(200);
   });
 });

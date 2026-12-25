@@ -37,6 +37,12 @@ export class Budgets {
     return true;
   }
 
+  /** Give back what was taken for something that has not happened. */
+  giveBack(key: string): void {
+    const b = this.left.get(key) ?? this.left.get("");
+    if (b !== undefined) b.left = Math.min(this.rate.burst, b.left + 1);
+  }
+
   private forget(now: number): void {
     for (const [key, { at }] of this.left) if (now - at >= this.full) this.left.delete(key);
   }

@@ -1,0 +1,165 @@
+// A halt and a mass cancel on three machines (D88): they go through the journal like every order, so they have one place among all orders, on every
+// machine the same one, and they count when they are confirmed.
+
+import { describe, expect, it } from "vitest";
+import type { AskEntries } from "../../src/cluster/member.js";
+import type { Output, ParticipantId } from "../../src/domain/types.js";
+import { Replica } from "../../src/server/replica.js";
+import type { LogReply } from "../../src/server/protocol.js";
+import { stateHash } from "../../src/replay/replay.js";
+import { asha, cluster, signIn } from "../support/cluster.js";
+import { M, three, type Machine } from "../support/machines.js";
+import { buy, sell } from "../support/server.js";
+
+const HALT = { type: "Halt", ref: "h" };
+const EVERYBODYS = { type: "OperatorCancel", everybody: true, ref: "e" };
+const good = (value: number) => ({ ok: true, value });
+const NOT_CONFIRMED = { ok: false, why: "not confirmed", error: "the command was written down but is not confirmed: send it again with the same ref" };
+
+const market = (m: Machine) => m.ledger.market;
+const open = (m: Machine): number[] => {
+  const { bids, asks } = market(m).book();
+  return [...bids, ...asks].flatMap((l) => l.orders.map((o) => o.orderId as number));
+};
+const hash = (m: Machine): string => stateHash(market(m).stateNow());
+/** What the engine has answered to event `seq`, worked out from the log of this machine. */
+const answer = (m: Machine, seq: number): Output[] => {
+  const all: Output[][] = [];
+  const copy = new Replica();
+  copy.absorb(market(m).read(copy.position()) as LogReply, (_event, outputs) => all.push([...outputs]));
+  return all[seq - 1] as Output[];
+};
+/** Three machines, all with two orders of Asha (events 2 and 3) and one of Ravi (event 4). */
+function busy(): [Machine, Machine, Machine] {
+  const all = three();
+  all[0].order("Asha", buy(90, 1));
+  all[0].order("Asha", sell(110, 2));
+  all[0].order("Ravi", buy(91, 3));
+  for (const m of [all[1], all[2], all[1], all[2]]) m.follow(all[0]);
+  expect(all.map(open)).toEqual([[3, 1, 2], [3, 1, 2], [3, 1, 2]]);
+  return all;
+}
+
+describe("on three machines", () => {
+  it("a halt counts when it is confirmed: orders that were on their way before it get in, later ones do not, on every machine", () => {
+    const [one, two, last] = busy();
+    const before = one.order("Ravi", buy(92, 1));
+    const halt = one.order("Boss", HALT, true);
+    const after = one.order("Ravi", buy(93, 1));
+    expect([before.answer, halt.answer, after.answer, market(one).haltedAt()]).toEqual([undefined, undefined, undefined, 0]); // only written down by the leader
+    two.follow(one);
+    expect([before.answer, halt.answer, after.answer]).toEqual([good(5), good(6), good(7)]);
+    last.follow(one);
+    for (const m of [one, two, last]) {
+      expect([market(m).haltedAt(), open(m), answer(m, 5), answer(m, 7)], `machine ${m.nr}`).toEqual([6, [4, 3, 1, 2], [{ type: "Accepted", orderId: 4 }], [{ type: "Rejected", orderId: 5, reason: "market halted" }]]);
+      expect(market(m).answerTo(6)).toEqual([{ type: "Halted", since: 6 }]);
+    }
+    expect(new Set([one, two, last].map(hash)).size).toBe(1);
+  });
+
+  it("what the operator does makes nobody's name his for good, not even his own: only a trader's own command does (D75)", () => {
+    const [one, two] = busy();
+    one.order("Boss", HALT, true);
+    one.order("Boss", { type: "OperatorCancel", participant: "Asha", ref: "a" }, true);
+    two.follow(one);
+    expect([one, two].map((m) => m.ledger.notes().includes("Boss"))).toEqual([false, false]);
+    one.order("Boss", { type: "CancelAll", ref: "c" }, true); // here he is a trader
+    two.follow(one);
+    expect([one, two].map((m) => m.ledger.notes().includes('"name":"Boss"'))).toEqual([true, true]);
+  });
+
+  it("the next leader goes on with a halted market, answers the same request in the same way, and ends the halt when the operator says so", () => {
+    const [one, two, last] = busy();
+    one.order("Boss", HALT, true);
+    one.order("Asha", { type: "CancelAll", ref: "c" });
+    two.follow(one);
+    expect(two.stand(last)).toBe(true); // the old leader has nothing more to say
+    last.follow(two);
+    expect(two.order("Boss", HALT, true).answer).toEqual(good(5));
+    expect(two.order("Asha", { type: "CancelAll", ref: "c" }).answer).toEqual(good(6));
+    expect(market(two).answerTo(6)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: 1 }, { type: "Cancelled", orderId: 2, remainingQty: 2 }, { type: "AllCancelled", orders: 2 }]);
+    const refused = two.order("Ravi", buy(94, 1));
+    last.follow(two);
+    expect([refused.answer, answer(two, 7)]).toEqual([good(7), [{ type: "Rejected", orderId: 4, reason: "market halted" }]]);
+    const resumed = two.order("Boss", { type: "Resume" }, true);
+    const taken = two.order("Ravi", buy(94, 1));
+    last.follow(two);
+    one.member.takeWho(two.who());
+    one.follow(two);
+    expect([resumed.answer, taken.answer]).toEqual([good(8), good(9)]);
+    expect([one, two, last].map((m) => [market(m).haltedAt(), open(m), hash(m)])).toEqual(Array.from({ length: 3 }, () => [0, [5, 3], hash(two)]));
+  });
+
+  it("if the leader is lost before anybody has confirmed a mass cancel, the sender hears just that, nothing is cancelled anywhere, and asking again does it once", () => {
+    const [one, two, last] = busy();
+    const lost = one.order("Boss", EVERYBODYS, true); // only on the disk of machine 1
+    expect(two.stand(last)).toBe(true);
+    last.follow(two);
+    one.member.takeWho(two.who());
+    one.desk.settle();
+    expect(lost.answer).toEqual(NOT_CONFIRMED);
+    expect([two, last].map(open)).toEqual([[3, 1, 2], [3, 1, 2]]);
+    const again = two.order("Boss", EVERYBODYS, true);
+    last.follow(two);
+    one.follow(two);
+    expect(again.answer).toEqual(good(5));
+    for (const m of [one, two, last]) expect([open(m), m.events().filter((l) => l.includes("OperatorCancel")).length, market(m).answerTo(5)?.at(-1)]).toEqual([[], 1, { type: "AllCancelled", orders: 3 }]);
+  });
+
+  it("if the leader is lost after another machine has it, but before anybody has heard of it, the next leader has it, and asking again gives its place", () => {
+    const [one, two, last] = busy();
+    const lost = one.order("Boss", EVERYBODYS, true);
+    two.member.take(one.member.answer(two.member.ask() as AskEntries) as never); // written down by machine 2, which does not come to tell it
+    expect([lost.answer, open(two)]).toEqual([undefined, [3, 1, 2]]);
+    expect(two.stand(last)).toBe(true);
+    last.follow(two);
+    expect(two.order("Boss", EVERYBODYS, true).answer).toEqual(good(5));
+    expect([two, last].map(open)).toEqual([[], []]);
+  });
+
+  it("a power cut of any machine loses neither the halt nor the cancels, and the answer is known again", () => {
+    const [one, two, last] = busy();
+    one.order("Boss", HALT, true);
+    one.order("Boss", EVERYBODYS, true);
+    for (const m of [two, last, two, last]) m.follow(one);
+    const said = market(one).answerTo(6);
+    for (const m of [one, two, last]) {
+      m.restart();
+      expect([market(m).haltedAt(), open(m)], `machine ${m.nr}`).toEqual([5, []]);
+    }
+    expect(one.stand(two)).toBe(true);
+    two.hear(one);
+    two.follow(one);
+    expect(one.order("Boss", EVERYBODYS, true).answer).toEqual(good(6));
+    expect([market(one).answerTo(6), said?.length]).toEqual([said, 4]);
+  });
+
+  it("only the operator may do it here, too, and the name of a trader whose first command is a CancelAll is on all machines", () => {
+    const [one, two, last] = busy();
+    const { i } = one.member.lastEntry();
+    for (const body of [HALT, EVERYBODYS, { type: "Resume" }]) expect(one.order("Asha", body).answer).toMatchObject({ ok: false, why: "not allowed" });
+    expect(one.order("Asha", { type: "CancelAll", participant: "Ravi" }).answer).toMatchObject({ ok: false, why: "not allowed" });
+    expect(one.member.lastEntry().i).toBe(i); // nothing of it was written down
+    one.order("Uma", { type: "CancelAll" });
+    for (const m of [two, last]) m.follow(one);
+    for (const m of [one, two, last]) expect((m.fs.read(`${M}/names.key`) as string).match(/Uma/g)).toHaveLength(1);
+  });
+});
+
+describe("with real connections", () => {
+  it("the operator halts and empties the market at a machine that does not lead, and hears there what was done; a trader can't", async () => {
+    const { three: start, errors } = await cluster();
+    const [one, two, last] = await start();
+    const proof = await signIn(two);
+    const operator = { ...proof, operator: true };
+    for (const k of [1, 2]) expect(await two.runner.desk.submit(asha, buy(100, k), proof)).toEqual(good(k + 1));
+    for (const body of [HALT, EVERYBODYS]) expect(await last.runner.desk.submit(asha, body, proof)).toMatchObject({ ok: false, why: "not allowed" });
+    expect(await last.runner.desk.submit(asha, HALT, operator)).toEqual(good(4));
+    expect(await last.runner.desk.submit(asha, buy(100, 3), proof)).toEqual(good(5));
+    expect(await two.runner.desk.submit(asha, EVERYBODYS, operator)).toEqual(good(6));
+    expect(two.market.answerTo(6)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: 1 }, { type: "Cancelled", orderId: 2, remainingQty: 2 }, { type: "AllCancelled", orders: 2 }]);
+    await expect.poll(() => [one, two, last].map((m) => [m.market.last(), m.market.haltedAt(), stateHash(m.market.stateNow())]), { timeout: 5_000 }).toEqual(Array.from({ length: 3 }, () => [6, 4, stateHash(one.market.stateNow())]));
+    expect(await last.runner.desk.submit("Asha" as ParticipantId, EVERYBODYS, operator)).toEqual(good(6)); // the same one again, at another machine
+    expect(errors).toEqual([]);
+  });
+});

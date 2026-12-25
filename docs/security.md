@@ -27,7 +27,8 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 | `GET /api/log`, `GET /api/state` | only with `--public-log` | yes | yes |
 | `POST /api/orders`: a new order | no | in his own name | in his own name |
 | `POST /api/orders`: cancel, amend | no | his own orders | his own orders |
-| `POST /api/orders`: phase, config | no | no | yes |
+| `POST /api/orders`: cancel all orders | no | his own orders | his own orders |
+| `POST /api/orders`: phase, config, halt, resume, cancel all orders of somebody or of everybody | no | no | yes |
 | `POST /api/revoke` | no | his own name | every name of a trader |
 
 There are no passwords and no accounts. A name belongs to whoever takes it first, and a **token** proves it from then on:
@@ -38,6 +39,8 @@ There are no passwords and no accounts. A name belongs to whoever takes it first
   a new one. The operator can do it for somebody who has lost his token: `{"name":"Asha"}`, and hand the new one over.
 - **Sending it again** is possible for whoever has it: a token is like a key, not like a signature. Against a request that is sent twice there are
   refs (D59): the same command with the same ref counts once. A server that others can reach wants a ref with every command.
+- **To put somebody out**: take his tokens back, and then cancel all of his orders ([halt.md](halt.md)). In this order nothing of him can come in after that: who sends a request is looked up when all
+  of it has arrived.
 - It proves nothing for the traders of the house or of an imported log. Nobody can trade as them, even with the right key.
 
 ## What one client can take
@@ -52,15 +55,17 @@ Every number is in `LIMITS` in `src/server/http.ts`. A client is an IPv4 address
 | 2000 bytes for a body, 8 KiB for the headers | the largest command is far below. A longer body is read up to 1 MB more, so that its sender sees the answer, and then cut off |
 | 16 requests on one connection without an answer | browsers send one after the other; more would pile up in memory |
 | 1000 waiting for news, 100 of one client, 10 of one trader | one for each open window. Six windows of one browser is the most that HTTP/1.1 allows |
-| 1000 requests of one client at once, then 500 a second | checking a request costs little. This is for programs that ask without a pause |
+| 1000 requests of one client at once, then 500 a second | checking a request costs little. This is for programs that ask without a pause. Requests with the operator's key do not count, but ones with a wrong key do |
 | 20 new names of one client at once, then one every six seconds | a class can join together, but nobody can take all names in a moment. Coming back with a token does not count |
 | 20 commands of one trader at once, then 5 a second | nobody clicks faster (D58) |
-| 400 commands of all traders at once, then 200 a second | every one is written to the disk before the next one can be. It is about what an ordinary disk can do, so that a line does not grow |
+| 3 times "cancel all my orders" of one trader at once, then one every 2 seconds | counted apart from the other commands, for a trader whose own program has used those up |
+| 400 commands of all traders at once, then 200 a second | every one is written to the disk before the next one can be. It is about what an ordinary disk can do, so that a line does not grow. A command that is refused, or that is in the log already, is not written, so it does not count |
+| 100 times "cancel all my orders" of all traders at once, then 50 a second | the same, but they do not wait behind the orders |
 | 2 long pieces of the log at once, 64 in line, 4 of one client | packing one takes much longer than an order, and there is only one thread. Whoever loads a market asks for one after the other |
 
-Whoever is over a limit gets 429 or 503 with `retry-after`, or is disconnected, before anything has happened. **None of them applies inside the
-server**: recovery, snapshots, the traders of the house and the operator's stop do not go through HTTP. Refusals are counted and printed once a
-minute, not one by one, so that they can't fill a disk.
+Whoever is over a limit gets 429 or 503 with `retry-after`, or is disconnected, before anything has happened. **The operator's requests and commands are not counted**: he has to get
+through when there are too many of the others. Only for a connection, and for waiting for news, he needs a place like everybody. **None of the limits applies inside the server**: recovery,
+snapshots, the traders of the house and the operator's stop do not go through HTTP. Refusals are counted and printed once a minute, not one by one, so that they can't fill a disk.
 
 ## What the server reads and what it says
 

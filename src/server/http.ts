@@ -1,7 +1,8 @@
 // HTTP IN FRONT OF THE SHARED MARKET (D58). Uses only node:http. Everything is JSON, except the page:
 //
 //   GET  /                                  the web app, one HTML file
-//   GET  /api/status                        -> {"market":"sequitur","last":123,"online":2}
+//   GET  /api/status                        -> {"market":"sequitur","last":123,"online":2,"phase":"Continuous","halted":null}
+//        `halted`: the event that has halted the market, or null (D88)
 //   POST /api/join    {"name":"Vikram"}     -> {"participant":"Vikram","token":"..."}   with "token": come back to a name
 //   GET  /api/state                         -> the engine's state after one of the last events (src/server/startState.ts, D81)
 //   GET  /api/log?after=120&crc=cbf43926    -> {"lines":["{\"v\":3,\"seq\":121,...}",...],"last":123,"online":2,"check":{...}}
@@ -9,6 +10,10 @@
 //        {"type":"NewLimit","side":"Buy","price":100,"qty":5}   {"type":"Cancel","orderId":7}   (fields as in the log)
 //        With "ref":"k7Qz", a number of the sender's own, the same command can be sent again if the answer got lost: it is
 //        in the log only once, and the answer has the seq of the first one (D59).
+//        {"type":"CancelAll"}   all open orders of the sender. Only for the operator, with `x-operator`:
+//        {"type":"Halt"}   {"type":"Resume"}   {"type":"OperatorCancel","participant":"Asha"}   {"type":"OperatorCancel","everybody":true}
+//        The reply to one of these five has "answer", too: what the engine says, for example
+//        [{"type":"Cancelled","orderId":7,"remainingQty":5},{"type":"AllCancelled","orders":1}] (docs/halt.md, D88)
 //
 // `after` and `crc` name the last event that the client has; /api/log answers at once if there are newer ones, and
 // otherwise waits for the next one, up to WAIT_MS. So a client that asks again and again sees every event exactly once,
@@ -33,7 +38,7 @@ import { participantId, type ParticipantId } from "../domain/types.js";
 import { DamagedHistoryError } from "./history.js";
 import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import { deskOf, type Desk } from "./desk.js";
-import type { Answer, Market } from "./market.js";
+import { countsFor, type Answer, type Market } from "./market.js";
 import { same } from "./names.js";
 import type { ClusterStatus, Cursor, StatusReply, Why } from "./protocol.js";
 import { parseStrict } from "./strictJson.js";
@@ -54,7 +59,8 @@ export const LIMITS = {
   waitingPerClient: 100,
   requests: { burst: 1_000, perSecond: 500 } as Rate, // of one client, whatever they ask for
   joins: { burst: 20, perSecond: 1 / 6 } as Rate, // new names for one client
-  orders: { burst: 400, perSecond: 200 } as Rate, // commands of all traders together; each of them has less (src/server/market.ts)
+  orders: { burst: 400, perSecond: 200 } as Rate, // commands that all traders together get into the log; each of them has less (src/server/market.ts)
+  stops: { burst: 100, perSecond: 50 } as Rate, // the same for the ones that cancel all orders of a trader: they do not wait behind the orders
   bulk: { atOnce: 2, inLine: 64, perClient: 4 }, // answers with more than BULK old records
   headersMs: 10_000, // to send the headers of a request
   requestMs: 20_000, // to send all of it
@@ -122,7 +128,6 @@ const reply = <T extends object>(a: Answer<T>): Reply => (a.ok ? { status: 200, 
 
 /** Who is asking. This says nothing yet about what he may do. */
 type Caller = {
-  readonly client: string; // the address, or the network of it
   readonly trader: ParticipantId | undefined; // proved by a token
   readonly operator: boolean; // proved by the key
   readonly token: string | undefined;
@@ -135,7 +140,7 @@ export function createMarketServer(o: HttpOptions): Server {
   const page = { plain: Buffer.from(o.page), small: gzipSync(o.page), headers: pageHeaders(o.page) };
   const requests = new Budgets(limits.requests, now);
   const joins = new Budgets(limits.joins, now);
-  const orders = new Budgets(limits.orders, now, 1);
+  const forAll = { orders: new Budgets(limits.orders, now, 1), stops: new Budgets(limits.stops, now, 1), nothing: undefined };
   const waitingOf = { trader: new Places(limits.waitingPerTrader), client: new Places(limits.waitingPerClient) };
   const bulk = { line: new Queue(limits.bulk.atOnce, limits.bulk.inLine), client: new Places(limits.bulk.perClient) };
 
@@ -146,56 +151,60 @@ export function createMarketServer(o: HttpOptions): Server {
     return no(why, error);
   };
 
+  /**
+   * To be called when everything has arrived that the request brings with it. Its body can take a while, and in that time the operator may
+   * have made the sender's tokens worthless (B48).
+   */
   const caller = (req: IncomingMessage): Caller => {
-    const key = req.headers["x-operator"];
     const token = /^Bearer ([\w.-]{1,200})$/.exec(req.headers.authorization ?? "")?.[1];
-    return {
-      token,
-      client: clientOf(addressOf(req, o.behindProxy === true)),
-      trader: market.who(token),
-      operator: typeof key === "string" && same(key, o.operatorKey),
-    };
+    return { token, trader: market.who(token), operator: hasKey(req) };
+  };
+  const hasKey = (req: IncomingMessage): boolean => {
+    const key = req.headers["x-operator"];
+    return typeof key === "string" && same(key, o.operatorKey);
   };
 
   const answer = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<Reply> => {
-    const who = caller(req);
-    if (!requests.take(who.client)) return refuse("too fast", "too many requests from this address");
+    const client = clientOf(addressOf(req, o.behindProxy === true)); // the address, or the network of it
+    // The operator has to get through also when a program at his own address sends without a pause (B49). A wrong key helps nobody.
+    if (!hasKey(req) && !requests.take(client)) return refuse("too fast", "too many requests from this address");
     switch (`${req.method} ${url.pathname}`) {
       case "GET /api/status": {
-        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online(), ...(o.cluster === undefined ? {} : { cluster: o.cluster() }) };
+        const halted = market.haltedAt();
+        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online(), phase: market.phase(), halted: halted === 0 ? null : halted, ...(o.cluster === undefined ? {} : { cluster: o.cluster() }) };
         return { status: 200, body: status };
       }
       case "GET /api/log":
-        return log(req, res, url, who);
+        return log(req, res, url, client, caller(req).trader);
       case "GET /api/state": {
-        if (who.trader === undefined && !openLog) return no("not signed in", ONLY_TRADERS);
+        if (!openLog && caller(req).trader === undefined) return no("not signed in", ONLY_TRADERS);
         if (url.search !== "") return no("bad request", "this address has no fields");
-        return (await inBulkLine(res, who.client, () => ({ status: 200, body: market.startState(), again: true }))) ?? refuse("full", "too many clients are loading the log");
+        return (await inBulkLine(res, client, () => ({ status: 200, body: market.startState(), again: true }))) ?? refuse("full", "too many clients are loading the log");
       }
       case "POST /api/join": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
         const { name, token } = fields(body.value);
         // Coming back is not limited: whoever has a good token can't take a name from anybody.
-        if (!market.isBack(name, token) && !joins.take(who.client)) return refuse("too fast", "too many new names from this address; try again in a minute");
+        if (!market.isBack(name, token) && !joins.take(client)) return refuse("too fast", "too many new names from this address; try again in a minute");
         return reply(await desk.join(name, token));
       }
       case "POST /api/revoke": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
-        return revoke(who, fields(body.value)["name"]);
+        return revoke(caller(req), fields(body.value)["name"]);
       }
       case "POST /api/orders": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
-        return order(res, url, who, body.value);
+        return order(res, url, client, caller(req), body.value);
       }
       default:
         return { status: 404, body: { why: "bad request", error: "there is nothing at this address, or not with this method" } };
     }
   };
 
-  const log = async (req: IncomingMessage, res: ServerResponse, url: URL, { client, trader }: Caller): Promise<Reply> => {
+  const log = async (req: IncomingMessage, res: ServerResponse, url: URL, client: string, trader: ParticipantId | undefined): Promise<Reply> => {
     const from = cursor(url);
     if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
     if (trader === undefined && !openLog) return no("not signed in", ONLY_TRADERS);
@@ -251,18 +260,26 @@ export function createMarketServer(o: HttpOptions): Server {
     return other.ok ? reply(await desk.revoke(other.value, { token, operator })) : no("bad request", other.error);
   };
 
-  const order = async (res: ServerResponse, url: URL, { client, trader, operator, token }: Caller, body: unknown): Promise<Reply> => {
+  const order = async (res: ServerResponse, url: URL, client: string, { trader, operator, token }: Caller, body: unknown): Promise<Reply> => {
     if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
     if (needsRef && fields(body)["ref"] === undefined) return no("bad request", "this server wants a ref with every command, so that no command counts twice");
-    if (!orders.take("all")) return refuse("too fast", "this server gets too many commands");
+    const limit = forAll[countsFor(body, operator)];
+    if (limit?.take("all") === false) return refuse("too fast", "this server gets too many commands");
+    const last = market.last();
     const r = await desk.submit(trader, body, { token, operator });
+    // The limit is for what is written down, so neither for what is refused nor for a command that is in the log already. Otherwise one program
+    // that sends without a pause would use it up for everybody (B47).
+    const isNew = r.ok ? r.value > last : r.why === "not confirmed";
+    if (!isNew) limit?.giveBack("all");
     if (!r.ok) return no(r.why, r.error);
+    const answer = market.answerTo(r.value);
+    const done = { seq: r.value, ...(answer === undefined ? {} : { answer }) };
     // The command is in the log now. A client that does not say where it is, or is wrong about it, only gets the seq.
     const from = url.searchParams.has("after") ? cursor(url) : undefined;
-    const withoutNews = (): Reply => ({ status: 200, body: { seq: r.value, lines: [], last: market.last(), online: market.online() } });
+    const withoutNews = (): Reply => ({ status: 200, body: { ...done, lines: [], last: market.last(), online: market.online() } });
     const read = (): Reply => {
       const news = readable(() => (from === undefined ? undefined : market.read(from)));
-      return news === undefined ? withoutNews() : { status: 200, body: { seq: r.value, ...news } };
+      return news === undefined ? withoutNews() : { status: 200, body: { ...done, ...news } };
     };
     return from !== undefined && isFar(from) ? ((await inBulkLine(res, client, read)) ?? withoutNews()) : read();
   };

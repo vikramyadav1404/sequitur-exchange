@@ -1,6 +1,7 @@
 // WHAT THE SERVER AND ITS CLIENTS SAY TO EACH OTHER (D58). Types and one small function, shared by the server, the web
 // app and the tests. The calls themselves are listed in src/server/http.ts.
 
+import type { Output, PhaseName } from "../domain/types.js";
 import type { Checkpoint } from "../replay/replay.js";
 
 /** Events that a client does not have yet: lines of the log, exactly as they are in the file (format v3). */
@@ -13,12 +14,20 @@ export type LogReply = {
 
 /**
  * `seq` is the place that the command has in the log; the engine's answer to it is computed from the lines. If the same
- * command came before with the same ref, it is the place of the first one (D59).
+ * command came before with the same ref, it is the place of the first one (D59). For a mass cancel, a halt or a resume `answer` has the
+ * engine's outputs as well (D88), so that a script knows them, too. If such a command comes again it is missing when the server does not know them any more.
  */
-export type OrderReply = LogReply & { readonly seq: number };
+export type OrderReply = LogReply & { readonly seq: number; readonly answer?: readonly Output[] };
 
 export type JoinReply = { readonly participant: string; readonly token: string };
-export type StatusReply = { readonly market: "sequitur"; readonly last: number; readonly online: number; readonly cluster?: ClusterStatus };
+export type StatusReply = {
+  readonly market: "sequitur";
+  readonly last: number;
+  readonly online: number;
+  readonly phase: PhaseName;
+  readonly halted: number | null; // the event that has halted the market (D88)
+  readonly cluster?: ClusterStatus;
+};
 /** One machine of three (D83): which one, what it does, and who leads as far as it knows. */
 export type ClusterStatus = { readonly machine: number; readonly role: string; readonly leader: number | null; readonly term: number };
 

@@ -1,9 +1,12 @@
 // The operator halts the market and cancels orders, and a trader cancels all of his own (D88): who may do it, what the answer says, and what is
 // left after a repeated request, a restart or a crash. What the engine does then is in test/stories/halt.stories.test.ts.
 
-import { describe, expect, it } from "vitest";
+import { once } from "node:events";
+import { connect, type AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
 import { Answers, MOST_TOLD } from "../../src/server/answers.js";
 import { House } from "../../src/server/house.js";
+import { createMarketServer, type HttpOptions } from "../../src/server/http.js";
 import { BURST, countsFor, HOUSE, STOPS, type Market } from "../../src/server/market.js";
 import type { LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
@@ -320,5 +323,175 @@ describe("the answers that are kept", () => {
     expect([1, 2, 3, 4, 5].map((seq) => a.to(seq)?.length)).toEqual([undefined, 5, 5, 5, 5]);
     a.keep(event(6), outputs(9));
     expect([1, 2, 3, 4, 5, 6].map((seq) => a.to(seq)?.length)).toEqual([undefined, undefined, undefined, 5, 5, 10]);
+  });
+});
+
+// ---------- over HTTP ----------
+
+const KEY = "the-operators-key-0123456789abcdef";
+let stop: (() => void) | undefined;
+afterEach(() => stop?.());
+
+type Reply = { readonly status: number; readonly body: Record<string, unknown> };
+async function serve(more: Partial<HttpOptions> = {}) {
+  const { m, clock } = start();
+  const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: 5_000, ...more });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  stop = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  const { port } = server.address() as AddressInfo;
+  const tokens = Object.fromEntries(["Asha", "Ravi", "Boss"].map((name) => [name, m.tokenFor(name as ParticipantId).token]));
+  const ask = async (method: string, path: string, headers: Record<string, string>, body?: object): Promise<Reply> => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const send = (who: string, body: object, key?: string) => ask("POST", "/api/orders", { authorization: `Bearer ${tokens[who]}`, ...(key === undefined ? {} : { "x-operator": key }) }, body);
+  return { m, clock, port, tokens, send, status: async () => (await ask("GET", "/api/status", {})).body };
+}
+
+describe("over HTTP", () => {
+  it("the status says to everybody if the market is halted, and since which event", async () => {
+    const { m, send, status } = await serve();
+    expect(await status()).toEqual({ market: "sequitur", last: 5, online: 0, phase: "Continuous", halted: null });
+    expect((await send("Boss", HALT, KEY)).body).toMatchObject({ seq: 6, answer: [{ type: "Halted", since: 6 }] });
+    expect(await status()).toMatchObject({ last: 6, phase: "Continuous", halted: 6 });
+    await send("Boss", CLOSED, KEY);
+    expect(await status()).toMatchObject({ phase: "Closed", halted: 6 });
+    expect((await send("Boss", RESUME, KEY)).body["answer"]).toEqual([{ type: "Resumed", since: 6 }]);
+    expect(await status()).toMatchObject({ last: m.last(), halted: null });
+  });
+
+  it("without the operator's key, or with a wrong one, a trader gets 403, and nobody gets a word more than that", async () => {
+    const { m, send } = await serve();
+    for (const key of [undefined, "", KEY.slice(1), `${KEY}x`]) {
+      for (const body of [HALT, RESUME, of("Ravi"), EVERYBODYS]) {
+        expect(await send("Asha", body, key), `${key} ${JSON.stringify(body)}`).toEqual({ status: 403, body: { why: "not allowed", error: "only the operator of this server can do this" } });
+      }
+    }
+    expect((await send("Asha", { ...MINE, participant: "Ravi" })).status).toBe(403);
+    expect((await send("nobody", HALT, KEY)).status).toBe(401); // the key alone is not enough: everybody who sends something has a name
+    expect([m.last(), openOrders(m).length]).toEqual([5, 3]);
+  });
+
+  it("the answer names every order that was cancelled, only to the one who has asked, and again if he asks again", async () => {
+    const { m, send } = await serve();
+    const first = await send("Asha", { ...MINE, ref: "c1" });
+    expect(first).toMatchObject({ status: 200, body: { seq: 6, answer: cancelled([1, 4], [3, 2]) } });
+    await send("Asha", buy(97, 1));
+    expect((await send("Asha", { ...MINE, ref: "c1" })).body).toMatchObject({ seq: 6, answer: first.body["answer"] });
+    expect((await send("Ravi", { ...MINE, ref: "c1" })).body).toMatchObject({ seq: 8, answer: cancelled([2, 4]) }); // a ref is only good for its owner
+    expect("answer" in (await send("Asha", buy(97, 1))).body).toBe(false);
+    expect((await send("Boss", { ...EVERYBODYS, ref: "c1" }, KEY)).body).toMatchObject({ seq: 10, answer: cancelled([5, 1], [6, 1]) });
+    expect(openOrders(m)).toEqual([]);
+  });
+
+  it("orders that arrive while the market is halted: every one before it counts, every one after it is refused, and each sender hears the truth", async () => {
+    const { m, clock, send } = await serve({ limits: { orders: { burst: 10_000, perSecond: 10_000 } } });
+    const sent: Promise<Reply>[] = [];
+    let halt: Promise<Reply> | undefined;
+    for (let i = 0; i < 60; i++) {
+      clock.ms += 250; // so that nobody is too fast
+      sent.push(send(i % 2 === 0 ? "Asha" : "Ravi", i % 2 === 0 ? buy(98, 1) : sell(101, 1)));
+      if (i === 25) halt = send("Boss", HALT, KEY);
+      if (i % 7 === 0) await sent.at(-1);
+    }
+    const at = (await (halt as Promise<Reply>)).body["seq"] as number;
+    const seqs = (await Promise.all(sent)).map((r) => r.body["seq"] as number);
+    expect(new Set([...seqs, at]).size).toBe(61); // everybody has a place of his own
+    const answers = answersIn(m);
+    for (const seq of seqs) expect(answers[seq - 1]?.map((o) => (o.type === "Rejected" ? o.reason : o.type)), `event ${seq}, halted at ${at}`).toEqual([seq < at ? "Accepted" : "market halted"]);
+    expect(seqs.filter((seq) => seq < at).length).toBeGreaterThan(5);
+    expect(seqs.filter((seq) => seq > at).length).toBeGreaterThan(5);
+  });
+
+  it("one program that sends without a pause does not use up the limit of all traders, and the operator gets through in any case (B47)", async () => {
+    const { m, send } = await serve({ now: () => 0, limits: { orders: { burst: BURST + 5, perSecond: 1 } } });
+    const got = [];
+    for (let i = 0; i < 4 * BURST; i++) got.push((await send("Asha", buy(90, 1))).status);
+    expect(got.filter((s) => s === 200).length).toBe(BURST - 2); // two of hers were sent before
+    // What was refused is in no log, so the others still have their share.
+    for (let i = 0; i < 7; i++) expect((await send("Ravi", sell(101, 1))).status).toBe(200);
+    expect((await send("Ravi", sell(101, 1))).body).toEqual({ why: "too fast", error: "this server gets too many commands" });
+    // Now all of it is used up. Whoever wants to stop something is not held back by that.
+    expect((await send("Asha", MINE)).body).toMatchObject({ answer: expect.arrayContaining([{ type: "AllCancelled", orders: BURST }]) });
+    expect((await send("Boss", HALT, KEY)).status).toBe(200);
+    expect((await send("Boss", EVERYBODYS, KEY)).status).toBe(200);
+    expect([openOrders(m), m.haltedAt() > 0]).toEqual([[], true]);
+  });
+
+  it("a program that sends the same request again and again does not use it up either: it is in the log once, so it counts once (B47)", async () => {
+    const { m, send } = await serve({ now: () => 0, limits: { orders: { burst: 5, perSecond: 1 }, stops: { burst: 2, perSecond: 1 } } });
+    const last = m.last();
+    for (let i = 0; i < 40; i++) expect(await send("Asha", buy(90, 1, { ref: "again" }))).toMatchObject({ status: 200, body: { seq: last + 1 } });
+    for (let i = 0; i < 40; i++) expect(await send("Asha", { ...MINE, ref: "stop" })).toMatchObject({ status: 200, body: { seq: last + 2 } });
+    // The operator's commands count for nothing, so there is nothing to give back for them.
+    for (let i = 0; i < 3; i++) expect(await send("Boss", { ...RESUME, ref: "go-on" }, KEY)).toMatchObject({ status: 200, body: { seq: last + 3 } });
+    expect((await send("Boss", of("Nobody"), KEY)).status).toBe(400);
+    for (let i = 0; i < 4; i++) expect((await send("Ravi", sell(101, 1))).status).toBe(200); // four of the five are left
+    expect((await send("Ravi", sell(101, 1))).status).toBe(429);
+  });
+
+  it("many traders who cancel all of their orders at once can't flood the log either, and they are not in the way of the orders or of the operator", async () => {
+    const { m, send } = await serve({ now: () => 0, limits: { orders: { burst: 2, perSecond: 1 }, stops: { burst: 2, perSecond: 1 } } });
+    const full = { status: 429, body: { why: "too fast", error: "this server gets too many commands" } };
+    expect([(await send("Asha", MINE)).status, (await send("Ravi", MINE)).status]).toEqual([200, 200]);
+    const last = m.last();
+    expect([await send("Boss", MINE, KEY), await send("Asha", MINE)]).toEqual([full, full]);
+    expect(m.last()).toBe(last);
+    expect([(await send("Asha", buy(90, 1))).status, (await send("Asha", buy(90, 1))).status, (await send("Asha", buy(90, 1))).status]).toEqual([200, 200, 429]);
+    expect((await send("Boss", EVERYBODYS, KEY)).body).toMatchObject({ answer: expect.arrayContaining([{ type: "AllCancelled", orders: 2 }]) });
+  });
+
+  it("a program at the operator's own address that asks without a pause does not keep him out either, and a wrong key does not help it (B49)", async () => {
+    const { m, port, tokens, send, status } = await serve({ now: () => 0, limits: { requests: { burst: 5, perSecond: 1 } } });
+    const got = [];
+    for (let i = 0; i < 9; i++) got.push((await send("Asha", buy(90, 1))).status);
+    expect(got).toEqual([200, 200, 200, 200, 200, 429, 429, 429, 429]);
+    const full = { status: 429, body: { why: "too fast", error: "too many requests from this address" } };
+    expect([await send("Asha", MINE), await send("Boss", HALT), await send("Boss", HALT, `${KEY}x`), await send("Boss", HALT, "x".repeat(KEY.length))]).toEqual([full, full, full, full]);
+    for (let i = 0; i < 20; i++) expect((await send("Boss", i % 2 === 0 ? HALT : RESUME, KEY)).status).toBe(200);
+    expect((await send("Boss", EVERYBODYS, KEY)).status).toBe(200);
+    expect(openOrders(m)).toEqual([]);
+    // He also sees what happens: his page asks for the news with the key.
+    const news = await fetch(`http://127.0.0.1:${port}/api/log?after=0&crc=00000000`, { headers: { authorization: `Bearer ${tokens["Boss"]}`, "x-operator": KEY } });
+    expect(((await news.json()) as LogReply).last).toBe(m.last());
+    expect(await status()).toEqual(full.body); // and without the key it is still full
+  });
+
+  it("a command that was refused for any other reason does not count either, and one that nobody can confirm does", async () => {
+    const why = { now: "bad request" as "bad request" | "not confirmed" };
+    const desk = { submit: async () => ({ ok: false as const, why: why.now, error: "no" }), join: async () => ({ ok: false as const, why: "full" as const, error: "no" }), revoke: async () => ({ ok: false as const, why: "full" as const, error: "no" }) };
+    const { send } = await serve({ desk, now: () => 0, limits: { orders: { burst: 2, perSecond: 1 } } });
+    for (let i = 0; i < 10; i++) expect((await send("Asha", buy(90, 1))).status).toBe(400);
+    why.now = "not confirmed"; // it may have been written down
+    expect([(await send("Asha", buy(90, 1))).status, (await send("Asha", buy(90, 1))).status, (await send("Asha", buy(90, 1))).status]).toEqual([503, 503, 429]);
+  });
+
+  it("a request whose body comes slowly does not outlive the token that it was sent with (B48)", async () => {
+    const { m, port, tokens, send } = await serve();
+    const slow = async (path: string, body: object): Promise<string> => {
+      const text = `          ${JSON.stringify(body)}`;
+      const socket = connect(port, "127.0.0.1");
+      const closed = once(socket, "close");
+      await once(socket, "connect");
+      let got = "";
+      socket.on("data", (d) => (got += String(d)));
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer ${tokens["Asha"]}\r\nContent-Length: ${text.length}\r\n\r\n${text.slice(0, 9)}`);
+      await new Promise((r) => setTimeout(r, 50)); // the server has the headers now, and waits for the rest
+      m.revoke("Asha" as ParticipantId);
+      m.submit("Boss" as ParticipantId, of("Asha"), true);
+      socket.write(text.slice(9));
+      await closed;
+      return got;
+    };
+    for (const [path, body] of [["/api/orders", buy(97, 9)], ["/api/revoke", {}]] as const) {
+      tokens["Asha"] = m.tokenFor("Asha" as ParticipantId).token;
+      expect((await send("Asha", buy(96, 1))).status).toBe(200); // it is good
+      expect(await slow(path, body)).toMatch(/^HTTP\/1\.1 401 [\s\S]*send the token that/);
+      expect(openOrders(m).filter((o) => o.startsWith("Asha"))).toEqual([]);
+    }
   });
 });

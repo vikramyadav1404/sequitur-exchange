@@ -11,6 +11,8 @@ const DOCS = [
   "SPEC.md",
   "docs/writeup.md",
   "docs/design.md",
+  "docs/halt.md",
+  "docs/cluster.md",
   "docs/ocaml.md",
   "docs/tla.md",
   "docs/security.md",

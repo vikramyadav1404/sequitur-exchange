@@ -87,7 +87,7 @@ describe("who may do what", () => {
     const before = market.last();
     for (const t of forged) expect(await tried(t), t).toEqual([401, 401, 401]);
     expect(market.last()).toBe(before);
-    expect((await call("GET", "/api/status")).body).toEqual({ market: "sequitur", last: before, online: 0 }); // says nothing about anybody
+    expect((await call("GET", "/api/status")).body).toEqual({ market: "sequitur", last: before, online: 0, phase: "Continuous", halted: null }); // says nothing about anybody
 
     expect((await call("GET", "/api/log?after=0", { token })).status).toBe(200);
     const fresh = await call("POST", "/api/revoke", { token, body: {} });
