@@ -73,6 +73,7 @@ Complexity (L = price levels on one side, R = resting orders, U = order ids acce
 | Add order at a new price | O(log L) binary search + O(L) array insert (O(log L) if it is the new best: the binary search still runs) |
 | Cancel | never scans the book: id lookup + unlink + map delete; if its level empties, removing it is O(1) for the best level, and removing a non-best empty level is O(L) (binary search + array shift) |
 | Match, per fill | O(1): best level = last element, maker = head of its list |
+| Mass cancel | for one participant with k orders O(k log k) without a look at the others, for everybody O(R), and the levels that became empty: D89 |
 | Snapshot | O(R) |
 Rejected alternative: balanced tree / skip list - O(log L) for new and emptied levels, but more
 code and more places for bugs. Can be swapped in later behind the same Book interface.
@@ -260,7 +261,8 @@ and amends (cancels are never blocked):
 3. **max absolute position**: `position + own open buys + qty <= max` for a buy and
    `position - own open sells - qty >= -max` for a sell, so even if every open order filled the
    participant stays within the limit. Open qty is found by walking the book (O(R)), only when a
-   position limit applies. (Until D70 the code had another rule for traders who were beyond their limit.)
+   position limit applies. (Until D70 the code had another rule for traders who were beyond their limit. Since D89 it goes
+   through his own orders, not through the book.)
 A rejection is `Rejected { orderId, reason }` with a new reason (`risk: ...`). The command still got
 a seq and is in the log (the sequencer logs every command before the engine sees it), so replay
 reproduces the same rejection. A risk-rejected order never reached the book, so it burns no id.
@@ -1023,6 +1025,7 @@ every later decision about this trader, and a rounded one stays wrong when it ha
   are exact, too, and there is no position that TypeScript and OCaml could disagree about.
 - **What it costs**: the check walks through the book. For a trader without a limit that would be new work for every order. So first it is asked
   if he would be within his limit even if every order in the book were his and as large as the largest one. That is almost always so.
+  (Since D89 the check goes through his own orders only.)
 - **Old logs**: an order that was accepted beyond this bound is refused now. Recovery notices that as in D70. It only has to look if all orders
   together were for more than 2^53 - 1 lots, and then it also finds an auction that B28 had priced wrongly.
 - **`rules` in a snapshot** (D73) is 74 now. A market with a late position limit is content with 70.
@@ -1374,3 +1377,26 @@ How others do it:
 | Let cancels through in a halted `AuctionNoCancel` | then a halt would be a way to change the result of an auction |
 | Uncross at the moment of the resume | the first event after it does it anyway, before it does anything else, and there would be a second way for an auction to end |
 | The number of lots in `AllCancelled` | a sum over many traders can be above 2^53 (D54). Every `Cancelled` has its own |
+
+## D89 - Everybody's resting orders are a list of their own (extends D11, D32 and D88)
+Whoever wanted to know which orders a participant has in the book had to go through all of them. A mass cancel for one participant did that, also if he had two of a hundred thousand. The check of the position limit did it
+for every new order, unless the limit was far away (D74). Nobody else is served meanwhile. Neither has to be:
+
+- **A second list through the same nodes.** Whoever has an order in the book has a list of all of them, on both sides, in the order in which they got their places in the queues. An order joins it when it joins its queue and
+  leaves it when it leaves its queue, in the same two functions and nowhere else. So the list and the queues can't say different things.
+- **The order of the answers stays the same.** A mass cancel sorts his orders by price, and two at the same price are in the list as they are in the queue, because both only ever grow at the end. The sort does not change the
+  order of equal ones (ECMAScript 2019). In a book that was copied or read from a snapshot the lists are in another order, but two orders of the same price are not.
+- **The check of the position limit uses the list, too.** It could not stay as it was: with the list every order takes more room, so a way through all of them takes longer. In a large book with many new orders that was
+  enough to keep the operator's halt waiting. The sum is the same. It adds whole numbers, so it is exact in any order as long as it is within the largest limit, and beyond that it stays beyond (D74).
+- **What it costs**: three references for each order that rests, and one look at the participant when it comes. Nothing of it is state. It is not in the log, the snapshots or the state hash, and no answer has changed.
+
+The OCaml engine and the plain market of the tests (D71) still look through all orders. That is of use here: whatever goes wrong with a list is a difference to programs that have none.
+
+An operator's cancel for everybody still goes through the book, because it is about all of it. At-auction orders that wait are not in the book. They are one short-lived list (D43), and a mass cancel looks through that.
+
+| Rejected | Why |
+|---|---|
+| A set of order ids for each participant | the same, but it has to hash every order that comes and goes, and it stops for a moment whenever a large one grows (as in D68) |
+| A number in every order that says its place in the queue | one more thing that has to be right after an amend, a copy and a restart. The list has it for nothing |
+| Look through all ids that he has ever used (D68) | these only grow, and almost none of them is still in the book |
+| Make the lists when the first mass cancel comes | that one is the one in the emergency |

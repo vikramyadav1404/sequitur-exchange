@@ -32,6 +32,7 @@ side (bids or asks)
           head <-> node <-> node <-> tail     doubly linked FIFO (head = oldest)
 book
  +- byId: Map<OrderId, node>               node knows its level, participant, lifecycle state
+ +- byOwner: Map<ParticipantId, list>      a second list through the same nodes: all resting orders of one participant (D89)
  +- usedIds: Owners                        every id ever accepted (or reserved by the auction) -> participant,
                                            in blocks of 1024 neighbouring ids, 4 bytes for an id (D68)
 ```
@@ -45,7 +46,9 @@ L = price levels on one side, R = resting orders, U = order ids accepted so far.
 | Add to existing level | O(1) | map lookup + append at tail |
 | Add at a new price | O(log L) + O(L) | binary search + array insert (O(log L) if it becomes the new best: the binary search still runs) |
 | Cancel | never scans the book | `byId` lookup + unlink; removing a non-best empty level is O(L) (binary search + array shift; O(1) inside a tick ladder's band) |
-| Snapshot | O(R) | walk every level |
+| Mass cancel for one participant | O(k log k), and the emptied levels | his k orders, sorted by price (D89) |
+| Open quantity of one participant, for his position limit | O(k) | his own list (D89) |
+| Mass cancel for everybody, snapshot | O(R) | walk every level |
 
 Why an array and not a balanced tree: far less code, easy to check, and activity concentrates
 near the best price, where matching and removing the best level are O(1). The tree would only win for many new/emptied

@@ -91,7 +91,8 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 - **Reference book** (`src/reference`): one array, re-sorted on every match; a brute-force
   auction uncross. Slow on purpose, obviously correct, never optimised.
 - **Order book** (`src/book`): price levels behind a `LevelIndex` (sorted array or tick ladder),
-  FIFO linked list per level, `orderId -> node` map so cancel never scans the book.
+  FIFO linked list per level, `orderId -> node` map so cancel never scans the book, and a list of each participant's orders for
+  mass cancels and the check of his position limit.
 - **Engine** (`src/engine`): `step(state, event) -> { state, outputs }`; checks the sequence
   number, the trading phase and the risk gate, then calls the book or the auction.
 - **Auction** (`src/auction`): phase transitions, the price band, the seeded random close, the uncross.
@@ -419,7 +420,7 @@ invariant in `test/support/invariants.ts` is missing from SPEC.md.
 |---|---|---|---|
 | Matching rules, order types, amend, STP | expect-style stories: each step prints the command, the outputs and the book, pinned as an inline snapshot; every story runs on the reference book, the real book and the real book with a tick ladder | M, I | `npx vitest run test/stories` |
 | Real book = reference book | generated command sequences (fast-check); outputs and snapshot compared after every command; the failing case is shrunk to a minimal sequence | V | `npm run test:prop` |
-| Invariants | checked after every generated command: not crossed, quantity conserved per order, FIFO, no empty levels, level totals, list links, id map, FOK all-or-nothing, post-only never takes, no self-trade, amend priority, lifecycle state, level index bookkeeping | V | `npx vitest run test/book` |
+| Invariants | checked after every generated command: not crossed, quantity conserved per order, FIFO, no empty levels, level totals, list links, id map, everybody's list of orders, FOK all-or-nothing, post-only never takes, no self-trade, amend priority, lifecycle state, level index bookkeeping | V | `npx vitest run test/book` |
 | Risk gate | examples per limit, and a property that no accepted order breaks a limit | K | `npx vitest run test/risk` |
 | The engine against its rules, without its own code | a third market written from the rules only (exact integers, no imports), checks from the outside, and markets that are related in a known way | X | `npx vitest run test/model` |
 | Auction | worked uncross examples, a brute-force reference uncross with its own tie-break code, properties (maximum volume, nobody filled beyond their limit, at most one partial fill per side, book not crossed after the uncross), seeded random close pinned against an independent RNG | A | `npx vitest run test/auction` |

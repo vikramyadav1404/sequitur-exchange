@@ -86,13 +86,13 @@ export function endsOrder(cmd: Amend, book: OrderBook): boolean {
  */
 function reach(risk: RiskState, r: Request, book: OrderBook, waiting: Waiting): number {
   const position = risk.positions.get(r.participant) ?? 0;
-  let sum = book.openQty(r.participant, r.side, r.except, r.side === "Buy" ? position : -position); // walks the book
+  let sum = book.openQty(r.participant, r.side, r.except, r.side === "Buy" ? position : -position); // goes through all of his open orders
   for (const lots of waiting(r.participant, r.side)) sum += lots;
   return sum + r.qty;
 }
 
 /**
- * Is the limit so far away that nobody has to look for his open orders? If every order in the book were his, and as large as the
+ * Is the limit so far away that nobody has to look at his open orders? If every order in the book were his, and as large as the
  * largest one, he would still be within it. A sum that is too large to be exact is not rounded to one within a limit.
  */
 function isFar(max: number, risk: RiskState, r: Request, book: OrderBook, waiting: Waiting): boolean {

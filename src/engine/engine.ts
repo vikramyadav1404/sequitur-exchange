@@ -106,11 +106,12 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
       break;
     case "CancelAll":
       // It is what the participant could do order by order, so it needs a phase in which he could.
-      if (allowsCancels(m.phase)) cancelAll(m, (who) => who === cmd.participant);
+      if (allowsCancels(m.phase)) cancelAllOf(m, cmd.participant);
       else m.outputs.push({ type: "CancelAllRejected", reason: RejectReason.WrongPhase });
       break;
     case "OperatorCancel":
-      cancelAll(m, (who) => cmd.everybody === true || who === cmd.participant);
+      if (cmd.everybody === true) cancelAll(m, m.book.cancelEverybodys(), () => true);
+      else cancelAllOf(m, cmd.participant);
       break;
     case "Cancel":
     case "Amend":
@@ -149,19 +150,16 @@ const reject = (m: Mutable, orderId: OrderId, reason: RejectReason): void => {
   m.outputs.push({ type: "Rejected", orderId, reason });
 };
 
+/** D88: cancel every open order of one participant, all of them in this one event. */
+const cancelAllOf = (m: Mutable, who: ParticipantId): void => cancelAll(m, m.book.cancelAllOf(who), (other) => other === who);
+
 /**
- * D88: cancel every open order of these participants, all of them in this one event: first the ones in the book, buys and then sells, each
- * side in its priority order, and then the at-auction orders that wait. Each of them is cancelled as if somebody had cancelled it alone.
+ * First the orders that the book has just cancelled, then the at-auction orders that wait, and at the end how many it were. Each of them ends
+ * as if somebody had cancelled it alone.
  */
-function cancelAll(m: Mutable, isWanted: (who: ParticipantId) => boolean): void {
+function cancelAll(m: Mutable, inBook: readonly Output[], isWanted: (who: ParticipantId) => boolean): void {
   const before = m.outputs.length;
-  const wanted: OrderId[] = []; // first all of them, because the book must not change while it is walked
-  for (const side of ["Buy", "Sell"] as const) {
-    m.book.eachOrder(side, (_price, o) => {
-      if (isWanted(o.participant)) wanted.push(o.orderId);
-    });
-  }
-  for (const orderId of wanted) emit(m, m.book.apply({ type: "Cancel", orderId }));
+  emit(m, inBook);
   if (m.phase.kind === "ClosingAuction") {
     const { atAuction } = m.phase;
     for (const o of atAuction) if (isWanted(o.participant)) m.outputs.push({ type: "Cancelled", orderId: o.orderId, remainingQty: o.qty as Qty });

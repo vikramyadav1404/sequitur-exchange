@@ -7,6 +7,7 @@
 //              price is O(1) and removing the best one is a pop(). Option: a tick ladder.
 //   per level: doubly linked FIFO queue of order nodes (head = oldest).
 //   per book:  `byId` = Map orderId -> node, so cancel never scans the book.
+//   per participant: a second list through the same nodes, so nobody looks through the book for his orders (D89).
 // Empty levels are removed immediately.
 // Every node holds a LiveState (src/book/lifecycle.ts, D21): a finished order is never in the book.
 
@@ -55,6 +56,15 @@ type OrderNode = {
   prev: OrderNode | null;
   next: OrderNode | null;
   readonly level: Level;
+  ownPrev: OrderNode | null; // the same among all orders of its participant
+  ownNext: OrderNode | null;
+  readonly own: OwnOrders;
+};
+
+/** The resting orders of one participant, of both sides, in the order in which they got their places in the queues. */
+type OwnOrders = {
+  head: OrderNode | null; // the first one
+  tail: OrderNode | null;
 };
 
 type Level = {
@@ -86,6 +96,7 @@ export type BookInternals = {
     }
   >;
   readonly byId: readonly { orderId: OrderId; side: Side; price: Price; linked: boolean }[];
+  readonly byOwner: readonly { who: ParticipantId; forward: readonly OrderId[]; backward: readonly OrderId[] }[];
 };
 
 export class OrderBook implements Book {
@@ -97,6 +108,7 @@ export class OrderBook implements Book {
     this.asks = { levels: makeLevelIndex<Level>("Sell", structure) };
   }
   private readonly byId = new Map<OrderId, OrderNode>();
+  private readonly byOwner = new Map<ParticipantId, OwnOrders>(); // whoever has an order in the book, and nobody else
   private largest = 0; // no order that rests here has more lots; it never gets smaller again
   private usedIds = new Owners(); // every id ever accepted (D8) -> its participant
 
@@ -251,6 +263,48 @@ export class OrderBook implements Book {
     return done.cancelled as Qty;
   }
 
+  /** D88: cancel all orders of one participant, the buys and then the sells, each side in its priority order. */
+  cancelAllOf(who: ParticipantId): Output[] {
+    return this.cancelNodes((side) => this.nodesOf(who, side));
+  }
+
+  /** The same for everybody. */
+  cancelEverybodys(): Output[] {
+    return this.cancelNodes((side) => this.nodesOn(side));
+  }
+
+  /** Each order ends as if somebody had cancelled it alone. */
+  private cancelNodes(nodes: (side: Side) => readonly OrderNode[]): Output[] {
+    const outputs: Output[] = [];
+    for (const side of ["Buy", "Sell"] as const) {
+      for (const node of nodes(side)) outputs.push({ type: "Cancelled", orderId: node.orderId, remainingQty: this.takeOut(node) });
+    }
+    return outputs;
+  }
+
+  /** All nodes of one side in priority order. */
+  private nodesOn(side: Side): OrderNode[] {
+    const nodes: OrderNode[] = [];
+    this.sideBook(side).levels.walk((_price, level) => {
+      for (let n = level.head; n !== null; n = n.next) nodes.push(n);
+      return true;
+    });
+    return nodes;
+  }
+
+  /** The ones of one participant in the same order. */
+  private nodesOf(who: ParticipantId, side: Side): OrderNode[] {
+    const nodes: OrderNode[] = [];
+    this.eachNodeOf(who, side, (n) => nodes.push(n));
+    // At the same price his list has them in the order of the queue, and this sort does not change the order of equal ones.
+    return nodes.sort((a, b) => (side === "Buy" ? b.price - a.price : a.price - b.price));
+  }
+
+  /** Visit the nodes of one participant on one side as they are in his list. This looks at nobody else's orders (D89). */
+  private eachNodeOf(who: ParticipantId, side: Side, visit: (n: OrderNode) => void): void {
+    for (let n = this.byOwner.get(who)?.head ?? null; n !== null; n = n.ownNext) if (n.side === side) visit(n);
+  }
+
   /** D29, D87: change price and/or quantity of a resting order. */
   private amend(cmd: Amend): Output[] {
     const node = this.byId.get(cmd.orderId); // only live orders are in byId
@@ -346,7 +400,7 @@ export class OrderBook implements Book {
     return side === "Buy" ? this.bids : this.asks;
   }
 
-  /** Append a resting order at the tail of its level (creating the level if needed). */
+  /** Append a resting order at the tail of its level (creating the level if needed) and at the tail of its participant's orders. */
   private addResting(
     orderId: OrderId,
     participant: ParticipantId,
@@ -361,24 +415,36 @@ export class OrderBook implements Book {
       level = { price, head: null, tail: null, totalQty: 0 };
       sb.levels.add(price, level);
     }
-    const node: OrderNode = { orderId, participant, side, price, postOnly, state, prev: level.tail, next: null, level };
+    let own = this.byOwner.get(participant);
+    if (own === undefined) this.byOwner.set(participant, (own = { head: null, tail: null }));
+    const node: OrderNode = { orderId, participant, side, price, postOnly, state, prev: level.tail, next: null, level, ownPrev: own.tail, ownNext: null, own };
     if (level.tail === null) level.head = node;
     else level.tail.next = node;
     level.tail = node;
+    if (own.tail === null) own.head = node;
+    else own.tail.ownNext = node;
+    own.tail = node;
     level.totalQty += state.remaining;
     this.largest = Math.max(this.largest, state.remaining);
     this.byId.set(orderId, node);
   }
 
-  /** Unlink a node from its level and the id map; drop the level if it became empty. */
+  /** Unlink a node from its level, from its participant's orders and from the id map; drop the level if it became empty. */
   private removeNode(node: OrderNode): void {
-    const level = node.level;
+    const { level, own } = node;
     if (node.prev === null) level.head = node.next;
     else node.prev.next = node.next;
     if (node.next === null) level.tail = node.prev;
     else node.next.prev = node.prev;
     node.prev = null;
     node.next = null;
+    if (node.ownPrev === null) own.head = node.ownNext;
+    else node.ownPrev.ownNext = node.ownNext;
+    if (node.ownNext === null) own.tail = node.ownPrev;
+    else node.ownNext.ownPrev = node.ownPrev;
+    node.ownPrev = null;
+    node.ownNext = null;
+    if (own.head === null) this.byOwner.delete(node.participant);
     this.byId.delete(node.orderId);
 
     if (level.head === null) this.sideBook(node.side).levels.delete(level.price);
@@ -407,9 +473,8 @@ export class OrderBook implements Book {
 
   /** `sum` plus the lots that one participant has resting on one side, without the order `except`. */
   openQty(who: ParticipantId, side: Side, except: number | undefined, sum = 0): number {
-    this.sideBook(side).levels.walk((_price, level) => {
-      for (let n = level.head; n !== null; n = n.next) if (n.participant === who && n.orderId !== except) sum += n.state.remaining;
-      return true;
+    this.eachNodeOf(who, side, (n) => {
+      if (n.orderId !== except) sum += n.state.remaining;
     });
     return sum;
   }
@@ -555,6 +620,13 @@ export class OrderBook implements Book {
         price: n.price,
         linked: this.sideBook(n.side).levels.get(n.price) === n.level,
       })),
+      byOwner: [...this.byOwner].map(([who, own]) => {
+        const forward: OrderId[] = [];
+        for (let n = own.head; n !== null; n = n.ownNext) forward.push(n.orderId);
+        const backward: OrderId[] = [];
+        for (let n = own.tail; n !== null; n = n.ownPrev) backward.push(n.orderId);
+        return { who, forward, backward };
+      }),
     };
   }
 }

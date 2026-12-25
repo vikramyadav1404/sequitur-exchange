@@ -2,13 +2,13 @@
 // work that was found to be too much is not done again, without looking at a clock.
 
 import { describe, expect, it } from "vitest";
-import type { EngineCommand, SeqNo, SequencedEvent } from "../../src/domain/types.js";
+import type { EngineCommand, OrderId, ParticipantId, SeqNo, SequencedEvent, Side } from "../../src/domain/types.js";
 import { initialState, step, stepInPlace } from "../../src/engine/engine.js";
 import { canonicalState } from "../../src/replay/replay.js";
 import { amendMix } from "../../src/sim/amendMix.js";
 import { haltMix } from "../../src/sim/haltMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
-import { buy, sell } from "../support/builders.js";
+import { buy, cancelled, sell } from "../support/builders.js";
 
 const event = (seq: number, command: EngineCommand): SequencedEvent => ({ seq: seq as SeqNo, ts: 0, command });
 
@@ -19,6 +19,27 @@ describe("a state that is changed in place", () => {
     [sell(1, 100, 5, "a"), buy(2, 100, 3, "b"), buy(3, 100, 2, "a")].forEach((c, i) => (state = stepInPlace(state, event(i + 1, c)).state));
     expect(state.risk.positions).toBe(positions);
     expect(positions.size).toBeGreaterThan(0);
+  });
+
+  it("a mass cancel for one participant, and the check of his position limit, look at nobody else's orders, however many there are (D89)", () => {
+    let state = initialState();
+    const orders = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? buy(i + 1, 90 + (i % 7), 1, `m${i % 5}`) : sell(i + 1, 101 + (i % 7), 1, `m${i % 5}`)));
+    const limit: EngineCommand = { type: "ConfigSet", config: { maxAbsPosition: 8 } };
+    [...orders, buy(61, 93, 2, "asha"), sell(62, 104, 3, "asha"), buy(63, 95, 4, "asha"), limit].forEach((c, i) => (state = stepInPlace(state, event(i + 1, c)).state));
+    // Whoever looks for the orders of one participant has to ask each order whose it is, or on which side it is.
+    const seen = new Set<OrderId>();
+    for (const node of (Reflect.get(state.book, "byId") as Map<OrderId, { orderId: OrderId; participant: ParticipantId; side: Side }>).values()) {
+      for (const [key, value] of Object.entries({ participant: node.participant, side: node.side })) Object.defineProperty(node, key, { get: () => (seen.add(node.orderId), value) });
+    }
+    const next = (command: EngineCommand) => {
+      seen.clear();
+      const r = stepInPlace(state, event(state.lastSeq + 1, command));
+      state = r.state;
+      return [r.outputs, [...seen].sort((a, b) => a - b)];
+    };
+    expect(next(buy(64, 80, 3, "asha"))).toEqual([[{ type: "Rejected", orderId: 64, reason: "risk: position limit" }], [61, 62, 63]]); // 2 and 4 lots are open
+    expect(next(buy(64, 80, 2, "asha"))).toEqual([[{ type: "Accepted", orderId: 64 }], [61, 62, 63]]);
+    expect(next({ type: "CancelAll", participant: "asha" as ParticipantId })).toEqual([[cancelled(63, 4), cancelled(61, 2), cancelled(64, 2), cancelled(62, 3), { type: "AllCancelled", orders: 4 }], [61, 62, 63]]);
   });
 
   it("`step` leaves the old state as it was, also its positions, and gives the same new one (random commands)", () => {

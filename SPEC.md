@@ -81,6 +81,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V15 | level index: its best level is the first one walked and its size counts every level | `test/book/ladder.prop.test.ts` > "identical outputs and snapshots after every command; invariants hold on the ladder book" |
 | V16 | an amend by the whole quantity: what is left is the rest of it, and if there is no rest, the order ends (D87) | `test/book/book.prop.test.ts` > "hold after every command" |
 | V17 | the whole order = filled + left, and nobody ever gets more than the whole order (D87) | `test/book/book.prop.test.ts` > "hold after every command" |
+| V18 | everybody has a list of his resting orders, and at each price they are in it as they are in the queue (D89) | `test/book/book.prop.test.ts` > "hold after every command" |
 
 ## Price-level structure rules (D45)
 
@@ -115,6 +116,7 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | K16 | Whoever has no position limit has the largest one, 2^53 - 1, so every position is exact (D74) | `test/risk/riskGate.test.ts` > "R10. without a limit nobody gets beyond 2^53 - 1 lots, so every position stays exact" |
 | K17 | The largest quantity of an order is about the whole order, so nobody gets beyond it in steps; the position limit is about what is left (D32, D87) | `test/stories/amendWhole.stories.test.ts` > "E1. the largest quantity of an order is about the whole order, so nobody gets beyond it in steps" |
 | K18 | An amend that ends its order is a cancel: no limit, collar or band can refuse it (D32, D87) | `test/stories/amendWhole.stories.test.ts` > "E3. if nothing would be left, no limit is asked: neither the quantity, nor the collar, nor the position" |
+| K19 | The check of the position limit looks only at the trader's own orders, however large the book is (D89) | `test/engine/inPlace.test.ts` > "a mass cancel for one participant, and the check of his position limit, look at nobody else's orders, however many there are (D89)" |
 
 ## Projection rules (positions and PnL, rebuilt from the log)
 
@@ -316,7 +318,7 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
 | A28 | In the auction an amend by the whole quantity follows the same rules, and nothing trades before the end (D43, D87) | `test/stories/amendWhole.stories.test.ts` > "E4. in the auction the same rules hold, and nothing trades before its end" |
 
-## Halts and mass cancels (D88)
+## Halts and mass cancels (D88, D89)
 
 | ID | Rule | Checked by |
 |---|---|---|
@@ -371,6 +373,7 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | H49 | A restart at any time changes no answer and no state of a market that is halted now and then | `test/storage/restarts.test.ts` > "the same in a market that is halted in every phase, and where orders are cancelled all at once (D88)" |
 | H50 | A command that is in the log already does not use up the limit of all traders | `test/server/halt.test.ts` > "a program that sends the same request again and again does not use it up either: it is in the log once, so it counts once (B47)" |
 | H51 | All traders together can cancel all of their orders only so often, apart from the orders and from the operator | `test/server/halt.test.ts` > "many traders who cancel all of their orders at once can't flood the log either, and they are not in the way of the orders or of the operator" |
+| H52 | A mass cancel for one participant looks only at his orders, however large the book is (D89) | `test/engine/inPlace.test.ts` > "a mass cancel for one participant, and the check of his position limit, look at nobody else's orders, however many there are (D89)" |
 
 ## Log rules
 
