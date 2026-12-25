@@ -5,7 +5,7 @@
 import type { EngineState } from "../../../src/engine/engine.js";
 import { err, isNewOrder, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
 import { Membership, type Ask, type TokenStore } from "../../../src/server/membership.js";
-import { looksLikePseudonym, type JoinReply, type LogReply, type NamesReply, type OrderReply, type Problem, type StatusReply } from "../../../src/server/protocol.js";
+import { looksLikePseudonym, type AliveReply, type JoinReply, type LogReply, type NamesReply, type OrderReply, type Problem, type StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
 import { decodeState } from "../../../src/server/startState.js";
 import { compose, deliver, type Answer } from "../../../src/server/sender.js";
@@ -122,6 +122,24 @@ export class RemoteSession extends MarketView {
     this.names.set(member.participant, member.name);
   }
 
+  /** After so many seconds without a sign of life the server cancels our orders; 0: never; undefined: the server has not said it yet (D94). */
+  cancelAfter: number | undefined;
+  private timesSet = 0; // what a question for the log says about it is old if it was set in the meantime
+  /** An error says why it did not work, and then nothing has changed as far as this page knows. */
+  async setCancelAfter(seconds: number): Promise<Result<void>> {
+    try {
+      const body = JSON.stringify({ cancelAfter: seconds });
+      const r = (await (await this.member.send((token) => fetch("api/alive", { method: "POST", headers: this.headers(token), body, signal: AbortSignal.timeout(15_000) }))).json()) as AliveReply | Problem;
+      if ("error" in r) return err(r.error);
+      this.timesSet++;
+      this.cancelAfter = r.cancelAfter;
+      this.changed();
+      return ok(undefined);
+    } catch {
+      return err(UNREACHABLE);
+    }
+  }
+
   /** What stands in the log for whoever is signed in here. */
   get me(): string {
     return this.member.participant;
@@ -174,6 +192,7 @@ export class RemoteSession extends MarketView {
         // its answer.
         await this.member.renewInTime();
         const token = this.member.current();
+        const timesSet = this.timesSet;
         const res = await fetch(`api/log?${this.where()}&online=${known}`, { headers: this.headers(token), signal, cache: "no-store" });
         const r = (await res.json()) as LogReply | Problem;
         if ("why" in r && r.why === "not signed in" && !(await this.member.renew(token))) return this.leave();
@@ -181,6 +200,7 @@ export class RemoteSession extends MarketView {
         if ("error" in r) throw new Error(r.error);
         pause = 0;
         if (!this.stopped) this.connection = "live";
+        if (timesSet === this.timesSet) this.cancelAfter = r.cancelAfter ?? 0;
         this.take(r);
       } catch {
         if (signal.aborted) return;

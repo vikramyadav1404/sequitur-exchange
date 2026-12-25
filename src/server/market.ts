@@ -20,7 +20,7 @@ import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Dur
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { LOG_NAME, type RecoverOptions } from "../storage/recovery.js";
 import type { QuickRecord } from "../log/quickRecord.js";
-import type { EngineState } from "../engine/engine.js";
+import { allowsCancels, type EngineState } from "../engine/engine.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import { isNewOrder, participantId, ref, type EngineCommand, type OrderId, type Output, type ParticipantId, type PhaseName, type Ref, type RiskConfig, type SeqNo, type SequencedEvent } from "../domain/types.js";
@@ -28,7 +28,7 @@ import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
 import { encodeState, type StateReply } from "./startState.js";
-import { crcOf, looksLikePseudonym, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
+import { crcOf, looksLikePseudonym, type AliveReply, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
 const refuse = (why: Why, error: string): Answer<never> => ({ ok: false, why, error });
@@ -424,6 +424,29 @@ export class Market {
     // Of many events that come together only the newest hash is of use: nobody asks for the others.
     const every = checkEvery(book.idCount());
     if (event.seq % every === 0 && event.seq + every > last) this.check();
+  }
+
+  // ---------- whoever is gone (src/server/absent.ts, D94) ----------
+
+  /** Everybody who has asked for it that his orders are cancelled when nothing is heard from him, and after how many seconds. */
+  timers(): ReadonlyMap<ParticipantId, number> {
+    return this.names.timers();
+  }
+  cancelAfter(who: ParticipantId): AliveReply {
+    return { cancelAfter: this.names.timers().get(who) ?? 0 };
+  }
+  setCancelAfter(who: ParticipantId, seconds: number): Answer<AliveReply> {
+    this.write(() => this.names.setCancelAfter(who, seconds));
+    return { ok: true, value: this.cancelAfter(who) };
+  }
+  lineToCancelAfter(who: ParticipantId, seconds: number): string {
+    return this.names.lineToCancelAfter(who, seconds);
+  }
+  /** Has he an open order, and could he cancel it now himself? In the last part of an auction nobody can. */
+  canCancelNow(who: ParticipantId): boolean {
+    const { book, phase } = this.exchange.current();
+    if (!allowsCancels(phase)) return false;
+    return book.openQty(who, "Buy", undefined) + book.openQty(who, "Sell", undefined) > 0 || (phase.kind === "ClosingAuction" && phase.atAuction.some((o) => o.participant === who));
   }
 
   /** What `names.key` needs before the first command of this trader is in the log; undefined if it is there. */

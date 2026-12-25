@@ -151,7 +151,7 @@ type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; haltedAt
 
 export const isHalted = (s: { readonly haltedAt: SeqNo }): boolean => s.haltedAt !== NOT_HALTED;
 /** In the last part of an auction nobody can take back an order any more (D42). */
-const allowsCancels = (phase: TradingPhase): boolean => phase.kind !== "ClosingAuction" || phase.stage.kind === "Input";
+export const allowsCancels = (phase: TradingPhase): boolean => phase.kind !== "ClosingAuction" || phase.stage.kind === "Input";
 
 /**
  * Add outputs one by one (D65). As `push(...outputs)` they would be the arguments of one call, and those lie on the stack: one

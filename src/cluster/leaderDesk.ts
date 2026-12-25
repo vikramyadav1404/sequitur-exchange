@@ -8,7 +8,7 @@ import { encodeEvent } from "../log/eventLog.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import type { EngineCommand, ParticipantId, SeqNo, SequencedEvent } from "../domain/types.js";
 import { HOUSE, LIMITS, type Ahead, type Answer, type Market } from "../server/market.js";
-import type { JoinReply } from "../server/protocol.js";
+import type { AliveReply, JoinReply } from "../server/protocol.js";
 import type { Member } from "./member.js";
 
 /** So many entries can be on their way at once. A leader that has lost the others must not fill its disk. */
@@ -47,11 +47,7 @@ export class LeaderDesk {
       return this.when(this.placeOf(known), (yes) => done(yes ? { ok: true, value: known } : UNKNOWN));
     }
     const { command, ref, sender, newId } = p.value;
-    if (sender === who && !this.keeping.has(who)) {
-      const line = this.market.lineToKeep(who);
-      this.keeping.add(who);
-      if (line !== undefined) this.member.propose("note", line);
-    }
+    if (sender === who) this.keep(who);
     const seq = ++this.seq;
     const event: SequencedEvent = { seq: seq as SeqNo, ts: this.clock.now(), ...(ref === undefined ? {} : { ref }), command };
     const { i } = this.member.propose("event", encodeEvent(event), seq);
@@ -74,6 +70,23 @@ export class LeaderDesk {
     if (!line.ok) return done(line);
     const { i } = this.member.propose("note", line.value.line);
     this.when(i, (yes) => done(yes ? { ok: true, value: this.market.tokenFor(line.value.trader) } : UNKNOWN));
+  }
+
+  /** After so many seconds without a sign of life his orders are cancelled (D94). It counts when every later leader knows it. */
+  cancelAfter(who: ParticipantId, seconds: number, done: (a: Answer<AliveReply>) => void): void {
+    const unable = this.unable();
+    if (unable !== undefined) return done(unable);
+    this.keep(who);
+    const { i } = this.member.propose("note", this.market.lineToCancelAfter(who, seconds));
+    this.when(i, (yes) => done(yes ? { ok: true, value: { cancelAfter: seconds } } : UNKNOWN));
+  }
+
+  /** His claim to the name goes into the journal before anything that is about him. */
+  private keep(who: ParticipantId): void {
+    if (this.keeping.has(who)) return;
+    const line = this.market.lineToKeep(who);
+    this.keeping.add(who);
+    if (line !== undefined) this.member.propose("note", line);
   }
 
   /** How many entries wait for their confirmation. */

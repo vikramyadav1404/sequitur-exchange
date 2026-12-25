@@ -152,6 +152,9 @@ Why the leader last: a machine does not confirm an event that it can't read, and
 (D87), a trading halt (D88) or a disabled trader (D92). If the leader is new and both followers are old, such an event is not confirmed, and nothing behind it, until one of them has the new version, too. Its sender hears `not confirmed`.
 Nothing is lost, but the market stands still. If only one follower is old, the market goes on without it.
 
+A machine with an older version keeps the timer of a trader who wants his orders cancelled when he is gone (D94), but does not know what it is: as the leader it cancels nothing, and as a follower it does not tell the leader whom
+it has heard, so the leader can take somebody for gone who is connected to it. So update all three before the first trader uses it. An old version knows no address for it, so nobody can set it there.
+
 ### The leader is gone
 
 1. `state`. Choose the machine with the newest entries.

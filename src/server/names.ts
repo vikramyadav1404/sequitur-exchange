@@ -11,11 +11,13 @@
 //
 // The file `names.key` has the key of the market directory in its first line, and then one line for every claim that has to outlive
 // this process. That is the case as soon as there is a command of this name in the log (`keep`). A name without one is free again
-// after a restart, and so are the names that nobody has used for a while (src/server/market.ts).
+// after a restart, and so are the names that nobody has used for a while (src/server/market.ts). Another kind of line says who wants his orders
+// cancelled when he is gone (src/server/absent.ts, D94).
 
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { participantId, type ParticipantId } from "../domain/types.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
+import { isTime } from "./absent.js";
 
 export const KEY_NAME = "names.key";
 /** So long a token is good for requests. RFC 6750 recommends an hour or less for tokens in browsers. */
@@ -45,7 +47,7 @@ export function loadKey(fs: FileSystem, dir: string, make: () => string): string
 export function newKey(fs: FileSystem, dir: string, make: () => string): string {
   const key = make();
   const lines = (fs.read(joinPath(dir, KEY_NAME)) ?? "").split("\n").slice(1);
-  replaceNames(fs, dir, [key, ...lines.filter((line) => claimIn(line)?.pseudonym !== undefined)].join("\n"));
+  replaceNames(fs, dir, [key, ...lines.filter((line) => claimIn(line)?.pseudonym !== undefined || timerIn(line) !== undefined)].join("\n"));
   return key;
 }
 
@@ -54,6 +56,11 @@ function claimIn(line: string): Claim | undefined {
   const { name, claim, pseudonym } = fieldsOf(line);
   if (typeof name !== "string" || typeof claim !== "number") return undefined;
   return { name: name as ParticipantId, pseudonym: typeof pseudonym === "string" ? (pseudonym as ParticipantId) : undefined, number: claim, kept: true };
+}
+/** How long somebody may be gone, in seconds; 0: as long as he wants. A line of its own, so that it can't bring back an older claim. */
+function timerIn(line: string): { readonly name: string; readonly seconds: number } | undefined {
+  const { name, cancelAfter } = fieldsOf(line);
+  return typeof name === "string" && isTime(cancelAfter) ? { name, seconds: cancelAfter } : undefined;
 }
 function fieldsOf(line: string): { readonly [field: string]: unknown } {
   try {
@@ -110,6 +117,9 @@ export class Names {
   private readonly claims = new Map<string, Claim>();
   /** From a pseudonym to the name in lower case. */
   private readonly hidden = new Map<string, string>();
+  /** After how many seconds the orders of somebody are cancelled when he is gone (D94), by the name in lower case. Whoever has not asked is not in it. */
+  private readonly cancelAfter = new Map<string, number>();
+  private armed: ReadonlyMap<ParticipantId, number> | undefined;
   private oldUntil = 0;
   private readonly now: () => number;
   private readonly random: (below: number) => number;
@@ -151,6 +161,8 @@ export class Names {
   private take(line: string): void {
     const claim = claimIn(line);
     if (claim !== undefined) this.put(claim);
+    const timer = timerIn(line);
+    if (timer !== undefined) this.setTimer(timer.name.toLowerCase(), timer.seconds);
     const { oldTokensUntil } = fieldsOf(line);
     if (typeof oldTokensUntil === "number") this.oldUntil = oldTokensUntil;
   }
@@ -162,14 +174,36 @@ export class Names {
     return this.claims.get(this.hidden.get(key) ?? key);
   }
   private put(claim: Claim): void {
-    this.drop(claim.name.toLowerCase());
-    this.claims.set(claim.name.toLowerCase(), claim);
-    if (claim.pseudonym !== undefined) this.hidden.set(claim.pseudonym.toLowerCase(), claim.name.toLowerCase());
+    const key = claim.name.toLowerCase();
+    if (this.claims.get(key)?.pseudonym !== claim.pseudonym) this.setTimer(key, 0); // somebody else has not asked for it
+    this.drop(key);
+    this.claims.set(key, claim);
+    if (claim.pseudonym !== undefined) this.hidden.set(claim.pseudonym.toLowerCase(), key);
   }
   private drop(name: string): void {
     const pseudonym = this.claims.get(name)?.pseudonym;
     if (pseudonym !== undefined) this.hidden.delete(pseudonym.toLowerCase());
     this.claims.delete(name);
+  }
+
+  private setTimer(name: string, seconds: number): void {
+    if (seconds === 0) this.cancelAfter.delete(name);
+    else this.cancelAfter.set(name, seconds);
+    this.armed = undefined;
+  }
+  /** Whoever has asked for the timer, and his seconds. */
+  timers(): ReadonlyMap<ParticipantId, number> {
+    this.armed ??= new Map([...this.cancelAfter].map(([name, seconds]) => [this.inLog(name) ?? (name as ParticipantId), seconds]));
+    return this.armed;
+  }
+  /** 0: the timer of this trader is off. His claim is written with it, because after a restart nobody could say whose timer it is. */
+  setCancelAfter(who: ParticipantId, seconds: number): void {
+    this.keep(who);
+    this.accept(this.lineToCancelAfter(who, seconds));
+  }
+  /** What that would write. For a cluster, behind `lineToKeep`. */
+  lineToCancelAfter(who: ParticipantId, seconds: number): string {
+    return JSON.stringify({ name: this.nameOf(who), cancelAfter: seconds });
   }
 
   /** What stands in the log for him; undefined if nobody is known under this name or pseudonym. */

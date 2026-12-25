@@ -1,7 +1,7 @@
-# Stopping a market: the halt, cancelling all orders at once, and putting a trader out
+# Stopping a market: the halt, cancelling all orders at once, putting a trader out, and whoever is gone
 
-For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88, D89 and D92 in
-[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H81 in [SPEC.md](../SPEC.md).
+For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88, D89, D92 and D94 in
+[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H81 and N100 to N112 in [SPEC.md](../SPEC.md).
 
 ## The commands
 
@@ -125,6 +125,34 @@ Without a `ref` a second one is a new command: it also cancels what has come in 
 | 429 | only for a trader's `CancelAll`: 3 at once, then one every 2 seconds, and 50 a second for all traders together. For the operator there is no limit |
 | 503 "not confirmed", "no leader" | only in a cluster: see below |
 
+## If your connection is lost
+
+Your orders stay in the market when you go away, your program crashes or your line is dead. If you don't want that, ask for a timer: when the server has heard nothing from you for so many seconds, it cancels all of your orders, as if
+you had sent `CancelAll` yourself. **It is off until you ask for it.** On the page it is the box under "Your open orders", with 60 seconds. With a script, after `TOKEN` from above:
+
+```bash
+curl -s "$URL/api/alive" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -d '{"cancelAfter":60}'
+curl -s "$URL/api/alive" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -d '{}'
+curl -s "$URL/api/alive" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -d '{"cancelAfter":0}'
+```
+
+The first one turns it on, with 10 to 600 seconds. The second one only says "I am here", and the answer says what is set. The third one turns it off.
+
+- **Every request with your token says that you are here**: an order, a question for the log, or the second call above. All of your windows and programs count together, and they share one timer, so the last one that sets it
+  is right. A question for the log can wait up to 25 seconds for its answer, so with less than about 40 seconds your program has to call `/api/alive` in between. Send it at least three times in the time that you have chosen: one of them may get lost.
+- **It is for orders that you have now and for later ones**, until you turn it off. After a cancel it stays on. You can come back and trade at any time.
+- **Closing the page and signing out are the same as being gone**: the orders are cancelled when the time is over, and not at once. If you want them out now, cancel them.
+- **A computer or a phone that sleeps is gone, too.** Browsers stop pages in the background sooner or later, above all on a phone. If your orders have to stay then, leave the box empty.
+- **Where nobody can cancel, the timer can't either.** In the last part of an auction your orders stay (see the table above) and take part in it. What is left is cancelled as soon as the phase allows it. In a halt cancels are allowed.
+- **It is in the log**: a `CancelAll` with your pseudonym and a `ref` that begins with `disconnected-`. So everybody who can read the log can see that you were gone. That the timer is set is only in `names.key`.
+
+**It is the best that the server can do, and no promise.** The orders go a few seconds after your time is over, and not at the same moment. As long as the server does not run nobody cancels anything, and nothing trades
+either. After a start, and after a change of the leader, everybody has his whole time again, because the one who counts can't know whom the one before has heard. If your line to the server is dead your orders
+can trade until the time is over. And if nothing was heard from many traders at once, the limit for all commands together holds here, too, so it takes a little longer.
+
+The operator sees in the [metrics](monitoring.md) how many timers are set and how often one has fired. He can't set one for somebody else. If he takes back the tokens of a trader, nothing more is heard from
+this one, so with a timer his orders go, too.
+
 ## What have the operators done?
 
 Everything that an operator does to the market is an event, so it is in the log for good, with its place, its time (`ts`, milliseconds since 1970) and its `ref`:
@@ -145,13 +173,16 @@ Any machine takes the command and hands it to the leader. It counts when it is c
 it has counted, and nothing that comes after it gets in. "Not confirmed" says that nobody knows yet: send it again with the same `ref`. "No leader" says that no machine leads. Then no order is
 confirmed either, so nothing trades until you have chosen one ([cluster.md](cluster.md)).
 
+The timer for whoever is gone is on all three machines, and only the leader counts. The others tell it once a second whom they have heard, and it waits two seconds longer than you have said, so that it hears of you in time. A
+leader that can't reach any other machine cancels nothing: it could not confirm it.
+
 A machine can be behind the others, for example right after its start. It waits up to two seconds, so that the reply has the `answer` in it. If it is still behind then, the reply has only the `seq`: the
 command is confirmed and counts, but this machine has not heard of it yet. Its status is as old as it is itself, and `last` says how old: as long as `last` is below that `seq`, `halted` is not about your
 command. Ask again, or ask the leader.
 
 ## What it does not do
 
-- It does not cancel anything when a trader's connection ends. The page asks again and again over HTTP, and a phone that sleeps for a minute is no reason to lose one's orders.
+- It does not cancel anything when a trader's connection ends, unless he has [asked for it](#if-your-connection-is-lost). A phone that sleeps for a minute is no reason to lose one's orders.
 - It does not halt the market by itself when prices jump, and it does not end a halt by itself. The engine has no clock.
 - It does not take back trades.
 - It does not say which operator it was: they all have the same key.

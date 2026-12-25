@@ -3,7 +3,7 @@
 
 import type { ParticipantId } from "../domain/types.js";
 import type { Answer, Market } from "./market.js";
-import type { JoinReply } from "./protocol.js";
+import type { AliveReply, JoinReply } from "./protocol.js";
 
 /**
  * How it is known who sends this. In a cluster the leader looks at the token itself: it brings the claim to the name with it (D75), and a leader that
@@ -17,10 +17,13 @@ export interface Desk {
   join(name: unknown, token: unknown): Promise<Answer<JoinReply>>;
   /** Make all tokens of `who` worthless. */
   revoke(who: ParticipantId, proof: Proof): Promise<Answer<JoinReply>>;
+  /** From now on cancel the orders of `who` when nothing is heard from him for so many seconds; 0: no more (D94). */
+  cancelAfter(who: ParticipantId, seconds: number, proof: Proof): Promise<Answer<AliveReply>>;
 }
 
 export const deskOf = (market: Market): Desk => ({
   submit: async (who, body, { operator }) => market.submit(who, body, operator),
   join: async (name, token) => market.join(name, token),
   revoke: async (who) => market.revoke(who),
+  cancelAfter: async (who, seconds) => market.setCancelAfter(who, seconds),
 });

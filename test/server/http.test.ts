@@ -110,6 +110,7 @@ describe("the server", () => {
       submit: async (...said) => (calls.push(["submit", ...said]), { ok: false, why: "not confirmed", error: "send it again" }),
       join: async (...said) => (calls.push(["join", ...said]), { ok: false, why: "no leader", error: "nobody leads" }),
       revoke: async (...said) => (calls.push(["revoke", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
+      cancelAfter: async (...said) => (calls.push(["cancelAfter", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
     };
     const { market, base } = await start({ desk });
     const { who, token } = join(market, "Asha");
@@ -124,6 +125,7 @@ describe("the server", () => {
     expect(await post("/api/orders", order, key)).toEqual([503, again, [["submit", who, order, { token, operator: true }]]]);
     expect(await post("/api/join", { name: "Ravi", token: "old" })).toEqual([503, nobody, [["join", "Ravi", "old"]]]);
     expect(await post("/api/revoke", {})).toEqual([503, askAgain, [["revoke", who, { token, operator: false }]]]);
+    expect(await post("/api/alive", { cancelAfter: 60 })).toEqual([503, askAgain, [["cancelAfter", who, 60, { token, operator: false }]]]);
     expect(await post("/api/revoke", { name: "Ravi" }, key)).toEqual([503, askAgain, [["revoke", "Ravi", { token, operator: true }]]]);
   });
 

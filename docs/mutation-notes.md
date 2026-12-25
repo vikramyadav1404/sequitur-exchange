@@ -768,3 +768,9 @@ stories have the same text, and a mix of random markets with disabled traders is
 
 Planted by hand in `metrics.ts`, `watch.ts`, `http.ts`, `market.ts`, `runner.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that a refused mass cancel or the fsync of a directory was not counted, that the
 lateness was not measured anew after each question, or that a leader called itself ready before it was. There are tests for these now, and every mistake is noticed.
+
+## Whoever is gone can have his orders cancelled (D94)
+
+Planted by hand in `absent.ts`, `names.ts`, `market.ts`, `http.ts`, `leaderDesk.ts`, `runner.ts`, `serve.ts` and `away.ts`, one at a time, with the tests of the timer, the names, the runner, the page and the real program. At first
+nobody noticed that a timer that is turned on again went on from the old time, that a leader that had lost the others went on counting, that the others told the leader things in the wrong order, that a trader with only sell
+orders was left out, or that the real program heard nobody. There are tests for these now, and every mistake is noticed. Three lines that nothing could break were not needed, and are gone.

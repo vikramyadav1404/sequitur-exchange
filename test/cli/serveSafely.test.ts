@@ -132,6 +132,31 @@ describe("a program that watches the server (D93)", () => {
   });
 });
 
+describe("a trader who is gone (D94)", () => {
+  it("loses his orders if he has asked for it, also when the server was killed in between; the numbers say so", async () => {
+    const dir = newDir();
+    const key = "k".repeat(32);
+    const first = await serve(dir, [], { env: { SEQUITUR_OPERATOR_KEY: key } });
+    const [asha, ravi] = [await enter(first, "Asha"), await enter(first, "Ravi")];
+    for (const token of [asha, ravi]) expect((await first.post("/api/orders", buy, token)).status).toBe(200);
+    for (const token of [asha, ravi]) expect(await (await first.post("/api/alive", { cancelAfter: 10 }, token)).json()).toEqual({ cancelAfter: 10 });
+    await stop(first.process, "SIGKILL");
+    const again = await serve(dir, [], { env: { SEQUITUR_OPERATOR_KEY: key } });
+    const numbers = async () => (await (await again.get("/metrics", { "x-operator": key })).text()).split("\n").filter((l) => l.startsWith("sequitur_disconnect"));
+    expect(await numbers()).toEqual(expect.arrayContaining(["sequitur_disconnect_timers 2", "sequitur_disconnect_cancels_total 0"]));
+    const calls = setInterval(() => void again.post("/api/alive", {}, ravi), 1_000); // he is there, and she is not
+    await expect.poll(numbers, { timeout: 25_000, interval: 250 }).toContain("sequitur_disconnect_cancels_total 1");
+    await new Promise((done) => setTimeout(done, 1_500));
+    clearInterval(calls);
+    expect(await numbers()).toContain("sequitur_disconnect_cancels_total 1");
+    const { lines } = (await (await again.get("/api/log?after=0", { authorization: `Bearer ${ravi}` })).json()) as { lines: string[] };
+    expect(lines.map((l) => JSON.parse(l) as { command: { type: string } }).map((e) => e.command.type)).toEqual(["ConfigSet", "NewLimit", "NewLimit", "CancelAll"]);
+    expect(await (await again.post("/api/alive", {}, asha)).json()).toEqual({ cancelAfter: 10 });
+    await stop(again.process, "SIGTERM");
+    expect(again.process.exitCode).toBe(0);
+  }, 60_000);
+});
+
 describe("what is secret", () => {
   it("is in none of the lines that the server prints, and in no file that others can read", async () => {
     const dir = newDir();

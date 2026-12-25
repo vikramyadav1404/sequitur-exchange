@@ -152,6 +152,8 @@ does not start if other users can read it.
 
 - **Many addresses.** The limits are for each address. Whoever has very many can take all connections, all names, or a large part of the commands.
   When he goes, the connections are free again; names that have sent a command are not, and nobody can delete one.
+- **Whoever has your token can keep your orders alive, or cancel them.** He can do both anyway, with an order and with a `CancelAll`. The timer for whoever is gone (D94) is no protection against him: his requests
+  count as yours.
 - **The log says which orders belong together.** With a token everybody can read all of it. That is how the replicas work (D58). A pseudonym is not anonymity: whoever knows from somewhere else that one
   order was yours knows all of them (D91).
 - **Somebody can find out that a name is taken**, by trying to take it. He does not find out which pseudonym it has.

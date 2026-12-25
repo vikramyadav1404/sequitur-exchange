@@ -15,7 +15,7 @@ market does not open, and what the code takes for granted about the operating sy
 | `log.cut-<seq>` | what recovery has cut off the log; `<seq>` is the number of the first record in it | when nobody needs it any more |
 | `snap-<seq>.json.stale`, `log.mark-<seq>.stale` | a snapshot or a mark that was ahead of the log when a loss was accepted | when nobody needs it any more |
 | `market.lock` | the lock of the program that has the market open; it is always empty | no: see [the lock](#one-program-per-market) |
-| `names.key` | a secret: the key for the names of the traders, and behind it one line for everybody who has sent a command (D75), which says whose pseudonym is whose (D91) | no: all traders would lose their names, and nobody could say any more whose orders are whose |
+| `names.key` | a secret: the key for the names of the traders, and behind it one line for everybody who has sent a command (D75), which says whose pseudonym is whose (D91), and for everybody who wants his orders cancelled when he is gone (D94) | no: all traders would lose their names, and nobody could say any more whose orders are whose |
 | `member.json`, `journal.ndjson` | only on a machine of a cluster: what it has promised to the others ([cluster.md](cluster.md)) | never while it is in the cluster. Without both the directory is an ordinary market again |
 | `operator.link` | a secret: the link for the operator, if others can reach the server ([security](security.md)) | yes; the next start makes a new one |
 

@@ -74,6 +74,7 @@ Without the variable only the operator's key opens it (`x-operator`). No number 
 | `sequitur_orders_resting`, `sequitur_orders_total` | the size of the book, and how many orders there have been |
 | `sequitur_refs`, `sequitur_refs_bytes` | the refs that are remembered. They are never forgotten (D80), so this is memory that only grows |
 | `sequitur_phase`, `sequitur_halted` | 1 for the phase in which the market is, and if it is halted |
+| `sequitur_disconnect_timers`, `sequitur_disconnect_cancels_total` | how many traders want their orders cancelled when nothing is heard from them ([halt.md](halt.md#if-your-connection-is-lost)), and how often that has happened. Many at once: the line to them was lost, or this server was too slow |
 | `sequitur_traders_online`, `sequitur_traders_disabled`, `sequitur_names_taken` | how many. There is room for 1000 names |
 | `sequitur_clients_waiting`, `sequitur_connections` | open windows. The limits are 1000 each |
 | `sequitur_cluster_role`, `sequitur_cluster_leader_known`, `sequitur_cluster_term` | what this machine is, and if there is a leader. The term grows with every election |

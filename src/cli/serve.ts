@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { ok, type Output, type SequencedEvent } from "../domain/types.js";
 import { systemClock } from "../sequencer/sequencer.js";
 import { serveConfig, warnings } from "../server/config.js";
+import { Absent, TICK_MS, type Send } from "../server/absent.js";
 import { usualFolder } from "../server/folder.js";
 import { House, type Floor } from "../server/house.js";
 import { createMarketServer, LIMITS } from "../server/http.js";
@@ -100,6 +101,19 @@ const market =
 const notReady = (): string | undefined => (market.isOpen() ? runner?.machine.notReady() : "the market is closed");
 watch.opened({ market, recoverySeconds: (performance.now() - begun) / 1_000, isReady: () => notReady() === undefined, ...(runner === undefined ? {} : { cluster: () => runner.machine.figures() }) });
 
+// Whoever is gone and has asked for it (D94). In a cluster the machines do this together.
+const absent = runner === undefined ? new Absent(market, { onCancelled: () => watch.cancelledForAbsence() }) : undefined;
+if (absent !== undefined) {
+  const send: Send = async (who, body) => {
+    try {
+      return market.submit(who, body);
+    } catch (e) {
+      return broken(e); // the disk
+    }
+  };
+  setInterval(() => absent.tick(market.isOpen(), send), TICK_MS);
+}
+
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
   const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), haltedAt: () => market.haltedAt(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, { token: undefined, operator: false }).catch(onError) };
@@ -133,6 +147,7 @@ const server = createMarketServer({
   metrics: { text: () => watch.text(), key: config.metricsKey },
   onAnswer: (route, status, ms) => watch.answered(route, status, ms),
   onConnection: (by) => watch.connected(by),
+  onHeard: (who) => (absent ?? runner?.machine)?.heard(who),
 });
 server.on("error", (e: NodeJS.ErrnoException) => {
   if (e.code === "EADDRINUSE") fail(`port ${port} is in use. Is the server already running? Otherwise choose another one: npm run serve -- --port ${port + 1}`);
@@ -194,7 +209,7 @@ function openMachine(config: ClusterConfig): { readonly machine: Runner; readonl
   try {
     const ledger = MarketLedger.open({ fs: disk, dir, clock: systemClock, makeKey, onEvent });
     const member = Member.open({ fs: disk, dir, ledger, node: config.me as NodeNr, cluster: config.cluster, makeId: () => randomBytes(8).toString("hex"), first: args.switches.has("first"), say });
-    const machine = new Runner({ config, member, ledger, clock: systemClock, onError: broken, say });
+    const machine = new Runner({ config, member, ledger, clock: systemClock, onError: broken, say, onGone: () => watch.cancelledForAbsence() });
     machine.server.on("error", broken);
     machine.start();
     return { machine, member, market: ledger.market };

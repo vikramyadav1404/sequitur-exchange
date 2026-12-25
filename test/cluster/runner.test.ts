@@ -205,6 +205,51 @@ describe("a machine at work", () => {
     expect(await two.runner.desk.submit(asha, buy(99, 1), { ...stranger, operator: true })).toMatchObject({ ok: true });
   });
 
+  it("tells the leader whom it has heard, and only the leader cancels the orders of somebody who is gone (D94)", async () => {
+    const { three, errors, gone, as } = await cluster();
+    const [one, two, last] = await three();
+    const { asha, proof } = await signIn(two);
+    const ravi = await last.runner.desk.join("Ravi", undefined);
+    if (!ravi.ok) throw new Error(ravi.error);
+    const his = { token: ravi.value.token, operator: false };
+    // Only he himself can ask for it, whichever machine he asks, and only for a time that makes sense.
+    expect(await two.runner.desk.cancelAfter(asha, 10, his)).toMatchObject({ ok: false, why: "not signed in" });
+    await expect(as(3).ask(1, "/cancel-after", { who: asha, seconds: 9, proof }, 2_000)).rejects.toThrow("this is not a time");
+    await expect(as(3).ask(1, "/heard", { who: asha }, 2_000)).rejects.toThrow("not a list of traders");
+    for (const [m, who, p] of [[two, asha, proof], [last, ravi.value.participant as ParticipantId, his]] as const) {
+      expect((await m.runner.desk.submit(who, buy(100, 1), p)).ok).toBe(true);
+      expect(await m.runner.desk.cancelAfter(who, 10, p)).toEqual({ ok: true, value: { cancelAfter: 10 } });
+    }
+    await expect.poll(() => [one, two, last].map((m) => m.market.timers().size), { timeout: 5_000 }).toEqual([2, 2, 2]);
+    // Machine 2 hears Asha all the time. Nobody hears Ravi.
+    const calls = setInterval(() => two.runner.heard(asha), 500);
+    const orders = () => one.market.book().bids.flatMap((l) => l.orders.map((o) => o.participant));
+    await expect.poll(orders, { timeout: 20_000, interval: 200 }).toEqual([asha]);
+    await new Promise((done) => setTimeout(done, 3_000));
+    expect(await as(3).ask(1, "/heard", [[7, 0], [asha, "x"], [asha, -60_000], ["Nobody", 0]], 2_000)).toEqual({}); // and nothing of that counts
+    clearInterval(calls);
+    const quiet = performance.now();
+    expect([orders(), gone]).toEqual([[asha], [{ machine: 1, who: ravi.value.participant, seq: one.market.last() }]]);
+    await expect.poll(orders, { timeout: 20_000, interval: 200 }).toEqual([]);
+    expect(performance.now() - quiet).toBeGreaterThan(11_000); // 10 seconds, and two for what another machine may have heard
+    expect([gone.length, errors]).toEqual([2, []]);
+  }, 60_000);
+
+  it("counts who is gone only as a leader that can confirm something, and never for a machine that follows (D94)", () => {
+    const ticks: boolean[] = [];
+    const told: number[] = [];
+    const look = (isLeader: boolean, leader: number | undefined, notReady?: string) => {
+      const absent = { tick: (isInCharge: boolean) => ticks.push(isInCharge), tell: async () => void told.push(leader as number) };
+      const member = { isLeader: () => isLeader, leaderNow: () => leader };
+      (Runner.prototype as unknown as { lookAfter: () => void }).lookAfter.call({ o: { member }, absent, notReady: () => notReady });
+    };
+    look(true, 1);
+    look(true, 1, "the leader can't reach any other machine");
+    look(false, 2);
+    look(false, undefined, "no machine leads");
+    expect([ticks, told]).toEqual([[true, false, false, false], [2]]);
+  });
+
   it("ends if its disk fails, and tells nobody that something is confirmed", async () => {
     const { three, errors, disks } = await cluster();
     const [one] = await three();

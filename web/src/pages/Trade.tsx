@@ -9,6 +9,7 @@ import { MarketPhase } from "../components/MarketPhase.js";
 import { OnItsWay } from "../components/OnItsWay.js";
 import { Lots, Positions } from "../components/Positions.js";
 import { Queue } from "../components/Queue.js";
+import { AWAY_S, awayText, wasForAbsence } from "../exchange/away.js";
 import { amendCommand, amendHint, openAmend, type AmendForm } from "../exchange/amend.js";
 import {
   buildCommand,
@@ -326,6 +327,12 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                 ))}
               </ul>
             )}
+            {session instanceof RemoteSession && session.cancelAfter !== undefined && (
+              <label className="check">
+                <input type="checkbox" checked={session.cancelAfter > 0} onChange={(e) => void session.setCancelAfter(e.target.checked ? AWAY_S : 0).then((r) => setError(r.ok ? undefined : r.error))} />
+                {awayText(session.cancelAfter)}
+              </label>
+            )}
             {allMine > 1 && (
               <SureButton
                 label={`Cancel all my ${orders(allMine)}`}
@@ -392,7 +399,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                 <li key={h.event.seq}>
                   <span className="muted mono">{h.event.seq}</span>
                   <span className="mono">{describeCommand(h.event.command)}</span>
-                  {h.owner !== "sample" && h.owner !== "" && <span className="tag">{session.label(h.owner)}</span>}
+                  {h.owner !== "sample" && h.owner !== "" && <span className="tag">{session.label(h.owner)}{wasForAbsence(h.event) && " was gone"}</span>}
                 </li>
               ))}
             </ol>

@@ -5,9 +5,10 @@
 import type { Server } from "node:https";
 import type { ParticipantId } from "../domain/types.js";
 import type { Clock } from "../sequencer/sequencer.js";
+import { Absent, isTime, TICK_MS, TOLD_LATE_MS } from "../server/absent.js";
 import type { Desk, Proof } from "../server/desk.js";
 import type { Answer } from "../server/market.js";
-import type { ClusterFigures, ClusterStatus, JoinReply } from "../server/protocol.js";
+import type { AliveReply, ClusterFigures, ClusterStatus, JoinReply } from "../server/protocol.js";
 import type { ClusterConfig, Who } from "./config.js";
 import { LeaderDesk } from "./leaderDesk.js";
 import { listenForPeers, PeerLinks } from "./link.js";
@@ -31,6 +32,8 @@ export type RunnerOptions = {
   /** The disk or this program has failed. The process has to end: what is on the disk is right, and the next start goes on from there. */
   readonly onError: (e: unknown) => void;
   readonly say: (what: string, more?: object) => void;
+  /** The orders of a trader were cancelled, because nothing was heard from him (D94). */
+  readonly onGone?: (who: ParticipantId, seq: number) => void;
 };
 
 /** What the operator's program hears when it has asked a machine to lead. */
@@ -49,11 +52,14 @@ export class Runner {
   private refusals = 0;
   /** The question to the leader that waits for its answer. */
   private asking: AbortController | undefined;
+  private readonly absent: Absent;
+  private ticking: NodeJS.Timeout | undefined;
 
   constructor(private readonly o: RunnerOptions) {
     this.me = o.config.me as NodeNr;
     this.links = new PeerLinks(o.config);
     this.leaderDesk = new LeaderDesk(o.member, o.ledger.market, o.clock);
+    this.absent = new Absent(o.ledger.market, { onCancelled: o.onGone, later: TOLD_LATE_MS });
     this.server = listenForPeers(o.config, (from, path, body, gone) => this.answer(from, path, body, gone), (why) => {
       if (this.refusals++ === 0) o.say("refused a connection", { why });
     });
@@ -68,8 +74,10 @@ export class Runner {
     this.server.listen(port, host);
     void this.work().catch(this.o.onError);
     void this.findOut().catch(this.o.onError);
+    this.ticking = setInterval(() => this.lookAfter(), TICK_MS);
   }
   close(): void {
+    clearInterval(this.ticking);
     this.stop.abort();
     this.wake();
     this.server.close();
@@ -156,11 +164,20 @@ export class Runner {
       const { name, token } = body as { name: unknown; token: unknown };
       return this.here().join(name, token);
     }
-    if (path !== "/order" && path !== "/revoke") throw new Error("there is nothing at this address");
-    const { who, body: command, proof } = body as { who: ParticipantId; body: unknown; proof: Proof };
+    if (path === "/heard") {
+      const heard = body as unknown;
+      if (!Array.isArray(heard)) throw new Error("this is not a list of traders");
+      for (const [who, ago] of heard as [ParticipantId, number][]) if (typeof who === "string" && ago >= 0) this.absent.heard(who, ago);
+      return {};
+    }
+    if (path !== "/order" && path !== "/revoke" && path !== "/cancel-after") throw new Error("there is nothing at this address");
+    const { who, body: command, seconds, proof } = body as { who: ParticipantId; body: unknown; seconds: unknown; proof: Proof };
     const trader = this.o.ledger.market.who(String(proof.token));
     if (trader === undefined || (trader !== who && !proof.operator)) return { ok: false, why: "not signed in", error: "the leader does not accept this token" };
-    return path === "/order" ? this.here().submit(who, command, proof) : this.here().revoke(who, proof);
+    if (path === "/order") return this.here().submit(who, command, proof);
+    if (path === "/revoke") return this.here().revoke(who, proof);
+    if (!isTime(seconds)) throw new Error("this is not a time");
+    return this.here().cancelAfter(who, seconds, proof);
   }
 
   /** The question itself is news: it says what the follower has. The answer can wait until there is something in it. */
@@ -237,6 +254,18 @@ export class Runner {
     }
   }
 
+  /** A request of this trader has come to this machine. */
+  heard(who: ParticipantId): void {
+    this.absent.heard(who);
+  }
+  /** Only a leader that can confirm something counts how long somebody is gone. The others tell it whom they have heard (D94). */
+  private lookAfter(): void {
+    const { member } = this.o;
+    this.absent.tick(member.isLeader() && this.notReady() === undefined, (who, body) => this.here().submit(who, body, { token: undefined, operator: false }));
+    const leader = member.leaderNow();
+    if (!member.isLeader() && leader !== undefined) void this.absent.tell((heard) => this.links.ask(leader, "/heard", heard, 1_500, this.stop.signal));
+  }
+
   private async whoIsThere(): Promise<void> {
     // One of them may be there and never answer, so this does not wait for him if the other one has said who leads.
     await soon(NODES.filter((n) => n !== this.me).map(async (n) => {
@@ -302,6 +331,7 @@ export class Runner {
       submit: async (who, body, { operator }) => (alone() ? no("the leader can't reach any other machine, so it can't confirm anything") : waits((done) => this.leaderDesk.submit(who, body, operator, done))),
       join: async (name, token) => this.does(() => this.leaderDesk.join(name, token)),
       revoke: async (who) => (alone() ? no("the leader can't reach any other machine") : waits<JoinReply>((done) => this.leaderDesk.revoke(who, done))),
+      cancelAfter: async (who, seconds) => (alone() ? no("the leader can't reach any other machine") : waits<AliveReply>((done) => this.leaderDesk.cancelAfter(who, seconds, done))),
     };
   }
 
@@ -316,6 +346,7 @@ export class Runner {
     },
     join: (name, token) => this.atLeader<JoinReply>("/join", { name, token }, (d) => d.join(name, token)),
     revoke: (who, proof) => this.atLeader<JoinReply>("/revoke", { who, proof }, (d) => d.revoke(who, proof)),
+    cancelAfter: (who, seconds, proof) => this.atLeader<AliveReply>("/cancel-after", { who, seconds, proof }, (d) => d.cancelAfter(who, seconds, proof)),
   };
 
   private async atLeader<T>(path: string, body: object, here: (d: Desk) => Promise<Answer<T>>): Promise<Answer<T>> {

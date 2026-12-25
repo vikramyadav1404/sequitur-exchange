@@ -46,6 +46,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
 | Trading halt and mass cancel | the operator stops the market in any phase and lets it go on where it was; all orders of one trader, or of everybody, are cancelled in one event; every trader can do it for his own ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/halt.stories.test.ts test/server/halt.test.ts` | D88 |
 | Putting a trader out | one logged command of the operator cancels all open orders of a trader and refuses every new one, on every machine and in every replay, until another one lets him in again ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/disable.stories.test.ts test/server/disable.test.ts` | D92 |
+| Cancel on disconnect | a trader can ask for it that all of his orders are cancelled when nothing was heard from him for so many seconds; off by default, and also after a restart or with another leader he does not have to ask again ([docs/halt.md](docs/halt.md#if-your-connection-is-lost)) | `npx vitest run test/server/absent.test.ts` | D94 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
@@ -635,7 +636,8 @@ incoming order, U = order ids accepted so far.
   most six windows of the same browser can be in the market. (D58)
 - The risk gate has static limits per participant (max order qty, max position, price collar); no
   margin and no credit.
-- The market is halted by a person and not by itself when prices jump. Nobody's orders are cancelled because his connection ends (D88).
+- The market is halted by a person and not by itself when prices jump. The orders of somebody who is gone stay, unless he has asked for the timer; and that timer is the best that a server
+  can do from outside, no promise (D88, D94).
 - Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).

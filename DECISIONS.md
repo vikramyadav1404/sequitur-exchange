@@ -1351,7 +1351,7 @@ All three forms of a saved state have it. An older version refuses a log with on
 
 **What was left out**
 - *Cancel on disconnect.* A request over HTTP has no connection that means "I am here": the page asks again and again, a phone sleeps, a proxy closes what is idle. It would cancel the orders of people
-  who are there.
+  who are there. (Since D94 whoever wants it can ask for it.)
 - *A halt for one trader.* What there is does it: take his tokens back (`POST /api/revoke`), so that nothing more comes from him, and then cancel his orders. In this order.
 - *A halt that ends by itself, or begins by itself* when prices jump. The engine has no clock, and when to go on is a decision for a person.
 - *A message on the market-data feeds.* They say what is in the book and what has traded, and never said in which phase the market is. After a mass cancel they have a message for every level or order that is
@@ -1507,3 +1507,27 @@ The only thing that a program could ask was `/api/status`, which is for traders:
 | The client library of Prometheus | the first dependency at runtime, for counting and for printing |
 | The metrics for everybody, or for this computer only | how much is traded is for traders. And behind a proxy every request comes from this computer |
 | Numbers for each trader | a new line for everybody who comes, and private |
+
+## D94 - Whoever is gone can have his orders cancelled (extends D75, D83, D88 and D91)
+D88 has left this out, because a request over HTTP has no connection that means "I am here". That is still so. But a trader whose program has crashed can't cancel his orders, and nobody else does it for him.
+
+- **He asks for it himself, and it is off until then.** A timer that is on for everybody would take away the orders of people whose phone sleeps. Only he can set it, for himself, from 10 to 600 seconds.
+- **Every request with his token is a sign of life**, when it comes in. The moment when a long question gets its answer is none: he may be gone by then. It does not matter which of his programs has sent it.
+- **What the server sends is a `CancelAll` in his name**, through the same door as his own commands. So it can do nothing that he could not do, it has its place in the log, the engine and the replay know nothing new, and there is no
+  new kind of event. A `ref` that begins with `disconnected-` says why it is there. In the part of an auction in which he can't cancel, the server can't do it for him: that rule (D42) is there so that nobody can show an order and
+  take it away, and being "gone" at the right moment would be a way around it.
+- **That he wants it is in `names.key`**, as a line of its own, and not in the log: it is nobody else's business. It is written before he gets the answer, so a crash does not forget it. In a cluster it goes through the journal like a new name, and
+  he gets the answer when two disks have it. A name without a command in the log can still go to somebody else after a restart (D75), but not the timer: it belongs to the claim.
+- **Only one counts: the leader.** The others tell it whom they have heard, and how long ago. It waits two seconds more, because it hears that a little later. A leader that can confirm nothing does not count.
+- **Whoever begins to count gives everybody his whole time.** After a start, or as a new leader, he does not know who was heard before. So orders can stay longer than asked for, but are never cancelled for somebody who was there.
+- **Its own standstill does not count.** If the computer sleeps or the program hangs, it could hear nobody. In each second the clock goes on by two seconds at the most, and it is not the time of day, which somebody may set.
+- **It does nothing if there is nothing to do.** Without an open order nothing is written, and as long as one cancel is on its way there is no second one.
+
+| Rejected | Why |
+|---|---|
+| To cancel when the connection ends | there is none that lasts: the page asks again and again, and a proxy or a phone ends a connection when it wants |
+| Exactly as many seconds as he has said | in a cluster the last sign of life may still be on its way to the leader, and then somebody who is there would lose his orders |
+| An event "the timer is on" | everybody would know who is careful, every engine would have to read it, and it changes nothing in the book |
+| An `OperatorCancel` for him | it would work where he can't cancel, and it would look as if a person had done it |
+| To cancel at once when he signs out | the page can't know if his other windows are still there; and whoever wants that has a button for it |
+| The setting only in memory | it would be off after a restart without anybody saying so, and he would think that it is on |

@@ -28,6 +28,8 @@
 // 400 or more.
 // `authorization: Bearer <token>` says who sends an order, `x-operator` holds the operator's key. A token is good for an hour;
 // /api/join gives a new one for an old one for 30 days (D75). And:
+//   POST /api/alive   {"cancelAfter":60}    -> {"cancelAfter":60}: cancel all of my orders when you have heard nothing from me for so many seconds (D94)
+//                     {"cancelAfter":0}      never (that is how it begins); {} changes nothing. Every request with a token is a sign of life
 //   POST /api/revoke  {}                    -> like join; all tokens that this trader had before are worthless
 //                     {"name":"Asha"}       the same for somebody else, only for the operator; the name or the pseudonym
 //
@@ -41,6 +43,7 @@ import type { Socket } from "node:net";
 import { promisify } from "node:util";
 import { gzip, gzipSync } from "node:zlib";
 import { participantId, type ParticipantId } from "../domain/types.js";
+import { isTime, LEAST_S, MOST_S } from "./absent.js";
 import { DamagedHistoryError } from "./history.js";
 import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import { deskOf, type Desk } from "./desk.js";
@@ -78,7 +81,7 @@ const BULK = 200;
 const JSON_TYPE = "application/json; charset=utf-8";
 const METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8";
 /** Every other address counts as "other": whoever makes up addresses must not make the metrics grow. */
-const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/revoke", "POST /api/orders"]);
+const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/revoke", "POST /api/alive", "POST /api/orders"]);
 
 const STATUS: Record<Why, number> = {
   "bad request": 400,
@@ -133,6 +136,8 @@ export type HttpOptions = {
   /** An answer is on its way: to which request, with which status, and how long it has taken. */
   readonly onAnswer?: (route: string, status: number, ms: number) => void;
   readonly onConnection?: (by: 1 | -1) => void;
+  /** A request of this trader has come. */
+  readonly onHeard?: (who: ParticipantId) => void;
 };
 
 /** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
@@ -202,6 +207,11 @@ export function createMarketServer(o: HttpOptions): Server {
     const client = clientOf(addressOf(req, o.behindProxy === true)); // the address, or the network of it
     // The operator has to get through also when a program at his own address sends without a pause (B49). A wrong key helps nobody.
     if (!hasKey(req) && !requests.take(client)) return refuse("too fast", "too many requests from this address");
+    // Here and not where a token is looked at again: that can be much later, when he may be gone.
+    if (o.onHeard !== undefined) {
+      const { trader } = caller(req);
+      if (trader !== undefined) o.onHeard(trader);
+    }
     switch (`${req.method} ${url.pathname}`) {
       case "GET /api/status": {
         const halted = market.haltedAt();
@@ -233,6 +243,11 @@ export function createMarketServer(o: HttpOptions): Server {
         if (!body.ok) return reply(body);
         return revoke(caller(req), fields(body.value)["name"]);
       }
+      case "POST /api/alive": {
+        const body = await readJson(req, res);
+        if (!body.ok) return reply(body);
+        return alive(caller(req), body.value);
+      }
       case "POST /api/orders": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
@@ -248,9 +263,13 @@ export function createMarketServer(o: HttpOptions): Server {
     if (from === undefined) return no("bad request", "after must be a whole number, and crc the checksum of that event");
     if (trader === undefined && !openLog) return no("not signed in", ONLY_TRADERS);
     if (trader !== undefined) market.see(trader);
+    const read = (): object => {
+      const timer = trader === undefined ? undefined : market.timers().get(trader);
+      return { ...market.read(from), ...(timer === undefined ? {} : { cancelAfter: timer }) };
+    };
     if (!market.knows(from)) return no("other log", "this server has another log: start again from 0");
     if (isFar(from)) {
-      return (await inBulkLine(res, client, () => ({ status: 200, body: market.read(from) as object }))) ?? refuse("full", "too many clients are loading the log");
+      return (await inBulkLine(res, client, () => ({ status: 200, body: read() }))) ?? refuse("full", "too many clients are loading the log");
     }
     if (market.waiting() >= limits.waiting) return refuse("full", "too many clients are waiting");
     const known = url.searchParams.get("online");
@@ -267,7 +286,7 @@ export function createMarketServer(o: HttpOptions): Server {
       // His token may have become worthless while he waited.
       if (trader !== undefined && caller(req).trader === undefined) return no("not signed in", NEEDS_TOKEN);
     }
-    return { status: 200, body: market.read(from) as object };
+    return { status: 200, body: read() };
   };
 
   const isFar = (from: Cursor): boolean => market.last() - from.after > BULK;
@@ -297,6 +316,16 @@ export function createMarketServer(o: HttpOptions): Server {
     if (!operator) return no("not allowed", "only the operator of this server can do this for somebody else");
     const other = participantId(typeof name === "string" ? name : "");
     return other.ok ? reply(await desk.revoke(other.value, { token, operator })) : no("bad request", other.error);
+  };
+
+  const alive = async ({ trader, operator, token }: Caller, body: unknown): Promise<Reply> => {
+    if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
+    // Whoever has written it wrong would think that his orders are looked after.
+    const { cancelAfter, ...rest } = fields(body);
+    if (Object.keys(rest).length > 0) return no("bad request", `unexpected field(s): ${Object.keys(rest).join(", ")}`);
+    if (cancelAfter === undefined || cancelAfter === market.cancelAfter(trader).cancelAfter) return { status: 200, body: market.cancelAfter(trader) };
+    if (!isTime(cancelAfter)) return no("bad request", `cancelAfter is a whole number of seconds from ${LEAST_S} to ${MOST_S}, or 0 for never`);
+    return market.mayAct(trader) ? reply(await desk.cancelAfter(trader, cancelAfter, { token, operator })) : refuse("too fast", "try again in a moment");
   };
 
   const order = async (res: ServerResponse, url: URL, client: string, { trader, operator, token }: Caller, body: unknown): Promise<Reply> => {

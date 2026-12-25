@@ -10,6 +10,8 @@ export type LogReply = {
   readonly last: number; // seq of the last event that the server has
   readonly check?: Checkpoint; // the server's state hash after one of these events
   readonly online: number; // traders who are connected
+  /** Only if the trader who asks has his timer on (D94), so that every window of his knows it. */
+  readonly cancelAfter?: number;
 };
 
 /**
@@ -25,6 +27,8 @@ export type JoinReply = { readonly participant: string; readonly name: string; r
 export const looksLikePseudonym = (name: string): boolean => /^T-[0-9A-Z]{8}$/i.test(name);
 /** Only for the operator: whose pseudonym is whose. */
 export type NamesReply = { readonly traders: readonly { readonly participant: string; readonly name: string }[] };
+/** After so many seconds without a sign of life his orders are cancelled (D94); 0: never. */
+export type AliveReply = { readonly cancelAfter: number };
 export type StatusReply = {
   readonly market: "sequitur";
   readonly last: number;

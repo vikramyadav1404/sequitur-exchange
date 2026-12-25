@@ -39,6 +39,7 @@ export class Watch {
   private readonly orders = this.metrics.histogram("sequitur_order_seconds", "Time from a command's request to its answer, when it is confirmed or refused.", ORDER_BOUNDS);
   private readonly limits = this.metrics.counter("sequitur_limits_total", "Requests and connections that were turned away because of a limit.", []);
   private readonly fsyncs = this.metrics.histogram("sequitur_fsync_seconds", "Time that the disk needs to make something durable.", FSYNC_BOUNDS);
+  private readonly gone = this.metrics.counter("sequitur_disconnect_cancels_total", "How often all orders of a trader were cancelled because nothing was heard from him, since the program started.");
   private readonly delay = monitorEventLoopDelay({ resolution: RESOLUTION_MS });
   private connections = 0;
 
@@ -78,6 +79,9 @@ export class Watch {
   limited(limit: string): void {
     this.limits.add({ limit });
   }
+  cancelledForAbsence(): void {
+    this.gone.add();
+  }
   connected(by: 1 | -1): void {
     this.connections += by;
   }
@@ -100,6 +104,7 @@ export class Watch {
     g("halted", "1 if the market is halted.", () => (market.haltedAt() > 0 ? 1 : 0));
     g("traders_online", "Traders who are connected.", () => market.online());
     g("traders_disabled", "Traders whom the operator has disabled.", () => market.figures().disabled);
+    g("disconnect_timers", "Traders who want their orders cancelled when nothing is heard from them.", () => market.timers().size);
     g("names_taken", "Names that are taken. There is room for a limited number of them.", () => market.figures().names);
     g("clients_waiting", "Requests that wait for the next event.", () => market.waiting());
     g("connections", "Open connections.", () => this.connections);

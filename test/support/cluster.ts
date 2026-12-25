@@ -25,6 +25,7 @@ export async function cluster() {
   const all = newCluster(ports.map((port) => ({ host: "127.0.0.1", port })), (n) => randomBytes(n).toString("hex"));
   const errors: unknown[] = [];
   const said: string[] = [];
+  const gone: { machine: NodeNr; who: ParticipantId; seq: number }[] = [];
   const disks = NODES.map(() => new MemoryFileSystem());
   const start = (nr: NodeNr, first = false) => {
     const fs = disks[nr - 1] as MemoryFileSystem;
@@ -32,7 +33,7 @@ export async function cluster() {
     const ledger = MarketLedger.open({ fs, dir: "m", clock, makeKey: () => randomBytes(32).toString("hex") });
     const config = all[nr] as ClusterConfig;
     const member = Member.open({ fs, dir: "m", ledger, node: nr, cluster: config.cluster, makeId: () => randomBytes(4).toString("hex"), first });
-    const runner = new Runner({ config, member, ledger, clock, onError: (e) => errors.push(e), say: (what) => said.push(`${nr} ${what}`) });
+    const runner = new Runner({ config, member, ledger, clock, onError: (e) => errors.push(e), say: (what) => said.push(`${nr} ${what}`), onGone: (who, seq) => gone.push({ machine: nr, who, seq }) });
     runner.start();
     onTestFinished(() => runner.close());
     return { runner, member, ledger, market: ledger.market };
@@ -60,7 +61,7 @@ export async function cluster() {
     onTestFinished(() => (server.close(), server.closeAllConnections()));
     await new Promise<void>((done, fail) => server.once("error", fail).listen(config.nodes[nr].port, "127.0.0.1", done));
   };
-  return { all, errors, said, disks, start, operator, lead, three, as, play };
+  return { all, errors, said, gone, disks, start, operator, lead, three, as, play };
 }
 export type Running = ReturnType<Awaited<ReturnType<typeof cluster>>["start"]>;
 
