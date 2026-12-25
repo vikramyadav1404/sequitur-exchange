@@ -391,10 +391,25 @@ Fills carry `auction: true`, with makerId = the sell order and takerId = the buy
 aggressor; the feed shows `aggressorSide: "Auction"`; risk and positions treat the buy as the taker).
 Unfilled at-auction orders are cancelled. Outputs: `Uncrossed {price, volume}`, the fills, the
 cancels, then `PhaseChanged Closed`. During the call the L2 feed publishes `Indicative` (price,
-volume, imbalance and its side) after every event. Self-match prevention does not run in the
-uncross (known limitation). The reference (`src/reference/referenceAuction.ts`) counts demand and
+volume, imbalance and its side) after every event. The reference (`src/reference/referenceAuction.ts`) counts demand and
 supply at every candidate by scanning every order and has its own tie-break code, and the real
 uncross is tested against it.
+
+**Two orders of the same trader may trade with each other in the uncross.** Self-match prevention (D30) is for continuous trading, where a new order meets one resting order after the other. In the uncross it
+does not run, whatever the orders say, and that is on purpose:
+- The price comes from all orders together. An order that is taken out because of its owner changes demand or supply, and with them the price for everybody. The indicative price would not be the one that comes out.
+- Nobody has come to anybody. "Cancel the resting one" or "cancel the aggressing one" says nothing when all orders trade at the same moment.
+- Who trades with whom only follows from the order in which they are paired. The trader gets the same lots at the same price either way.
+- The exchange that this auction is modelled on does the same: at HKEX the service is for the
+  [continuous trading session](https://www.hkex.com.hk/Services/Trading/Securities/Overview/Trading-Mechanism/Self-Match-Prevention).
+
+What it means for him: such a trade does not change his position, and it is in the volume of the auction. Whoever does not want it cancels one of the two sides while the phase allows it.
+
+| Rejected | Why |
+|---|---|
+| To take own orders out before the price is found | the price then depends on whose orders they are; and which of the two has to go is a new rule that no trader has asked for |
+| To find the price with all of them, and not to pair own orders | lots that have to trade at this price may then find nobody, and after the auction the book would be crossed |
+| To say it as a flag on the trade | whose orders they are is in the log. Whoever watches for trades with oneself finds them there |
 
 ## D44 - Hash format v4 includes the trading phase
 The phase (and the auction's reference price, band, NoCancel range, close event and waiting

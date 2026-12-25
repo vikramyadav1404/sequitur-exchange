@@ -292,6 +292,52 @@ let%expect_test "A6. an auction with nothing to match uncrosses with no trades; 
     positions [] last trade -
     |}]
 
+let%expect_test "A8. in continuous trading an order never trades with one of the same trader; in the uncross it does, whatever its mode says, and only what he trades with others changes his position" =
+  Story.engine
+    [
+      buy 1 100 4; sell 2 100 1 ~by:"P1" ~stp:Cancel_aggressing; auction 100 5; sell 3 100 1; market_sell 4 1 ~by:"P1";
+      sell 5 99 2 ~by:"P1" ~stp:Cancel_both; phase To_closed;
+    ];
+  [%expect {|
+    e1. buy #1 4@100
+       Accepted #1
+       | ---------
+       | BID 100 | #1:4
+    e2. sell #2 1@100 [P1] stp=CancelAggressing
+       Accepted #2
+       Cancelled #2 (1 left) [self-match]
+       | ---------
+       | BID 100 | #1:4
+    e3. phase AuctionInput ref=100 band=5%
+       Phase -> AuctionInput
+       | ---------
+       | BID 100 | #1:4
+    e4. sell #3 1@100
+       Accepted #3
+       | ASK 100 | #3:1
+       | ---------
+       | BID 100 | #1:4
+    e5. market sell #4 1 [P1]
+       Accepted #4
+       | ASK 100 | #3:1
+       | ---------
+       | BID 100 | #1:4
+    e6. sell #5 2@99 [P1] stp=CancelBoth
+       Accepted #5
+       | ASK 100 | #3:1
+       | ASK  99 | #5:2
+       | ---------
+       | BID 100 | #1:4
+    e7. phase Closed
+       Uncrossed at 100, volume 4
+       Fill (auction) sell #4 / buy #1 1@100
+       Fill (auction) sell #5 / buy #1 2@100
+       Fill (auction) sell #3 / buy #1 1@100
+       Phase -> Closed
+       | (empty book)
+    positions [["P1",1],["P2",-1]] last trade 100
+    |}]
+
 let%expect_test "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later" =
   Story.outcomes
     [

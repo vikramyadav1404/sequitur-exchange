@@ -645,7 +645,7 @@ incoming order, U = order ids accepted so far.
   margin and no credit.
 - The market is halted by a person and not by itself when prices jump. The orders of somebody who is gone stay, unless he has asked for the timer; and that timer is the best that a server
   can do from outside, no promise (D88, D94).
-- Self-match prevention does not run in the auction uncross (D43). The closing auction is modelled
+- In the closing auction two orders of the same trader can trade with each other: self-match prevention is for continuous trading only, on purpose (D43). The auction is modelled
   on HKEX's closing auction session, not copied exactly: the operator gives the reference price,
   and the random close counts events, not time (the engine has no clock).
 - Every price, quantity and position is exact, up to 2^53 - 1, and so are all trades. An order that would bring a trader beyond that is refused.
@@ -676,7 +676,8 @@ incoming order, U = order ids accepted so far.
 - The state hash goes over every order id ever accepted: O(R + U). U only grows, because the used ids are kept forever to
   reject reuse. So a checkpoint takes longer the older a market is. The server takes them less often then, but while it makes one,
   or writes a snapshot, every order waits (D68, D69).
-- The server remembers the ref of every command for ever, in memory: a few bytes for each of them, outside the heap (D59, D80).
+- The server remembers the ref of every command for ever, in memory: a few bytes for each of them, outside the heap (D59, D80). So one market can't go on without an end:
+  [what only grows](docs/monitoring.md#what-only-grows) says how to work out when it is too much, and what to do then.
 - Opening a market reads its whole log, because that is how damage in old records is found (D63). With a snapshot most of it is only checked, not
   parsed (D78), but the time still grows with the log.
 - The pure `step` copies the whole book per event; the live path uses `stepInPlace` instead.

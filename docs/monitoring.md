@@ -72,7 +72,7 @@ Without the variable only the operator's key opens it (`x-operator`). No number 
 | `sequitur_snapshot_events` | the difference to `sequitur_events_total` is what the next start has to replay |
 | `sequitur_recovery_seconds`, `sequitur_recovery_replayed_events` | how long the last start took, and for how many events |
 | `sequitur_orders_resting`, `sequitur_orders_total` | the size of the book, and how many orders there have been |
-| `sequitur_refs`, `sequitur_refs_bytes` | the refs that are remembered. They are never forgotten (D80), so this is memory that only grows |
+| `sequitur_refs`, `sequitur_refs_bytes` | the refs that are remembered. They are never forgotten (D80), so this is memory that only grows ([how much](#what-only-grows)) |
 | `sequitur_phase`, `sequitur_halted` | 1 for the phase in which the market is, and if it is halted |
 | `sequitur_passwords_total` | passwords that somebody has sent for a name, with `is` "right" or "wrong". Many wrong ones: somebody is guessing ([security.md](security.md#passwords)) |
 | `sequitur_disconnect_timers`, `sequitur_disconnect_cancels_total` | how many traders want their orders cancelled when nothing is heard from them ([halt.md](halt.md#if-your-connection-is-lost)), and how often that has happened. Many at once: the line to them was lost, or this server was too slow |
@@ -84,6 +84,25 @@ Without the variable only the operator's key opens it (`x-operator`). No number 
 | `sequitur_cluster_unconfirmed` | only on the leader: commands whose senders still wait |
 | `sequitur_loop_delay_seconds` | how late the program is with its work, since somebody asked the last time: so only one program should ask |
 | `process_start_time_seconds`, `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_size_used_bytes` | the program itself, under the names that others use for this |
+
+## What only grows
+
+A market forgets nothing that can still matter. So some things get larger as long as it lives, and at some time the computer is too small for it.
+
+| What | How much | Why it is kept |
+|---|---|---|
+| the refs, in memory (`sequitur_refs_bytes`) | 16 to 32 bytes for each command with a ref, outside the heap: 12 bytes for a place in a table that is between three eighths and three quarters full (D80) | the same command must count once, however late a copy of it comes (D59). Nobody knows how late that can be, so there is no time after which one is forgotten |
+| the numbers of the orders, in memory and in every snapshot | a few bytes for each order | no number is ever used twice (D8), and the log names orders by it |
+| the log, on the disk (`sequitur_log_bytes`) | all of it | it is the market |
+| the time of a start | one time through the whole log | that is how damage and changes in old events are found (D63, D97) |
+
+**How long is that enough?** Take the commands of a busy day times 32 bytes: so much memory the refs need more after each such day. Commands that the engine refuses are in the log, too, so their refs count as well. Compare it with the memory that the computer has left, and set an alert long before that.
+
+**If there is not enough memory** the process ends. No confirmed command is lost: all of them are on the disk. But the next start needs as much, so it ends in the same way. Then there are two ways:
+- a computer with more memory, and the same folder;
+- a new market: stop the server, keep the old folder, and start with another `--dir`. It begins with nothing: no orders, no positions, and no names or passwords. Nobody has written a program that takes positions over.
+
+A limit that throws away old refs by itself is not there on purpose: from then on an old copy of an order would be a second order, and nobody would see it.
 
 ## What should wake somebody up
 
@@ -104,6 +123,8 @@ These are examples. How much is too much depends on the disk and on how the mark
   for: 10m
 - alert: LongNextStart           # no snapshot for a long time
   expr: sequitur_events_total - sequitur_snapshot_events > 1e6
+- alert: RefsNeedMuchMemory      # half of a computer with 4 GB; see "What only grows"
+  expr: sequitur_refs_bytes > 2e9
 - alert: NamesAreRunningOut
   expr: sequitur_names_taken > 900
 ```

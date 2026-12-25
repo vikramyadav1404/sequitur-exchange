@@ -317,6 +317,8 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
 | A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
 | A28 | In the auction an amend by the whole quantity follows the same rules, and nothing trades before the end (D43, D87) | `test/stories/amendWhole.stories.test.ts` > "E4. in the auction the same rules hold, and nothing trades before its end" |
+| A29 | In the uncross two orders of the same trader may trade with each other, whatever their mode says; in continuous trading never (D30, D43) | `test/auction/auction.test.ts` > "A8. in continuous trading an order never trades with one of the same trader; in the uncross it does, whatever its mode says, and only what he trades with others changes his position" |
+| A30 | The price and the fills of an auction do not depend on whose orders they are (D43) | `test/auction/auction.test.ts` > "whose orders they are makes no difference in the uncross: the same price, the same fills, and nobody's order is cancelled because of it" |
 
 ## Halts, mass cancels and disabled traders (D88, D89, D92)
 

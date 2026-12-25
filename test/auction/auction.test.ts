@@ -14,7 +14,7 @@ import { PositionProjection } from "../../src/projection/positions.js";
 import { replayEvents, stateHash } from "../../src/replay/replay.js";
 import { decodeSnapshot, encodeSnapshot } from "../../src/storage/snapshot.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import { RejectReason, type Amend, type EngineCommand, type NewLimit, type OrderId, type PhaseChange, type Price, type Qty } from "../../src/domain/types.js";
+import { RejectReason, type Amend, type Command, type EngineCommand, type NewLimit, type OrderId, type PhaseChange, type Price, type Qty, type StpMode } from "../../src/domain/types.js";
 import { checkCommands, propParams, showCommand } from "../gen/commands.js";
 import { amend, buy, cancel, fokBuy, iocSell, marketBuy, marketSell, postBuy, sell, who } from "../support/builders.js";
 import { engineStory, showFeed } from "../support/story.js";
@@ -301,6 +301,51 @@ describe("trading phase stories", () => {
     `);
   });
 
+  it("A8. in continuous trading an order never trades with one of the same trader; in the uncross it does, whatever its mode says, and only what he trades with others changes his position", () => {
+    const stp = (c: Command, mode: StpMode): EngineCommand => ({ ...c, stp: mode }) as NewLimit;
+    expect(
+      engineStory([buy(1, 100, 4), stp(sell(2, 100, 1, "P1"), "CancelAggressing"), auction(100, 5), sell(3, 100, 1), marketSell(4, 1, "P1"), stp(sell(5, 99, 2, "P1"), "CancelBoth"), phase("Closed")]),
+    ).toMatchInlineSnapshot(`
+      "e1. buy #1 4@100
+         Accepted #1
+         | ---------
+         | BID 100 | #1:4
+      e2. sell #2 1@100 [P1] stp=CancelAggressing
+         Accepted #2
+         Cancelled #2 (1 left) [self-match]
+         | ---------
+         | BID 100 | #1:4
+      e3. phase AuctionInput ref=100 band=5%
+         Phase -> AuctionInput
+         | ---------
+         | BID 100 | #1:4
+      e4. sell #3 1@100
+         Accepted #3
+         | ASK 100 | #3:1
+         | ---------
+         | BID 100 | #1:4
+      e5. market sell #4 1 [P1]
+         Accepted #4
+         | ASK 100 | #3:1
+         | ---------
+         | BID 100 | #1:4
+      e6. sell #5 2@99 [P1] stp=CancelBoth
+         Accepted #5
+         | ASK 100 | #3:1
+         | ASK  99 | #5:2
+         | ---------
+         | BID 100 | #1:4
+      e7. phase Closed
+         Uncrossed at 100, volume 4
+         Fill (auction) sell #4 / buy #1 1@100
+         Fill (auction) sell #5 / buy #1 2@100
+         Fill (auction) sell #3 / buy #1 1@100
+         Phase -> Closed
+         | (empty book)
+      positions [["P1",1],["P2",-1]] last trade 100"
+    `);
+  });
+
   it("A7. the feed publishes the indicative price and imbalance during the call", () => {
     const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
     const feed = new FeedPublisher();
@@ -401,6 +446,28 @@ describe("auction properties (engine)", () => {
       },
       params,
     );
+  });
+
+  it("whose orders they are makes no difference in the uncross: the same price, the same fills, and nobody's order is cancelled because of it", () => {
+    type Entered = { side: "Buy" | "Sell"; px: number | null; qty: number; by: number };
+    let own = 0; // trades of somebody with himself
+    fc.assert(
+      fc.property(fc.array(fc.record<Entered>({ side: fc.constantFrom("Buy" as const, "Sell" as const), px: fc.option(fc.integer({ min: 95, max: 105 })), qty: fc.integer({ min: 1, max: 9 }), by: fc.integer({ min: 1, max: 3 }) }), { minLength: 1, maxLength: 25, size: "max" }), (orders) => {
+        const run = (nameOf: (i: number, by: number) => string) => {
+          const lx = new LiveExchange(new FakeClock(), new MemoryLogWriter(), 10);
+          lx.submit(auction(100, 10));
+          orders.forEach(({ side, px, qty, by }, i) => lx.submit(px === null ? (side === "Buy" ? marketBuy : marketSell)(i + 1, qty, nameOf(i, by)) : (side === "Buy" ? buy : sell)(i + 1, px, qty, nameOf(i, by))));
+          return lx.submit(phase("Closed")).outputs;
+        };
+        const three = run((_, by) => `P${by}`);
+        expect(three).toEqual(run((i) => `P${i + 1}`)); // everybody has one order
+        expect(three).toEqual(run(() => "P1")); // all are from one trader
+        expect(three.some((o) => o.type === "Cancelled" && o.selfMatch === true)).toBe(false);
+        for (const o of three) if (o.type === "Fill" && orders[o.makerId - 1]?.by === orders[o.takerId - 1]?.by) own++;
+      }),
+      propParams<Entered[]>(300),
+    );
+    expect(own).toBeGreaterThan(100);
   });
 
   it("a snapshot taken at any point of an auction restores the same state, at-auction orders included", () => {

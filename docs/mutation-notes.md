@@ -792,3 +792,7 @@ new process could have the numbers of the old one, or that a place was not given
 Planted by hand in `chain.ts`, `recovery.ts`, `durableExchange.ts`, `eventLog.ts`, `market.ts`, `serve.ts` and the program `chain`, one at a time, with the tests of the chain, the programs, the market and the simulation. At first nobody noticed that a
 new line went into one that a power cut had cut short, that the name of the new file was not on the disk yet, that a closed market with the policy `none` had a head for events that were not on the disk, or that an old "closed" could
 come to the end of the file when a loss was accepted. There are tests for these now, and every mistake is noticed. One line that nothing could break was not needed, and is gone.
+
+## Own orders in the closing auction (D43)
+
+Planted by hand in the uncross of `engine.ts`: own orders are not paired, and what is left of an at-auction order is called a self-match. Both were noticed.
