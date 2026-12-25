@@ -2,7 +2,9 @@
 // left after a repeated request, a restart or a crash. What the engine does then is in test/stories/halt.stories.test.ts.
 
 import { once } from "node:events";
+import { request } from "node:http";
 import { connect, type AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
 import { afterEach, describe, expect, it } from "vitest";
 import { Answers, MOST_TOLD } from "../../src/server/answers.js";
 import { House } from "../../src/server/house.js";
@@ -10,10 +12,11 @@ import { createMarketServer, type HttpOptions } from "../../src/server/http.js";
 import { BURST, countsFor, HOUSE, STOPS, type Market } from "../../src/server/market.js";
 import type { LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
+import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME } from "../../src/storage/recovery.js";
 import { stateHash } from "../../src/replay/replay.js";
-import type { Output, ParticipantId, SeqNo, SequencedEvent } from "../../src/domain/types.js";
+import { isNewOrder, type Output, type ParticipantId, type SeqNo, type SequencedEvent } from "../../src/domain/types.js";
 import { buy, DIR, join, ManualClock, openMarket, sell } from "../support/server.js";
 
 const HALT = { type: "Halt" };
@@ -23,7 +26,7 @@ const EVERYBODYS = { type: "OperatorCancel", everybody: true };
 const of = (participant: string) => ({ type: "OperatorCancel", participant });
 const CLOSED = { type: "PhaseChange", to: "Closed" };
 
-const openOrders = (m: Market): string[] => {
+const openOrders = (m: Pick<Market, "book">): string[] => {
   const { bids, asks } = m.book();
   return [...bids, ...asks].flatMap((l) => l.orders.map((o) => `${o.participant} #${o.orderId}: ${o.qty}`));
 };
@@ -260,6 +263,43 @@ describe("after a restart", () => {
     expect(seen).toEqual({ none: size - before, all: 1 });
   });
 
+  it("a disk that takes only a part of the record, or can't say that it is safe: nobody hears that it counts, and after the next start it does or it does not, and asking again settles it", () => {
+    const seen = new Set<string>();
+    for (const [body, operator] of [[MINE, false], [EVERYBODYS, true], [HALT, true]] as const) {
+      for (const taken of [0, 1, 60, Infinity]) {
+        const { m, fs, clock, asha } = start();
+        const sound = openMarket(fs.copy(), clock); // the same market on a good disk
+        const states = [stateHash(sound.stateNow())];
+        const seq = seqOf(sound.submit(asha, { ...body, ref: "x" }, operator));
+        states.push(stateHash(sound.stateNow()));
+
+        const append = fs.append.bind(fs);
+        if (taken === Infinity) fs.failNextFsync = true;
+        else fs.append = (path, data, at) => {
+          append(path, data.slice(0, taken), at);
+          throw new Error("no space left on device");
+        };
+        expect(() => m.submit(asha, { ...body, ref: "x" }, operator)).toThrow(/no space|fsync/);
+        expect([m.answerTo(seq), stateHash(m.stateNow())]).toEqual([undefined, states[0]]); // nobody has seen anything of it
+        expect(() => m.submit(asha, { ...body, ref: "x" }, operator)).toThrow("open it again");
+
+        const afterPowerCut = fs.copy();
+        afterPowerCut.crash();
+        for (const [when, disk] of [["the program started again", fs.copy()], ["a power cut", afterPowerCut]] as const) {
+          const again = openMarket(disk, clock);
+          const counts = states.indexOf(stateHash(again.stateNow()));
+          expect(counts, `${body.type}, ${taken} characters, ${when}`).not.toBe(-1);
+          seen.add(`${counts === 1 ? "it counts" : "it does not"} after ${when}`);
+          expect(again.submit(asha, { ...body, ref: "x" }, operator)).toEqual({ ok: true, value: seq });
+          expect([again.last(), again.answerTo(seq), stateHash(again.stateNow())]).toEqual([seq, sound.answerTo(seq), states[1]]);
+          disk.crash(); // whoever has the answer now can rely on it
+          expect(stateHash(openMarket(disk, clock).stateNow())).toBe(states[1]);
+        }
+      }
+    }
+    expect(seen).toEqual(new Set(["it does not after the program started again", "it does not after a power cut", "it counts after the program started again"]));
+  });
+
   it("whoever only has the log comes to the same state, halted or not, and the same answers", () => {
     const { m, asha, operator } = start();
     for (const step of [() => operator(HALT), () => m.submit(asha, MINE), () => operator(EVERYBODYS), () => operator(RESUME)]) {
@@ -364,6 +404,13 @@ describe("over HTTP", () => {
     expect(await status()).toMatchObject({ last: m.last(), halted: null });
   });
 
+  it("a machine that is behind the others says at which place the command is, but not what it has done; and its status says how far it has got itself", async () => {
+    const refused = { ok: false, why: "full", error: "no" } as const;
+    const { send, status } = await serve({ desk: { submit: async () => ({ ok: true, value: 9 }), join: async () => refused, revoke: async () => refused } }); // the leader has it at place 9
+    expect(await send("Boss", HALT, KEY)).toEqual({ status: 200, body: { seq: 9, lines: [], last: 5, online: expect.any(Number) } });
+    expect(await status()).toMatchObject({ last: 5, halted: null }); // so this is not about event 9
+  });
+
   it("without the operator's key, or with a wrong one, a trader gets 403, and nobody gets a word more than that", async () => {
     const { m, send } = await serve();
     for (const key of [undefined, "", KEY.slice(1), `${KEY}x`]) {
@@ -405,6 +452,68 @@ describe("over HTTP", () => {
     for (const seq of seqs) expect(answers[seq - 1]?.map((o) => (o.type === "Rejected" ? o.reason : o.type)), `event ${seq}, halted at ${at}`).toEqual([seq < at ? "Accepted" : "market halted"]);
     expect(seqs.filter((seq) => seq < at).length).toBeGreaterThan(5);
     expect(seqs.filter((seq) => seq > at).length).toBeGreaterThan(5);
+  });
+
+  it("orders, trades, mass cancels and two operators overtake each other: every lot is traded, cancelled or open, and nothing that came before a mass cancel is left after it", async () => {
+    const many = { burst: 10_000, perSecond: 1 };
+    const errors: unknown[] = [];
+    const { m, clock, port, tokens } = await serve({ limits: { orders: many, stops: many }, onError: (e) => errors.push(e) });
+    const rand = new Rand(1);
+    /** The server has the beginning of the request. A command counts when all of it is there, so the order of the `end`s is what matters. */
+    const begin = async (who: string, body: object, key?: string) => {
+      const headers = { authorization: `Bearer ${tokens[who]}`, "content-type": "application/json", expect: "100-continue", ...(key === undefined ? {} : { "x-operator": key }) };
+      const req = request({ port, method: "POST", path: "/api/orders", headers });
+      req.flushHeaders();
+      await once(req, "continue");
+      const reply = once(req, "response").then(async ([res]) => ({ status: res.statusCode, body: await json(res) }) as Reply);
+      return { reply, end: () => req.end(JSON.stringify(body)) };
+    };
+    const next = () => {
+      clock.ms += 3_000; // so that nobody is too fast
+      const [who, other] = rand.pick([["Asha", "Ravi"], ["Ravi", "Asha"]] as const);
+      if (rand.chance(75)) return begin(who, rand.pick([buy, sell])(rand.int(98, 102), rand.int(1, 9)));
+      return rand.chance(40) ? begin(who, MINE) : begin(rand.pick(["Boss", "Boss 2"]), rand.pick([of(who), of(other), EVERYBODYS, HALT, RESUME, RESUME]), KEY);
+    };
+    tokens["Boss 2"] = join(m, "Boss 2").token;
+    const replies: Reply[] = [];
+    for (let i = 0; i < 40; i++) {
+      const begun = await Promise.all(Array.from({ length: 12 }, next));
+      for (const left = [...begun]; left.length > 0; ) left.splice(rand.int(0, left.length - 1), 1).forEach((r) => r.end());
+      replies.push(...(await Promise.all(begun.map((r) => r.reply))));
+    }
+    expect(errors).toEqual([]);
+    expect(new Set(replies.map((r) => r.status))).toEqual(new Set([200]));
+    const places = replies.map((r) => r.body["seq"] as number);
+    expect(new Set(places).size).toBe(replies.length); // each has one of its own
+    expect(places.filter((seq, i) => seq < (places[i - 1] ?? 0)).length).toBeGreaterThan(100); // and it is seldom the one behind the request before it
+
+    const copy = new Replica();
+    const told: (readonly Output[] | undefined)[] = [undefined];
+    const orders = new Map<number, { readonly lots: number; traded: number; cancelled: number[] }>();
+    const order = (id: number) => orders.get(id) as NonNullable<ReturnType<typeof orders.get>>;
+    const seen = { fills: 0, refused: 0, cancels: 0, operatorCancels: 0 };
+    expect(copy.absorb(m.read(copy.position()) as LogReply, ({ command }, outputs) => {
+      told.push(isNewOrder(command) ? undefined : outputs);
+      for (const o of outputs) {
+        if (o.type === "Accepted" && isNewOrder(command)) orders.set(o.orderId, { lots: command.qty, traded: 0, cancelled: [] });
+        if (o.type === "Cancelled") order(o.orderId).cancelled.push(o.remainingQty);
+        if (o.type === "Fill") for (const id of [o.makerId, o.takerId]) order(id).traded += o.qty;
+        if (o.type === "Fill") seen.fills++;
+        if (o.type === "Rejected" && o.reason === "market halted") seen.refused++;
+      }
+      if (command.type !== "CancelAll" && command.type !== "OperatorCancel") return;
+      const left = openOrders({ book: () => copy.current().book.snapshot() });
+      const whose = command.type === "OperatorCancel" && command.everybody === true ? "" : `${command.participant} `;
+      expect(left.filter((o) => o.startsWith(whose))).toEqual([]);
+      if (outputs.length > 1) seen[command.type === "CancelAll" ? "cancels" : "operatorCancels"]++;
+    }).ok).toBe(true);
+    const open = new Map(openOrders(m).map((text) => (/#(\d+): (\d+)$/.exec(text) as RegExpExecArray).slice(1).map(Number) as [number, number]));
+    for (const [id, { lots, traded, cancelled }] of orders) {
+      expect(cancelled.length, `order ${id}`).toBeLessThan(2);
+      expect(traded + (cancelled[0] ?? 0) + (open.get(id) ?? 0), `order ${id}`).toBe(lots);
+    }
+    for (const { body } of replies) expect(body["answer"], `event ${body["seq"]}`).toEqual(told[body["seq"] as number]);
+    for (const n of Object.values(seen)) expect(n, JSON.stringify(seen)).toBeGreaterThan(9);
   });
 
   it("one program that sends without a pause does not use up the limit of all traders, and the operator gets through in any case (B47)", async () => {

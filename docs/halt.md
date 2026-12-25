@@ -1,7 +1,7 @@
 # Stopping a market: the halt, and cancelling all orders at once
 
-For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decision with its reasons is D88 in
-[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H51 in [SPEC.md](../SPEC.md).
+For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88 and D89 in
+[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H60 in [SPEC.md](../SPEC.md).
 
 ## The commands
 
@@ -14,6 +14,17 @@ For the operator of a server (`npm run serve`), and for a trader who wants all o
 | `{"type":"OperatorCancel","everybody":true}` | the operator | cancels all open orders of the market |
 
 A trade that has taken place stays, and so do the positions and everything that is in the log. Of an order that is partly filled only the rest is cancelled.
+
+Which orders a cancel is about, in each phase:
+
+| | Pre-open, Continuous, Closed | Auction, order input | Auction, no cancel and random close |
+|---|---|---|---|
+| `CancelAll` | all orders of its sender in the book | his limit orders, and his at-auction orders that wait for the end | none: he can't cancel anything there |
+| `OperatorCancel` with a participant | all orders of this one in the book | his limit orders and his at-auction orders | the same |
+| `OperatorCancel` with `everybody` | all orders in the book | all limit orders and all at-auction orders | the same |
+
+It makes no difference if an order came before the auction or during it. A cancel is about what is open at its place in the log, and not about what its sender saw: an order that got in just before it is
+cancelled, too, and one that comes after it stays.
 
 On the page the operator has a panel "Stop trading" for this, in sight as soon as he has signed in (open it with the second link that the server prints at its start), and everybody has a button for
 his own orders below their list.
@@ -67,7 +78,8 @@ curl -s "$URL/api/status"
 ```
 
 **A new `ref` for every new command.** With one that you have used before, the server takes the command for the old one: nothing happens, and the answer is the one of that time, also if the market is not
-halted any more. What is true now is always in the status, and that is why it comes last.
+halted any more. What is true now is in the status, and that is why it comes last. All operators have their refs together: the same command with the same `ref` from two of them counts once, and
+another command with it is refused.
 
 A reply to one of these commands has the engine's answer in it, so nobody needs a copy of the market to read it:
 
@@ -105,6 +117,10 @@ Without a `ref` a second one is a new command: it also cancels what has come in 
 Any machine takes the command and hands it to the leader. It counts when it is confirmed, which means on two disks, and then it is on all machines at the same place among the orders: whatever came before
 it has counted, and nothing that comes after it gets in. "Not confirmed" says that nobody knows yet: send it again with the same `ref`. "No leader" says that no machine leads. Then no order is
 confirmed either, so nothing trades until you have chosen one ([cluster.md](cluster.md)).
+
+A machine can be behind the others, for example right after its start. It waits up to two seconds, so that the reply has the `answer` in it. If it is still behind then, the reply has only the `seq`: the
+command is confirmed and counts, but this machine has not heard of it yet. Its status is as old as it is itself, and `last` says how old: as long as `last` is below that `seq`, `halted` is not about your
+command. Ask again, or ask the leader.
 
 ## What it does not do
 

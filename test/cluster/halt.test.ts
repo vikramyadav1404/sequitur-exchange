@@ -57,6 +57,23 @@ describe("on three machines", () => {
     expect(new Set([one, two, last].map(hash)).size).toBe(1);
   });
 
+  it("a mass cancel is about what is open at its place in the log, and not about what its sender saw: also about a trade and an order that were on their way before it", () => {
+    const [one, two, last] = busy();
+    const trade = one.order("Uma", sell(91, 1)); // with order 3 of Ravi, who has 3 lots there
+    const before = one.order("Ravi", buy(92, 1));
+    const stop = one.order("Boss", EVERYBODYS, true);
+    const after = one.order("Ravi", buy(93, 1));
+    expect(open(one)).toEqual([3, 1, 2]); // that is what everybody sees until then
+    two.follow(one);
+    last.follow(one);
+    expect([trade, before, stop, after].map((o) => o.answer)).toEqual([5, 6, 7, 8].map(good));
+    for (const m of [one, two, last]) {
+      const cancelled = [[5, 1], [3, 2], [1, 1], [2, 2]].map(([orderId, remainingQty]) => ({ type: "Cancelled", orderId, remainingQty }));
+      expect(market(m).answerTo(7), `machine ${m.nr}`).toEqual([...cancelled, { type: "AllCancelled", orders: 4 }]);
+      expect([open(m), hash(m)], `machine ${m.nr}`).toEqual([[6], hash(one)]);
+    }
+  });
+
   it("what the operator does makes nobody's name his for good, not even his own: only a trader's own command does (D75)", () => {
     const [one, two] = busy();
     one.order("Boss", HALT, true);
@@ -160,6 +177,28 @@ describe("with real connections", () => {
     expect(two.market.answerTo(6)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: 1 }, { type: "Cancelled", orderId: 2, remainingQty: 2 }, { type: "AllCancelled", orders: 2 }]);
     await expect.poll(() => [one, two, last].map((m) => [m.market.last(), m.market.haltedAt(), stateHash(m.market.stateNow())]), { timeout: 5_000 }).toEqual(Array.from({ length: 3 }, () => [6, 4, stateHash(one.market.stateNow())]));
     expect(await last.runner.desk.submit("Asha" as ParticipantId, EVERYBODYS, operator)).toEqual(good(6)); // the same one again, at another machine
+    expect(errors).toEqual([]);
+  });
+
+  it("two operators at two machines at the same moment: each command has one place, the same everywhere, and every order is cancelled once", async () => {
+    const { three: start, errors } = await cluster();
+    const [one, two, last] = await start();
+    const proof = await signIn(two);
+    for (let k = 1; k <= 9; k++) expect(await two.runner.desk.submit(asha, buy(90 + k, k), proof)).toEqual(good(k + 1));
+    const olga = await last.runner.desk.join("Olga", undefined);
+    if (!olga.ok) throw new Error(olga.error);
+    const here = (body: object) => two.runner.desk.submit(asha, body, { ...proof, operator: true });
+    const there = (body: object) => last.runner.desk.submit("Olga" as ParticipantId, body, { token: olga.value.token, operator: true });
+    const sent = await Promise.all([here({ ...HALT, ref: "h1" }), there({ ...HALT, ref: "h2" }), here({ ...EVERYBODYS, ref: "e1" }), there({ ...EVERYBODYS, ref: "e2" }), there({ ...EVERYBODYS, ref: "e1" })]);
+    const [h1, h2, e1, e2, again] = sent.map((a) => (a.ok ? a.value : 0)) as [number, number, number, number, number];
+    expect([h1, h2, e1, e2].sort((a, b) => a - b)).toEqual([11, 12, 13, 14]);
+    expect(again).toBe(e1); // the operators have their refs together, so what both ask for is one command
+    await expect.poll(() => [one, two, last].map((m) => m.market.last()), { timeout: 5_000 }).toEqual([14, 14, 14]);
+    for (const { market } of [one, two, last]) {
+      expect([market.haltedAt(), market.answerTo(h1), market.answerTo(h2)]).toEqual([Math.min(h1, h2), ...Array.from({ length: 2 }, () => [{ type: "Halted", since: Math.min(h1, h2) }])]);
+      expect([e1, e2].map((seq) => market.answerTo(seq)?.length).sort()).toEqual([1, 10]); // the first one has cancelled all of them, and the second one says that there were none
+      expect(stateHash(market.stateNow())).toBe(stateHash(one.market.stateNow()));
+    }
     expect(errors).toEqual([]);
   });
 });
