@@ -205,19 +205,7 @@ export class Ledger {
     }
 
     // --- everybody has a list of his resting orders, and at each price they are in it as they are in the queue (D89) ---
-    const listed = new Map(internals.byOwner.map((l) => [l.who, l.forward]));
-    for (const l of internals.byOwner) {
-      if (l.forward.length === 0) problems.push(`${l.who} has an empty list`);
-      if ([...l.backward].reverse().join(",") !== l.forward.join(",")) problems.push(`the list of ${l.who} is another one from behind`);
-    }
-    if (internals.byOwner.reduce((n, l) => n + l.forward.length, 0) !== resting.size) problems.push(`${resting.size} orders rest, but the lists have another number`);
-    for (const l of [...snap.bids, ...snap.asks]) {
-      for (const who of new Set(l.orders.map((o) => o.participant))) {
-        const queue = l.orders.filter((o) => o.participant === who).map((o) => o.orderId);
-        const list = (listed.get(who) ?? []).filter((id) => queue.includes(id));
-        if (list.join(",") !== queue.join(",")) problems.push(`at ${l.price} the queue has ${queue.join(",")} of ${who}, and his list ${list.join(",")}`);
-      }
-    }
+    problems.push(...listProblems(book));
 
     // --- every id in the map points to a live, linked order, and vice versa ---
     const mapIds = new Set(internals.byId.map((e) => e.orderId));
@@ -229,6 +217,31 @@ export class Ledger {
 
     return problems;
   }
+}
+
+/**
+ * What is wrong with the lists of everybody's resting orders, if they are compared with the whole book (empty = all good). This needs nothing but
+ * the book, so it also works for one that an engine has made, or that was read again or copied.
+ */
+export function listProblems(book: OrderBook): string[] {
+  const problems: string[] = [];
+  const snap = book.snapshot();
+  const internals = book.internals();
+  const resting = new Set([...snap.bids, ...snap.asks].flatMap((l) => l.orders.map((o) => o.orderId)));
+  const listed = new Map(internals.byOwner.map((l) => [l.who, l.forward]));
+  for (const l of internals.byOwner) {
+    if (l.forward.length === 0) problems.push(`${l.who} has an empty list`);
+    if ([...l.backward].reverse().join(",") !== l.forward.join(",")) problems.push(`the list of ${l.who} is another one from behind`);
+  }
+  if (internals.byOwner.reduce((n, l) => n + l.forward.length, 0) !== resting.size) problems.push(`${resting.size} orders rest, but the lists have another number`);
+  for (const l of [...snap.bids, ...snap.asks]) {
+    for (const who of new Set(l.orders.map((o) => o.participant))) {
+      const queue = l.orders.filter((o) => o.participant === who).map((o) => o.orderId);
+      const list = (listed.get(who) ?? []).filter((id) => queue.includes(id));
+      if (list.join(",") !== queue.join(",")) problems.push(`at ${l.price} the queue has ${queue.join(",")} of ${who}, and his list ${list.join(",")}`);
+    }
+  }
+  return problems;
 }
 
 function add(m: Map<OrderId, number>, id: OrderId, n: number): void {
