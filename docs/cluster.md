@@ -132,11 +132,12 @@ Give all of them the same `SEQUITUR_OPERATOR_KEY`. Their clocks have to be right
 |---|---|
 | Stop one machine | Ctrl+C or SIGTERM. If it leads, choose another leader first, so that the market does not stand still |
 | Start it again | the same command as before, **without** `--first` |
+| Stop trading for a while | halt the market ([halt.md](halt.md)), not the machines. A halt is confirmed like an order, and the next leader goes on with it |
 | How far is a follower? | `state`: "12 entries behind machine 1". A few are normal while orders come |
 | New version of the program | one machine after the other, the leader last; wait until each one counts again |
 
 Why the leader last: a machine does not confirm an event that it can't read, and an old version can't read what only a new one knows, for example an amend by the whole quantity
-(D87). If the leader is new and both followers are old, such an event is not confirmed, and nothing behind it, until one of them has the new version, too. Its sender hears `not confirmed`.
+(D87) or a trading halt (D88). If the leader is new and both followers are old, such an event is not confirmed, and nothing behind it, until one of them has the new version, too. Its sender hears `not confirmed`.
 Nothing is lost, but the market stands still. If only one follower is old, the market goes on without it.
 
 ### The leader is gone
