@@ -124,10 +124,10 @@ describe("commands that are on their way when somebody else begins to lead", () 
   it("are forgotten: their senders hear once that nobody knows, and a later answer is never about an old one", () => {
     const [one, two, last] = busy(2);
     const joined = one.desk.join("Ravi", undefined);
-    const token = joined.ok ? joined.value.token : "";
+    const { token, participant: ravi } = joined.ok ? joined.value : { token: "", participant: "" };
     const heard: unknown[] = [];
     const body = buy(95, 7, { ref: "r" });
-    one.desk.submit("Ravi" as never, body, false, (a) => heard.push(a)); // his claim to the name, and event 4
+    one.desk.submit(ravi as never, body, false, (a) => heard.push(a)); // his claim to the name, and event 4
     expect(two.stand(last)).toBe(true);
     last.follow(two);
     for (const price of [81, 82, 83]) two.order("Asha", buy(price, 1)); // other events with the numbers 4 to 6
@@ -141,14 +141,14 @@ describe("commands that are on their way when somebody else begins to lead", () 
     // Machine 1 leads again, and Ravi asks again with the same ref.
     expect(one.stand(last)).toBe(true);
     last.follow(one);
-    const again = one.order("Ravi", body);
+    const again = one.order(ravi, body);
     expect(again.answer).toBeUndefined(); // event 4 is somebody else's, so his order is not in the market
     last.follow(one);
     two.member.takeWho(one.who());
     two.follow(one);
-    expect([again.answer, commands(two)[6], heard.length]).toMatchObject([good(7), { participant: "Ravi", type: "NewLimit" }, 1]);
+    expect([again.answer, commands(two)[6], heard.length]).toMatchObject([good(7), { participant: ravi, type: "NewLimit" }, 1]);
     // His claim was dropped with his first order. Now it is on all machines.
-    for (const m of [one, two, last]) expect([m.ledger.market.who(token), (m.fs.read(`${M}/names.key`) as string).match(/Ravi/g)?.length], `machine ${m.nr}`).toEqual(["Ravi", 1]);
+    for (const m of [one, two, last]) expect([m.ledger.market.who(token), (m.fs.read(`${M}/names.key`) as string).match(/Ravi/g)?.length], `machine ${m.nr}`).toEqual([ravi, 1]);
     expect(two.order("Asha", buy(80, 1)).answer).toMatchObject({ error: "this machine is not the leader" });
   });
 

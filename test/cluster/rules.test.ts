@@ -160,7 +160,7 @@ describe("a start", () => {
     const fs = new MemoryFileSystem();
     const market = Market.open({ fs, dir: M, clock, makeKey: () => "key" });
     const joined = market.join("Asha", undefined);
-    for (let k = 0; k < 3; k++) market.submit("Asha" as never, buy(100, 1), false);
+    for (let k = 0; k < 3; k++) market.submit((joined.ok ? joined.value.participant : "") as never, buy(100, 1), false);
     market.close();
     const open = (first: boolean) => Member.open({ fs, dir: M, ledger: MarketLedger.open({ fs, dir: M, clock, makeKey: () => "key" }), node: 1, cluster: "test", makeId: () => "x", first });
     expect(() => open(false)).toThrow("has a market with 4 events, but it never was in this cluster");

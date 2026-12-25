@@ -24,6 +24,16 @@ export function join(market: Market, name: string): { who: ParticipantId; token:
   return { who: r.value.participant as ParticipantId, token: r.value.token };
 }
 
+/** What stands in the log for whoever has this name (D91). */
+export function inLog(market: Market, name: string): ParticipantId {
+  return market.pseudonyms().find((p) => p.name === name)?.participant ?? (name as ParticipantId);
+}
+/** The name of whoever has this token. */
+export function nameBy(market: Market, token: string | undefined): string | undefined {
+  const who = market.who(token);
+  return market.pseudonyms().find((p) => p.participant === who)?.name ?? who;
+}
+
 /** A command as its trader would send it. `ids` maps the order ids of the generator to the ones of the server. */
 export function bodyOf(c: Command, ids: ReadonlyMap<number, number>): object {
   if (c.type === "Amend" && c.newQty !== undefined) {

@@ -9,7 +9,7 @@ import { MarketLedger } from "../../src/cluster/marketLedger.js";
 import { Member, type Question, type State } from "../../src/cluster/member.js";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { asha, cluster, signIn } from "../support/cluster.js";
+import { cluster, signIn } from "../support/cluster.js";
 import { buy } from "../support/server.js";
 
 describe("three machines with real connections", () => {
@@ -22,7 +22,9 @@ describe("three machines with real connections", () => {
 
     // Somebody signs in at machine 2 and trades at all three.
     const joined = await two.runner.desk.join("Asha", undefined);
-    const token = joined.ok ? joined.value.token : "";
+    if (!joined.ok) throw new Error(joined.error);
+    const { token } = joined.value;
+    const asha = joined.value.participant as ParticipantId;
     const proof = { token, operator: false };
     for (const [k, m] of [one, two, last].entries()) {
       m.market.who(token);
@@ -67,7 +69,7 @@ describe("a machine at work", () => {
     expect(await lead(2, true)).toMatchObject({ leader: false, ready: false, why: [expect.stringContaining("both others have to answer, and to say that they are new")] });
     // Machine 3 was away while something happened. The others have more, and say so.
     last.runner.close();
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     expect((await one.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     one.runner.close();
     two.runner.close();
@@ -93,7 +95,7 @@ describe("a machine at work", () => {
     const { lead, three, start } = await cluster();
     const [one, , last] = await three();
     last.runner.close();
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     expect((await one.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     const behind = start(3);
     behind.member.lose();
@@ -118,7 +120,7 @@ describe("a machine at work", () => {
     silent.listen((all["2"] as ClusterConfig).nodes[2].port, "127.0.0.1");
     expect(await lead(1, true).then((r) => r.leader)).toBe(true);
     await expect.poll(() => last.member.state().role, { timeout: 10_000 }).toBe("follower");
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     await expect.poll(() => [one.market.last(), one.member.committedTo()], { timeout: 5_000 }).toEqual([1, one.member.lastEntry().i]);
     const at = one.member.lastEntry();
     const question = () => ({ ...two.hello(), term: 1, what: "entries", nr: "n", at, commit: one.member.committedTo(), joined: true });
@@ -158,7 +160,7 @@ describe("a machine at work", () => {
   it("takes back a name's tokens everywhere, whoever is asked, and lets nobody do that for somebody else", async () => {
     const { three } = await cluster();
     const [one, two, last] = await three();
-    const proof = await signIn(two);
+    const { asha, proof } = await signIn(two);
     expect((await two.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     const ravi = await last.runner.desk.join("Ravi", undefined);
     const stranger = { token: ravi.ok ? ravi.value.token : "", operator: false };
@@ -168,7 +170,7 @@ describe("a machine at work", () => {
     const token = fresh.ok ? fresh.value.token : "";
     for (const m of [one, two, last]) {
       await expect.poll(() => m.market.who(proof.token), { timeout: 3_000 }).toBeUndefined();
-      expect(m.market.who(token)).toBe("Asha");
+      expect(m.market.who(token)).toBe(asha);
     }
     // An operator who has proved who he is can do it for others, at any machine.
     expect(await two.runner.desk.submit(asha, buy(99, 1), { ...stranger, operator: true })).toMatchObject({ ok: true });
@@ -177,7 +179,7 @@ describe("a machine at work", () => {
   it("ends if its disk fails, and tells nobody that something is confirmed", async () => {
     const { three, errors, disks } = await cluster();
     const [one] = await three();
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     (disks[0] as MemoryFileSystem).failNextFsync = true;
     const answer = one.runner.desk.submit(asha, buy(100, 1), proof).then((a) => a.ok, () => "no answer");
     await expect.poll(() => errors.length, { timeout: 3_000 }).toBeGreaterThan(0);

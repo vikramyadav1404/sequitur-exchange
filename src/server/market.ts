@@ -3,7 +3,8 @@
 //
 // A client gets the log itself and replays it through the same engine (src/server/replica.ts), so every browser holds a
 // copy of the server's market. The engine trusts its input, so this class checks what the engine does not:
-//   - who it is: a name belongs to whoever took it first (src/server/names.ts, D75);
+//   - who it is: a name belongs to whoever took it first (src/server/names.ts, D75). Everybody can read the log, so it does not have the
+//     name, but a pseudonym (D91). `ParticipantId` is always what stands in the log;
 //   - whose order it is: only its owner can cancel or amend it (the engine lets anybody, D19);
 //   - the id: the server numbers new orders;
 //   - how often: a command that comes again with the same ref is not a new one (D59);
@@ -22,12 +23,12 @@ import type { QuickRecord } from "../log/quickRecord.js";
 import type { EngineState } from "../engine/engine.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { isNewOrder, participantId, ref, type EngineCommand, type OrderId, type Output, type ParticipantId, type PhaseName, type Ref, type SeqNo, type SequencedEvent } from "../domain/types.js";
+import { isNewOrder, participantId, ref, type EngineCommand, type OrderId, type Output, type ParticipantId, type PhaseName, type Ref, type RiskConfig, type SeqNo, type SequencedEvent } from "../domain/types.js";
 import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
 import { encodeState, type StateReply } from "./startState.js";
-import { crcOf, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
+import { crcOf, looksLikePseudonym, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
 const refuse = (why: Why, error: string): Answer<never> => ({ ok: false, why, error });
@@ -102,6 +103,8 @@ export type Ahead = { readonly nextId: number; find(sender: string, ref: string)
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
 /** Only the operator can send these. */
 const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet", "Halt", "Resume", "OperatorCancel"];
+/** A trader in the log, and the name that he has taken (D91). */
+export type Pseudonym = { readonly participant: ParticipantId; readonly name: ParticipantId };
 /** All operators together count as one more sender. No trader can have this name. */
 const OPERATOR = "";
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
@@ -189,8 +192,8 @@ export class Market {
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
   private readonly stops: Budgets;
   /**
-   * In lower case: "vikram" and "Vikram" would look like the same trader. The number says when a name without a command in the log
-   * was used last; such a name is not there for ever.
+   * Names, not pseudonyms, and in lower case: "vikram" and "Vikram" would look like the same trader. The number says when a name without a
+   * command in the log was used last; such a name is not there for ever.
    */
   private readonly taken = new Map<string, number>();
   private told = 0;
@@ -240,30 +243,36 @@ export class Market {
     const { book } = exchange.current();
     this.stops = new Budgets(STOPS, () => clock.now());
     commands.resolve((id) => book.ownerOf(id));
-    for (const name of [...book.participants(), ...NOBODYS]) this.taken.set(name.toLowerCase(), Infinity);
+    for (const who of [...book.participants(), ...NOBODYS]) this.taken.set(this.keyOf(who), Infinity);
   }
 
   // ---------- traders ----------
 
-  /** Take a name, or come back to one with a token of it, which can be an older one. The answer has a new token. */
+  /** The name of whoever is in the log as `who`, as names are taken. */
+  private keyOf(who: ParticipantId): string {
+    return this.names.nameOf(who).toLowerCase();
+  }
+
+  /** Take a name, or come back to one with a token of it, which can be an older one. The answer has a new token, and what stands in the log for him. */
   join(name: unknown, token: unknown): Answer<JoinReply> {
     const p = participantId(typeof name === "string" ? name : "");
     if (!p.ok) return refuse("bad request", p.error);
     if (!this.isBack(name, token)) {
+      if (looksLikePseudonym(p.value)) return refuse("bad request", "a name can't look like the pseudonyms that this server gives");
       if (this.isTaken(p.value)) return refuse("taken", `somebody else has the name ${p.value} on this server`);
       if (this.taken.size >= MAX_NAMES) this.freeUnused();
       if (this.taken.size >= MAX_NAMES) return refuse("full", "this server has no room for more names");
       this.names.claim(p.value); // tokens of somebody who had it before are worthless now
       this.taken.set(p.value.toLowerCase(), this.clock.now());
     }
-    return { ok: true, value: { participant: p.value, token: this.names.token(p.value) } };
+    return { ok: true, value: this.tokenFor(p.value) };
   }
 
   /** Is this somebody who has the name already, with a token of it that is not too old for getting a new one? */
   isBack(name: unknown, token: unknown): boolean {
     if (typeof token !== "string" || token.length > 200) return false;
     const owner = this.names.owner(token, RETURN_MS);
-    return owner !== undefined && owner === name && this.isStillHis(owner);
+    return owner !== undefined && this.names.nameOf(owner) === name && this.isStillHis(owner);
   }
 
   /** Whose token this is, if it is good for a request. */
@@ -272,30 +281,38 @@ export class Market {
     return who !== undefined && this.isStillHis(who) ? who : undefined;
   }
 
-  /** Make all tokens of a name worthless, for example because one was stolen, and give a new one to whoever asked for this. */
+  /**
+   * Make all tokens of a trader worthless, for example because one was stolen, and give a new one to whoever asked for this. `who` can be his name,
+   * too: the operator knows both.
+   */
   revoke(who: ParticipantId): Answer<JoinReply> {
-    const name = this.nameFor(who);
-    if (name === undefined) return refuse("bad request", "nobody has this name");
-    this.write(() => this.names.revoke(name));
+    const trader = this.traderFor(who);
+    if (trader === undefined) return refuse("bad request", "nobody has this name");
+    this.write(() => this.names.revoke(trader));
     this.wakeAll(); // whoever waits with an old token is told now
-    return { ok: true, value: { participant: name, token: this.names.token(name) } };
+    return { ok: true, value: this.tokenFor(trader) };
   }
 
-  /** The name of a trader. Undefined if nobody has it, or nobody can have it. */
-  private nameFor(who: ParticipantId): ParticipantId | undefined {
-    const name = this.asWritten(who);
-    return name === undefined || isNobody(name) ? undefined : name;
+  /** A trader as he is in the log. Undefined if nobody has this name or pseudonym, or nobody can have it. */
+  private traderFor(who: ParticipantId): ParticipantId | undefined {
+    const trader = this.inLog(who);
+    return trader === undefined || isNobody(trader) ? undefined : trader;
   }
-  /** Orders are under the name as its owner writes it, and the operator may write it differently. Undefined if nobody has it. */
-  private asWritten(who: string): ParticipantId | undefined {
-    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase());
-    return name ?? (this.taken.has(who.toLowerCase()) ? (who as ParticipantId) : undefined);
+  /** The same, also for the traders of the house. The operator may write a name differently than its owner. */
+  private inLog(who: string): ParticipantId | undefined {
+    const known = [...this.exchange.current().book.participants(), ...NOBODYS].find((p) => p.toLowerCase() === who.toLowerCase());
+    return known ?? this.names.inLog(who) ?? (this.taken.has(who.toLowerCase()) ? (who as ParticipantId) : undefined);
+  }
+
+  /** Whose pseudonym is whose. Only for the operator, and for nobody else: the traders do not know it of each other (D91). */
+  pseudonyms(): readonly Pseudonym[] {
+    return this.names.pseudonyms();
   }
 
   /** Is the owner of a good token really the one who has the name? If nobody has it, he has it from now on. */
-  private isStillHis(name: ParticipantId): boolean {
-    if (isNobody(name)) return false;
-    const key = name.toLowerCase();
+  private isStillHis(who: ParticipantId): boolean {
+    const key = this.keyOf(who);
+    if (isNobody(key as ParticipantId)) return false;
     const used = this.taken.get(key);
     if (used === undefined && this.taken.size >= MAX_NAMES) return false;
     if (used !== Infinity) this.taken.set(key, this.clock.now());
@@ -363,7 +380,7 @@ export class Market {
     if ("known" in p.value) return { ok: true, value: p.value.known };
     const { command, ref: own, sender } = p.value;
     const seq = this.write(() => {
-      if (sender === who && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) this.names.keep(who);
+      if (sender === who && !isNobody(who) && this.taken.get(this.keyOf(who)) !== Infinity) this.names.keep(who);
       const { event, outputs } = this.exchange.submit(command, own);
       this.took(event, outputs);
       return event.seq;
@@ -393,7 +410,7 @@ export class Market {
     if ("orderId" in command) this.commands.nextId = Math.max(this.commands.nextId, command.orderId + 1);
     const { book } = this.exchange.current();
     const sender = senderOf(command, (id) => book.ownerOf(id));
-    if (sender !== OPERATOR) this.taken.set(sender.toLowerCase(), Infinity); // for good, also after a restart
+    if (sender !== OPERATOR) this.taken.set(this.keyOf(sender as ParticipantId), Infinity); // for good, also after a restart
     this.history.add(encodeEvent(event));
     if (event.ref !== undefined) this.commands.add(sender, event.ref, event.seq);
     this.answers.keep(event, outputs);
@@ -406,10 +423,10 @@ export class Market {
   lineToKeep(who: ParticipantId): string | undefined {
     return isNobody(who) ? undefined : this.names.lineToKeep(who);
   }
-  /** What makes all tokens of a name worthless, and the name as its owner writes it. */
-  lineToRevoke(who: ParticipantId): Answer<{ readonly name: ParticipantId; readonly line: string }> {
-    const name = this.nameFor(who);
-    return name === undefined ? refuse("bad request", "nobody has this name") : { ok: true, value: { name, line: this.names.lineToRevoke(name) } };
+  /** What makes all tokens of a trader worthless, and how he is in the log. */
+  lineToRevoke(who: ParticipantId): Answer<{ readonly trader: ParticipantId; readonly line: string }> {
+    const trader = this.traderFor(who);
+    return trader === undefined ? refuse("bad request", "nobody has this name") : { ok: true, value: { trader, line: this.names.lineToRevoke(trader) } };
   }
   /** Such a line, once it is committed. */
   acceptName(line: string): void {
@@ -420,6 +437,7 @@ export class Market {
   /** The file with the names has become another one (D85). */
   readNames(): void {
     if (this.openNames !== undefined) this.names = this.openNames([...this.exchange.current().book.participants()].filter((name) => !isNobody(name)));
+    for (const { participant } of this.names.pseudonyms()) this.taken.delete(participant.toLowerCase()); // its event came before its name was known here
     this.reserveKept();
   }
   /** In a cluster a name with a claim in the file is taken for good: a new claim for it would only be on one machine. */
@@ -427,8 +445,10 @@ export class Market {
     for (const name of this.names.kept()) this.taken.set(name, Infinity);
   }
   /** A new token for somebody who has proved who he is. */
-  tokenFor(name: ParticipantId): JoinReply {
-    return { participant: name, token: this.names.token(name) };
+  tokenFor(who: ParticipantId): JoinReply {
+    const token = this.names.token(who); // first of all: whoever has no claim gets one with it
+    const participant = this.names.inLog(who) as ParticipantId;
+    return { participant, name: this.names.nameOf(participant), token };
   }
 
   /**
@@ -437,6 +457,7 @@ export class Market {
    */
   prepare(who: ParticipantId, sent: unknown, operator = false, ahead?: Ahead): Answer<Prepared> {
     if (this.closed) return refuse("stopped", "the server is closing");
+    if (this.names.isHidden(who)) throw new Error("a command came with a name in place of the pseudonym"); // a mistake in this program; it would be in the log for ever
     if (!isObject(sent)) return refuse("bad request", "a command is a JSON object");
     const { ref: given, ...body } = sent;
     const own = "ref" in sent ? ref(given) : undefined;
@@ -462,9 +483,8 @@ export class Market {
       if ("participant" in body && body["participant"] !== who) return refuse("not allowed", "these are not your orders. Only the operator can cancel all orders of somebody else");
       raw = { ...body, participant: who };
     } else if (body["type"] === "OperatorCancel" && typeof body["participant"] === "string") {
-      // With a name that is not quite right nothing would be cancelled, and the operator has to know that at once.
-      const name = this.asWritten(body["participant"]);
-      if (name !== body["participant"]) return refuse("bad request", `nobody has the name ${body["participant"]}${name === undefined ? "" : `, but there is ${name}`}`);
+      const wrong = this.notInLog(body["participant"]);
+      if (wrong !== undefined) return refuse("bad request", wrong);
     } else if (!isControl && "orderId" in body) {
       const owner = this.exchange.current().book.ownerOf(body["orderId"] as OrderId);
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
@@ -474,7 +494,26 @@ export class Market {
     if (body["type"] === "Amend" && "newQty" in body) return refuse("bad request", OLD_QTY);
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
+    if (command.value.type === "ConfigSet") {
+      const has = (config: RiskConfig, who: string): boolean => config.overrides?.some((o) => o.participant === who) === true;
+      for (const { participant } of command.value.config.overrides ?? []) {
+        if (has(this.exchange.current().risk.config, participant) && !this.names.isHidden(participant)) continue; // it is only sent again
+        const wrong = this.notInLog(participant);
+        if (wrong !== undefined) return refuse("bad request", wrong);
+      }
+    }
     return { ok: true, value: { command: command.value, ref: own?.value, sender, newId: isNewOrder(command.value) } };
+  }
+
+  /**
+   * What is wrong with a trader whom the operator names in a command; undefined if he is in the log exactly like that. Otherwise the command would
+   * do nothing, and the operator has to know that at once. And a name that has a pseudonym must not get into the log.
+   */
+  private notInLog(who: string): string | undefined {
+    const right = this.inLog(who);
+    if (right === who) return undefined;
+    if (this.names.isHidden(who)) return `${who} is ${right} in the log: send that`;
+    return `nobody has the name ${who}${right === undefined ? "" : `, but there is ${right}`}`;
   }
 
   /**

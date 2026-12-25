@@ -18,21 +18,21 @@ describe("a machine whose others are silent, broken or wrong", () => {
   it("takes orders as long as they ask, however long ago the election was, and does not call confirmed what is only on its own disk", async () => {
     const { start, three, errors, operator } = await cluster();
     const [one, two, last] = await three();
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     await pause(ALONE_MS + 500);
     expect(await one.runner.desk.submit(asha, buy(100, 1, { ref: "a" }), proof)).toEqual({ ok: true, value: 2 });
     expect((one.runner as unknown as { sleeping: Set<unknown> }).sleeping.size).toBeLessThan(5); // only those who still wait
     two.runner.close();
     last.runner.close();
     expect(await Promise.all([one.runner.desk.submit(asha, buy(100, 2, { ref: "b" }), proof), one.runner.desk.revoke(asha, proof)])).toEqual([notConfirmed, notConfirmed]);
-    expect([one.market.last(), one.market.who(proof.token)]).toEqual([2, "Asha"]);
+    expect([one.market.last(), one.market.who(proof.token)]).toEqual([2, asha]);
     // By now it knows that it is alone, and takes nothing more.
     const alone = { ok: false, why: "no leader", error: expect.stringContaining("the leader can't reach any other machine") };
     expect(await Promise.all([one.runner.desk.submit(asha, buy(100, 3, { ref: "c" }), proof), one.runner.desk.revoke(asha, proof)])).toEqual([alone, alone]);
     // With one of them back, what was written down counts after all: once, and without "c". But only when it is known that this is no old disk (D90).
     const back = start(2);
     await expect.poll(() => back.member.lastEntry(), { timeout: 10_000 }).toEqual(one.member.lastEntry());
-    expect([back.member.state().waitsFor, one.market.who(proof.token), one.market.last()]).toEqual([[3], "Asha", 2]);
+    expect([back.member.state().waitsFor, one.market.who(proof.token), one.market.last()]).toEqual([[3], asha, 2]);
     expect(await operator.ask(2, "/trust", {}, 2_000)).toMatchObject({ state: { role: "follower" } });
     await expect.poll(() => one.market.who(proof.token), { timeout: 10_000 }).toBeUndefined();
     expect(await one.runner.desk.submit(asha, buy(100, 2, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
@@ -104,18 +104,18 @@ describe("a machine whose others are silent, broken or wrong", () => {
 
     const { three } = await cluster();
     const [one, two] = await three();
-    const proof = await signIn(two);
+    const { asha: her, proof } = await signIn(two);
     const broken = vi.spyOn(one.market, "who").mockImplementation(() => {
       throw new Error("broken");
     });
-    expect(await two.runner.desk.submit(asha, buy(100, 1, { ref: "a" }), proof)).toEqual({ ...notConfirmed, error: expect.stringContaining("the leader does not answer") });
+    expect(await two.runner.desk.submit(her, buy(100, 1, { ref: "a" }), proof)).toEqual({ ...notConfirmed, error: expect.stringContaining("the leader does not answer") });
     broken.mockRestore();
     const begun = performance.now();
-    expect(await two.runner.desk.submit(asha, buy(100, 1, { ref: "a" }), proof)).toEqual({ ok: true, value: 2 });
+    expect(await two.runner.desk.submit(her, buy(100, 1, { ref: "a" }), proof)).toEqual({ ok: true, value: 2 });
     expect([two.market.last(), performance.now() - begun < 1_500]).toEqual([2, true]); // it waits for the event, and not longer
     // If the event did not get here, the sender would hear all the same that it is confirmed, two seconds later.
     vi.spyOn(two.ledger, "last").mockReturnValue(2);
-    expect(await two.runner.desk.submit(asha, buy(100, 1, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
+    expect(await two.runner.desk.submit(her, buy(100, 1, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
   });
 
   it("leaves a leader that is frozen as soon as there is another one; and the old one finds out by itself", async () => {

@@ -27,9 +27,11 @@ const EVERYBODYS = { type: "OperatorCancel", everybody: true };
 const of = (participant: string) => ({ type: "OperatorCancel", participant });
 const CLOSED = { type: "PhaseChange", to: "Closed" };
 
-const openOrders = (m: Pick<Market, "book">): string[] => {
+/** With the names of the traders, which only the market knows: in the book there are pseudonyms (D91). */
+const openOrders = (m: Pick<Market, "book"> & Partial<Pick<Market, "pseudonyms">>): string[] => {
+  const names = new Map(m.pseudonyms?.().map(({ participant, name }) => [participant, name]));
   const { bids, asks } = m.book();
-  return [...bids, ...asks].flatMap((l) => l.orders.map((o) => `${o.participant} #${o.orderId}: ${o.qty}`));
+  return [...bids, ...asks].flatMap((l) => l.orders.map((o) => `${names.get(o.participant) ?? o.participant} #${o.orderId}: ${o.qty}`));
 };
 const cancelled = (...orders: [orderId: number, remainingQty: number][]): object[] => [...orders.map(([orderId, remainingQty]) => ({ type: "Cancelled", orderId, remainingQty })), { type: "AllCancelled", orders: orders.length }];
 const seqOf = (r: ReturnType<Market["submit"]>): number => {
@@ -57,12 +59,12 @@ function answersIn(m: Market): Output[][] {
 
 describe("who may do it", () => {
   it("only the operator can halt, resume, or cancel the orders of somebody else, and nothing of a refused request is in the log", () => {
-    const { m, asha } = start();
+    const { m, asha, ravi } = start();
     const before = [m.last(), stateHash(m.stateNow())];
-    for (const body of [HALT, RESUME, of("Ravi"), of("Asha"), EVERYBODYS]) {
+    for (const body of [HALT, RESUME, of(ravi), of(asha), of("Ravi"), EVERYBODYS]) {
       expect(m.submit(asha, body), JSON.stringify(body)).toEqual({ ok: false, why: "not allowed", error: "only the operator of this server can do this" });
     }
-    expect(m.submit(asha, { ...MINE, participant: "Ravi" })).toEqual({ ok: false, why: "not allowed", error: "these are not your orders. Only the operator can cancel all orders of somebody else" });
+    expect(m.submit(asha, { ...MINE, participant: ravi })).toEqual({ ok: false, why: "not allowed", error: "these are not your orders. Only the operator can cancel all orders of somebody else" });
     expect([m.last(), stateHash(m.stateNow())]).toEqual(before);
   });
 
@@ -71,42 +73,47 @@ describe("who may do it", () => {
     m.submit(boss, buy(97, 1));
     expect(m.answerTo(seqOf(m.submit(asha, MINE)))).toEqual(cancelled([1, 4], [3, 2]));
     expect(openOrders(m)).toEqual(["Boss #5: 1", "Ravi #2: 4"]);
-    expect(m.answerTo(seqOf(m.submit(boss, { ...MINE, participant: "Boss" }, true)))).toEqual(cancelled([5, 1]));
+    expect(m.answerTo(seqOf(m.submit(boss, { ...MINE, participant: boss }, true)))).toEqual(cancelled([5, 1]));
     expect(openOrders(m)).toEqual(["Ravi #2: 4"]);
-    expect(m.lineOf(m.last())).toContain('"command":{"type":"CancelAll","participant":"Boss"}'); // whoever has the key is a trader, too
+    expect(m.lineOf(m.last())).toContain(`"command":{"type":"CancelAll","participant":"${boss}"}`); // whoever has the key is a trader, too
   });
 
   it("the operator has to say whose orders they are, and a name that is not quite right cancels nothing", () => {
-    const { m, operator } = start();
+    const { m, asha, boss, operator } = start();
+    m.submit("Uma" as ParticipantId, buy(80, 1)); // from before D91: she is in the log with her name
     const { ok: _ok, ...refused } = { ok: false, why: "bad request" };
     for (const [body, error] of [
       [{ type: "OperatorCancel" }, "OperatorCancel needs a participant, or everybody: true"],
       [{ type: "OperatorCancel", everybody: false }, "everybody must be true when present"],
-      [{ type: "OperatorCancel", everybody: true, participant: "Asha" }, "unexpected field(s): participant"],
+      [{ type: "OperatorCancel", everybody: true, participant: asha }, "unexpected field(s): participant"],
       [{ type: "OperatorCancel", participant: 7 }, "participant must be a string"],
-      [of("asha"), "nobody has the name asha, but there is Asha"],
+      [of("uma"), "nobody has the name uma, but there is Uma"],
+      [of(asha.toLowerCase()), `nobody has the name ${asha.toLowerCase()}, but there is ${asha}`],
+      [of("Asha"), `Asha is ${asha} in the log: send that`],
+      [of("asha"), `asha is ${asha} in the log: send that`],
       [of("Nobody"), "nobody has the name Nobody"],
       [{ ...HALT, why: "?" }, "unexpected field(s): why"],
       [{ ...HALT, participant: "Nobody" }, "unexpected field(s): participant"],
     ] as const) {
       expect(operator(body), JSON.stringify(body)).toEqual({ ok: false, ...refused, error });
     }
-    expect(openOrders(m)).toHaveLength(3);
-    expect(m.answerTo(seqOf(operator(of("Boss"))))).toEqual(cancelled()); // he has a name, and no orders
-    expect(m.answerTo(seqOf(operator(of("Asha"))))).toEqual(cancelled([1, 4], [3, 2]));
+    expect(openOrders(m)).toHaveLength(4);
+    expect(m.answerTo(seqOf(operator(of(boss))))).toEqual(cancelled()); // he has a name, and no orders
+    expect(m.answerTo(seqOf(operator(of("Uma"))))).toEqual(cancelled([5, 1]));
+    expect(m.answerTo(seqOf(operator(of(asha))))).toEqual(cancelled([1, 4], [3, 2]));
     expect(openOrders(m)).toEqual(["Ravi #2: 4"]);
   });
 
   it("to put one trader out: take his tokens back, and then cancel his orders. He comes back when the operator gives him a new one", () => {
     const { m, asha, operator } = start();
-    const { token } = join(m, "Uma");
-    m.submit("Uma" as ParticipantId, buy(95, 1));
+    const { token, who: uma } = join(m, "Uma");
+    m.submit(uma, buy(95, 1));
     const fresh = m.revoke("Uma" as ParticipantId);
     expect(m.who(token)).toBeUndefined();
     expect(m.join("Uma", token)).toMatchObject({ ok: false, why: "taken" });
-    expect(m.answerTo(seqOf(operator(of("Uma"))))).toEqual(cancelled([5, 1]));
+    expect(m.answerTo(seqOf(operator(of(uma))))).toEqual(cancelled([5, 1]));
     expect(m.submit(asha, buy(96, 1)).ok).toBe(true); // the others go on
-    expect(fresh.ok && m.who(fresh.value.token)).toBe("Uma");
+    expect(fresh.ok && m.who(fresh.value.token)).toBe(uma);
   });
 });
 
@@ -136,9 +143,9 @@ describe("a halted market", () => {
     const { m, operator } = start();
     operator(HALT);
     const last = m.last();
-    const { token } = join(m, "Uma");
+    const { token, who: uma } = join(m, "Uma");
     const fresh = m.revoke("Uma" as ParticipantId);
-    expect([m.who(token), fresh.ok && m.who(fresh.value.token), m.last()]).toEqual([undefined, "Uma", last]);
+    expect([m.who(token), fresh.ok && m.who(fresh.value.token), m.last()]).toEqual([undefined, uma, last]);
   });
 
   it("the house does not trade in it either, and starts again after it", () => {
@@ -184,17 +191,17 @@ describe("the same request again", () => {
   });
 
   it("the refs of the operator are not the ones of the trader whose orders he cancels, also after a restart", () => {
-    const { m, fs, operator } = start();
-    const a = seqOf(operator({ ...of("Asha"), ref: "x1" }));
+    const { m, fs, asha, boss, operator } = start();
+    const a = seqOf(operator({ ...of(asha), ref: "x1" }));
     m.close();
     const again = openMarket(fs);
-    const b = seqOf(again.submit("Asha" as ParticipantId, { ...buy(97, 1), ref: "x1" }));
-    const c = seqOf(again.submit("Asha" as ParticipantId, { ...MINE, ref: "x2" }));
+    const b = seqOf(again.submit(asha, { ...buy(97, 1), ref: "x1" }));
+    const c = seqOf(again.submit(asha, { ...MINE, ref: "x2" }));
     expect([b, c]).toEqual([a + 1, a + 2]);
-    expect(again.submit("Boss" as ParticipantId, { ...of("Asha"), ref: "x1" }, true)).toEqual({ ok: true, value: a });
-    expect(again.submit("Asha" as ParticipantId, { ...MINE, ref: "x2" })).toEqual({ ok: true, value: c });
+    expect(again.submit(boss, { ...of(asha), ref: "x1" }, true)).toEqual({ ok: true, value: a });
+    expect(again.submit(asha, { ...MINE, ref: "x2" })).toEqual({ ok: true, value: c });
     again.close();
-    expect(openMarket(fs).submit("Asha" as ParticipantId, { ...MINE, ref: "x2" })).toEqual({ ok: true, value: c });
+    expect(openMarket(fs).submit(asha, { ...MINE, ref: "x2" })).toEqual({ ok: true, value: c });
   });
 
   it("the name of a trader whose first command is a CancelAll is his for good, as after any other command", () => {
@@ -204,7 +211,7 @@ describe("the same request again", () => {
     m.submit(who, { ...MINE, ref: "u1" });
     expect(fs.read(`${DIR}/names.key`)).toContain('"name":"Uma"');
     // The operator can cancel the orders of somebody without giving away or taking his name.
-    m.submit(join(m, "Boss").who, of("Uma"), true);
+    m.submit(join(m, "Boss").who, of(who), true);
     expect(fs.read(`${DIR}/names.key`)).not.toContain("Boss");
   });
 });
@@ -212,7 +219,7 @@ describe("the same request again", () => {
 describe("after a restart", () => {
   it("the market is still halted, the cancelled orders are gone, and the trades and positions are there: after a crash and after a stop", () => {
     for (const how of ["crash", "stop"] as const) {
-      const { m, fs, asha, operator } = start();
+      const { m, fs, asha, ravi, boss, operator } = start();
       const at = seqOf(operator({ ...HALT, ref: "h" }));
       const gone = seqOf(m.submit(asha, { ...MINE, ref: "c" }));
       const [answer, hash] = [m.answerTo(gone), stateHash(m.stateNow())];
@@ -220,15 +227,15 @@ describe("after a restart", () => {
       else fs.crash();
       const again = openMarket(fs);
       expect([again.haltedAt(), openOrders(again), stateHash(again.stateNow())]).toEqual([at, ["Ravi #2: 4"], hash]);
-      expect(again.stateNow().risk.positions).toEqual(new Map([["Asha", 1], ["Ravi", -1]]));
+      expect(again.stateNow().risk.positions).toEqual(new Map([[asha, 1], [ravi, -1]]));
       // Whoever has lost the answer asks again. The command counts once, and nothing has to be guessed.
       expect(again.submit(asha, { ...MINE, ref: "c" })).toEqual({ ok: true, value: gone });
-      expect(again.submit("Boss" as ParticipantId, { ...HALT, ref: "h" }, true)).toEqual({ ok: true, value: at });
+      expect(again.submit(boss, { ...HALT, ref: "h" }, true)).toEqual({ ok: true, value: at });
       // After a crash the events are gone through again, so the answer is known again. A stop leaves a snapshot, and then only the place is known.
       expect(again.answerTo(gone)).toEqual(how === "crash" ? answer : undefined);
       again.submit(asha, buy(99, 1));
       expect(answersIn(again).at(-1)).toEqual([{ type: "Rejected", orderId: 5, reason: "market halted" }]);
-      again.submit("Boss" as ParticipantId, RESUME, true);
+      again.submit(boss, RESUME, true);
       again.submit(asha, buy(99, 1));
       expect(answersIn(again).at(-1)).toEqual([{ type: "Accepted", orderId: 6 }]);
     }
@@ -315,10 +322,10 @@ describe("after a restart", () => {
     const [t, seq] = [clock.ms, m.last()];
     const did = (body: object) => (clock.ms++, operator(body));
     did({ ...HALT, ref: "vikram-halt-1" });
-    did({ ...of("Asha"), ref: "vikram-2" });
+    did({ ...of(asha), ref: "vikram-2" });
     m.submit(asha, buy(95, 1)); // refused by the engine, but no operator has sent it
     m.submit(asha, { ...HALT, ref: "mine" }); // she is no operator
-    did(of("asha")); // nobody has this name
+    did(of("Asha")); // this is not how she is in the log
     did({ ...HALT, ref: "vikram-halt-1" }); // the same one again
     did({ type: "ConfigSet", config: {} });
     did({ ...CLOSED, ref: "ravi-3" });
@@ -329,7 +336,7 @@ describe("after a restart", () => {
     const lines = (fs.read(`${DIR}/${LOG_NAME}`) as string).split("\n").filter((line) => new RegExp(pattern).test(line));
     expect(lines.map((line) => JSON.parse(line)).slice(1)).toMatchObject([ // the first one is the beginning of the market, with its limits
       { seq: seq + 1, ts: t + 1, ref: "vikram-halt-1", command: { type: "Halt" } },
-      { seq: seq + 2, ts: t + 2, ref: "vikram-2", command: { type: "OperatorCancel", participant: "Asha" } },
+      { seq: seq + 2, ts: t + 2, ref: "vikram-2", command: { type: "OperatorCancel", participant: asha } },
       { seq: seq + 4, ts: t + 5, command: { type: "ConfigSet", config: {} } },
       { seq: seq + 5, ts: t + 6, ref: "ravi-3", command: { type: "PhaseChange", to: "Closed" } },
       { seq: seq + 6, ts: t + 7, ref: "ravi-4", command: { type: "Resume" } },
@@ -411,7 +418,7 @@ afterEach(() => stop?.());
 
 type Reply = { readonly status: number; readonly body: Record<string, unknown> };
 async function serve(more: Partial<HttpOptions> = {}) {
-  const { m, clock } = start();
+  const { m, clock, asha, ravi, boss } = start();
   const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: 5_000, ...more });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -421,12 +428,13 @@ async function serve(more: Partial<HttpOptions> = {}) {
   };
   const { port } = server.address() as AddressInfo;
   const tokens = Object.fromEntries(["Asha", "Ravi", "Boss"].map((name) => [name, m.tokenFor(name as ParticipantId).token]));
+  const inLog: Readonly<Record<"Asha" | "Ravi", ParticipantId>> = { Asha: asha, Ravi: ravi };
   const ask = async (method: string, path: string, headers: Record<string, string>, body?: object): Promise<Reply> => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const send = (who: string, body: object, key?: string) => ask("POST", "/api/orders", { authorization: `Bearer ${tokens[who]}`, ...(key === undefined ? {} : { "x-operator": key }) }, body);
-  return { m, clock, port, tokens, send, status: async () => (await ask("GET", "/api/status", {})).body };
+  return { m, clock, port, tokens, inLog, boss, send, status: async () => (await ask("GET", "/api/status", {})).body };
 }
 
 describe("over HTTP", () => {
@@ -449,13 +457,13 @@ describe("over HTTP", () => {
   });
 
   it("without the operator's key, or with a wrong one, a trader gets 403, and nobody gets a word more than that", async () => {
-    const { m, send } = await serve();
+    const { m, inLog, send } = await serve();
     for (const key of [undefined, "", KEY.slice(1), `${KEY}x`]) {
-      for (const body of [HALT, RESUME, of("Ravi"), EVERYBODYS]) {
+      for (const body of [HALT, RESUME, of(inLog.Ravi), EVERYBODYS]) {
         expect(await send("Asha", body, key), `${key} ${JSON.stringify(body)}`).toEqual({ status: 403, body: { why: "not allowed", error: "only the operator of this server can do this" } });
       }
     }
-    expect((await send("Asha", { ...MINE, participant: "Ravi" })).status).toBe(403);
+    expect((await send("Asha", { ...MINE, participant: inLog.Ravi })).status).toBe(403);
     expect((await send("nobody", HALT, KEY)).status).toBe(401); // the key alone is not enough: everybody who sends something has a name
     expect([m.last(), openOrders(m).length]).toEqual([5, 3]);
   });
@@ -494,7 +502,7 @@ describe("over HTTP", () => {
   it("orders, trades, mass cancels and two operators overtake each other: every lot is traded, cancelled or open, and nothing that came before a mass cancel is left after it", async () => {
     const many = { burst: 10_000, perSecond: 1 };
     const errors: unknown[] = [];
-    const { m, clock, port, tokens } = await serve({ limits: { orders: many, stops: many }, onError: (e) => errors.push(e) });
+    const { m, clock, port, tokens, inLog } = await serve({ limits: { orders: many, stops: many }, onError: (e) => errors.push(e) });
     const rand = new Rand(1);
     /** The server has the beginning of the request. A command counts when all of it is there, so the order of the `end`s is what matters. */
     const begin = async (who: string, body: object, key?: string) => {
@@ -509,7 +517,7 @@ describe("over HTTP", () => {
       clock.ms += 3_000; // so that nobody is too fast
       const [who, other] = rand.pick([["Asha", "Ravi"], ["Ravi", "Asha"]] as const);
       if (rand.chance(75)) return begin(who, rand.pick([buy, sell])(rand.int(98, 102), rand.int(1, 9)));
-      return rand.chance(40) ? begin(who, MINE) : begin(rand.pick(["Boss", "Boss 2"]), rand.pick([of(who), of(other), EVERYBODYS, HALT, RESUME, RESUME]), KEY);
+      return rand.chance(40) ? begin(who, MINE) : begin(rand.pick(["Boss", "Boss 2"]), rand.pick([of(inLog[who]), of(inLog[other]), EVERYBODYS, HALT, RESUME, RESUME]), KEY);
     };
     tokens["Boss 2"] = join(m, "Boss 2").token;
     const replies: Reply[] = [];
@@ -617,7 +625,7 @@ describe("over HTTP", () => {
   });
 
   it("a request whose body comes slowly does not outlive the token that it was sent with (B48)", async () => {
-    const { m, port, tokens, send } = await serve();
+    const { m, port, tokens, inLog, boss, send } = await serve();
     const slow = async (path: string, body: object): Promise<string> => {
       const text = `          ${JSON.stringify(body)}`;
       const socket = connect(port, "127.0.0.1");
@@ -627,8 +635,8 @@ describe("over HTTP", () => {
       socket.on("data", (d) => (got += String(d)));
       socket.write(`POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer ${tokens["Asha"]}\r\nContent-Length: ${text.length}\r\n\r\n${text.slice(0, 9)}`);
       await new Promise((r) => setTimeout(r, 50)); // the server has the headers now, and waits for the rest
-      m.revoke("Asha" as ParticipantId);
-      m.submit("Boss" as ParticipantId, of("Asha"), true);
+      m.revoke(inLog.Asha);
+      m.submit(boss, of(inLog.Asha), true);
       socket.write(text.slice(9));
       await closed;
       return got;

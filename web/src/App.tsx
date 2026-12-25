@@ -130,6 +130,7 @@ export function App() {
   const own = useMemo(() => (shared === false ? new LiveSession(sampleEvents) : undefined), [shared, sampleEvents]);
   const remote = useRemoteSession(shared === true ? trader : undefined, (why) => enter(undefined, why));
   const session = own ?? remote.session;
+  const me = session instanceof RemoteSession ? session.me : trader; // on a server a pseudonym stands in the log, not the name (D91)
 
   if (trader === undefined) return <Login shared={shared === true} refused={refused} onEnter={enter} />;
   if (shared === undefined) return null; // for a moment, until it is known which market this trader is in
@@ -154,6 +155,11 @@ export function App() {
             {trader.slice(0, 1).toUpperCase()}
           </span>
           <span className="user-name">{trader}</span>
+          {me !== undefined && me !== trader && (
+            <span className="muted small mono" title="The others see this in place of your name">
+              {me}
+            </span>
+          )}
           <button
             type="button"
             className="btn small ghost"
@@ -175,7 +181,7 @@ export function App() {
       </header>
       <main>
         {tab === "trade" && remote.stuck !== undefined && <Stuck why={remote.stuck} />}
-        {tab === "trade" && remote.stuck === undefined && session && <Trade session={session} trader={trader} sampleCheckpoints={sampleCheckpoints} onLoadAll={remote.loadAll} />}
+        {tab === "trade" && remote.stuck === undefined && session && me !== undefined && <Trade session={session} trader={me} sampleCheckpoints={sampleCheckpoints} onLoadAll={remote.loadAll} />}
         {tab === "replay" && <Replay sampleEvents={sampleEvents} sampleCheckpoints={sampleCheckpoints} />}
         {tab === "crash" && <CrashTest />}
         {tab === "real" && <RealData />}

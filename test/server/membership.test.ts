@@ -5,7 +5,6 @@ import { Membership, type Ask, type MembershipOptions } from "../../src/server/m
 import type { Market } from "../../src/server/market.js";
 import { RETURN_MS, TOKEN_MS } from "../../src/server/names.js";
 import type { JoinReply, Problem } from "../../src/server/protocol.js";
-import type { ParticipantId } from "../../src/domain/types.js";
 import { buy, ManualClock, openMarket } from "../support/server.js";
 
 /** A browser: its tabs share the stored tokens. `net` can hold an answer back or lose it. */
@@ -42,15 +41,15 @@ class Browser {
 function setUp(canStore = true) {
   const clock = new ManualClock();
   const market = openMarket(undefined, clock);
-  return { clock, market, browser: new Browser(market, clock, canStore), good: (m: Membership) => market.who(m.current()) === "Asha" };
+  return { clock, market, browser: new Browser(market, clock, canStore), good: (m: Membership) => market.who(m.current()) === m.participant };
 }
-const trade = (market: Market) => market.submit("Asha" as ParticipantId, buy(90, 1));
+const trade = (market: Market, page: Membership) => market.submit(page.participant, buy(90, 1));
 
 describe("a page that is open for long", () => {
   it.each([true, false])("always has a good token, without asking all the time (storage: %s)", async (canStore) => {
     const { clock, market, browser, good } = setUp(canStore);
     const page = await browser.open();
-    trade(market);
+    trade(market, page);
     for (let minute = 0; minute < 48 * 60; minute++) {
       await page.renewInTime();
       expect(good(page)).toBe(true);
@@ -62,7 +61,7 @@ describe("a page that is open for long", () => {
   it("gets a new one after a long sleep, and none if the name is somebody else's by then", async () => {
     const { clock, market, browser, good } = setUp();
     const page = await browser.open();
-    trade(market);
+    trade(market, page);
     clock.ms += RETURN_MS - 10_000;
     const old = page.current();
     expect([good(page), await page.renew(old), good(page)]).toEqual([false, true, true]);

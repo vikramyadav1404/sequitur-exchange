@@ -42,7 +42,7 @@ describe("clients of the shared market (property)", () => {
           clock.ms += 1_000; // slow enough for the limit
           const name = "participant" in c ? c.participant : undefined;
           if (name !== undefined && !traders.has(name)) traders.set(name, join(market, name).who);
-          const who = name ?? owner.get((c as { orderId: number }).orderId) ?? nobody;
+          const who = (name === undefined ? undefined : traders.get(name)) ?? owner.get((c as { orderId: number }).orderId) ?? nobody;
           const before = market.last();
           const r = market.submit(who, bodyOf(c, ids));
           if (r.ok && name !== undefined) {

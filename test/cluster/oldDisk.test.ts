@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { MEMBER_NAME, type AskEntries, type NodeNr, type Vote } from "../../src/cluster/member.js";
 import type { MemoryFileSystem } from "../../src/storage/fs.js";
-import { asha, cluster, signIn } from "../support/cluster.js";
+import { cluster, signIn } from "../support/cluster.js";
 import { M, three, type Machine } from "../support/machines.js";
 import { buy } from "../support/server.js";
 
@@ -235,7 +235,7 @@ describe("with real connections", () => {
     const { three: all, start, disks, operator } = await cluster();
     const [one, two] = await all();
     const copy = (disks[1] as MemoryFileSystem).copy();
-    const proof = await signIn(one);
+    const { asha, proof } = await signIn(one);
     expect(await one.runner.desk.submit(asha, buy(100, 1, { ref: "a" }), proof)).toEqual({ ok: true, value: 2 });
     two.runner.close();
     disks[1] = copy;

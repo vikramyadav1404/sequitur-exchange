@@ -8,7 +8,7 @@ const avg = (r: PositionReport): string => {
   return `${r.avgEntry.num}/${r.avgEntry.den} (${(Number(r.avgEntry.num) / Number(r.avgEntry.den)).toFixed(2)})`;
 };
 
-export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: string }) {
+export function Positions({ rows, me, label }: { rows: readonly PositionReport[]; me: string; label: (who: string) => string }) {
   if (rows.length === 0) return <p className="muted">No trades yet.</p>;
   return (
     <table className="table positions">
@@ -23,7 +23,7 @@ export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: s
       <tbody>
         {rows.map((r) => (
           <tr key={r.participant} className={r.participant === me ? "me" : undefined}>
-            <td>{r.participant === me ? `${r.participant} (you)` : r.participant}</td>
+            <td>{label(r.participant)}</td>
             <td className={r.position > 0 ? "bid-text" : r.position < 0 ? "ask-text" : undefined}>
               {r.position > 0 ? "+" : ""}
               {r.position}
@@ -38,7 +38,7 @@ export function Positions({ rows, me }: { rows: readonly PositionReport[]; me: s
 }
 
 /** For a page that has not seen every trade: only what everybody has. */
-export function Lots({ rows, me }: { rows: readonly (readonly [string, number])[]; me: string }) {
+export function Lots({ rows, me, label }: { rows: readonly (readonly [string, number])[]; me: string; label: (who: string) => string }) {
   if (rows.length === 0) return <p className="muted">Nobody has a position.</p>;
   return (
     <table className="table positions">
@@ -51,7 +51,7 @@ export function Lots({ rows, me }: { rows: readonly (readonly [string, number])[
       <tbody>
         {rows.map(([who, lots]) => (
           <tr key={who} className={who === me ? "me" : undefined}>
-            <td>{who === me ? `${who} (you)` : who}</td>
+            <td>{label(who)}</td>
             <td className={lots > 0 ? "bid-text" : "ask-text"}>
               {lots > 0 ? "+" : ""}
               {lots}

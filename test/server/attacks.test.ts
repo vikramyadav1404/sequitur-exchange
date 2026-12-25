@@ -11,6 +11,7 @@ import { TOKEN_MS } from "../../src/server/names.js";
 import { crcOf, START, type LogReply } from "../../src/server/protocol.js";
 import { canonicalState, stateHash } from "../../src/replay/replay.js";
 import { Rand } from "../../src/sim/rand.js";
+import type { ParticipantId } from "../../src/domain/types.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { buy, join, ManualClock, openMarket } from "../support/server.js";
 
@@ -25,7 +26,7 @@ afterEach(() => {
   stop?.();
 });
 
-type Server = { market: Market; clock: ManualClock; port: number; errors: unknown[]; limited: string[]; token: string; call: Call; crc: () => string };
+type Server = { market: Market; clock: ManualClock; port: number; errors: unknown[]; limited: string[]; who: ParticipantId; token: string; call: Call; crc: () => string };
 type Call = (method: string, path: string, o?: { token?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ status: number; body: Record<string, unknown>; text: string; headers: Headers }>;
 
 async function start(more: Partial<HttpOptions> = {}): Promise<Server> {
@@ -53,7 +54,7 @@ async function start(more: Partial<HttpOptions> = {}): Promise<Server> {
   };
   const { who, token } = join(market, "Asha");
   market.submit(who, buy(90, 1));
-  return { market, clock, port, errors, limited, token, call, crc: () => crcOf((market.read(START) as LogReply).lines.at(-1) as string) };
+  return { market, clock, port, errors, limited, who, token, call, crc: () => crcOf((market.read(START) as LogReply).lines.at(-1) as string) };
 }
 
 /** A connection of its own. `closed` resolves when the server closes it, with everything that it has sent. */
@@ -101,7 +102,7 @@ describe("who may do what", () => {
   });
 
   it("a good token opens only what its owner may do; being the operator is a second question", async () => {
-    const { call, market, token } = await start();
+    const { call, market, who, token } = await start();
     const ravi = join(market, "Ravi").token;
     const phase = { type: "PhaseChange", to: "Closed" };
     const key = { "x-operator": KEY };
@@ -117,11 +118,11 @@ describe("who may do what", () => {
       [403, "somebody else's name", ["POST", "/api/revoke", { token: ravi, body: { name: "Asha" } }]],
       [401, "the key alone, for a name", ["POST", "/api/revoke", { body: { name: "Asha" }, headers: key }]],
       [400, "a name of the house, as operator", ["POST", "/api/revoke", { token: ravi, body: { name: HOUSE.maker }, headers: key }]],
-      [400, "an order for somebody else", ["POST", "/api/orders", { token: ravi, body: buy(90, 1, { participant: "Asha" }) }]],
+      [400, "an order for somebody else", ["POST", "/api/orders", { token: ravi, body: buy(90, 1, { participant: who }) }]],
     ];
     for (const [wanted, what, args] of refused) expect((await call(...args)).status, what).toBe(wanted);
     expect(market.last()).toBe(before);
-    expect((await call("POST", "/api/revoke", { token: ravi, body: { name: "Asha" }, headers: key })).body).toEqual({ participant: "Asha", token: expect.any(String) });
+    expect((await call("POST", "/api/revoke", { token: ravi, body: { name: "Asha" }, headers: key })).body).toEqual({ participant: who, name: "Asha", token: expect.any(String) });
     expect(market.who(token)).toBeUndefined();
     expect((await call("POST", "/api/orders", { token: ravi, body: phase, headers: key })).status).toBe(200);
   });
@@ -164,7 +165,7 @@ describe("requests from other pages and under other names", () => {
   });
 
   it("a browser on the page of another site can change nothing here, whatever it has got hold of", async () => {
-    const { call, market, token, port } = await start();
+    const { call, market, who, token, port } = await start();
     const before = market.last();
     for (const headers of [{ origin: "https://attacker.example" }, { origin: "null" }, { origin: `http://127.0.0.1.attacker.example:${port}` }, { origin: "http://localhost" }, { "sec-fetch-site": "cross-site" }] as Record<string, string>[]) {
       for (const [path, body] of [["/api/orders", buy(91, 1)], ["/api/join", { name: "Eve" }], ["/api/revoke", {}]] as const) {
@@ -173,7 +174,7 @@ describe("requests from other pages and under other names", () => {
         expect(status(await raw(port, `POST ${path} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n${text}`)), `${path} ${JSON.stringify(headers)}`).toBe(403);
       }
     }
-    expect([market.last(), market.who(token)]).toEqual([before, "Asha"]);
+    expect([market.last(), market.who(token)]).toEqual([before, who]);
     const preflight = await call("OPTIONS", "/api/orders", { headers: { "access-control-request-method": "POST" } });
     expect([preflight.status, [...preflight.headers.keys()].filter((k) => k.startsWith("access-control"))]).toEqual([404, []]);
     // Its own page may, also behind a proxy that speaks TLS.
@@ -240,9 +241,9 @@ describe("requests that are not right", () => {
 
   it("thousands of random ones do the same: what is in the log is a valid command of whoever sent it, or nothing is (fixed seeds)", async () => {
     const plenty = { burst: 1e6, perSecond: 1e6 };
-    const { market, clock, port, token, errors } = await start({ limits: { requests: plenty, orders: plenty } });
+    const { market, clock, port, who, token, errors } = await start({ limits: { requests: plenty, orders: plenty } });
     const rand = new Rand(20261224);
-    const odd = [0, -1, 1, 2, 90, 100, 101, 1.5, 1e21, 2 ** 53, null, true, "", "1", "Buy", "Sell", "Asha", "House maker", [], {}, [1], "a".repeat(40), "\u0000", "NewLimit", "CancelBoth"];
+    const odd = [0, -1, 1, 2, 90, 100, 101, 1.5, 1e21, 2 ** 53, null, true, "", "1", "Buy", "Sell", who, "House maker", [], {}, [1], "a".repeat(40), "\u0000", "NewLimit", "CancelBoth"];
     const names = ["type", "orderId", "participant", "side", "price", "qty", "newPrice", "newTotalQty", "newQty", "stp", "postOnly", "ref", "seq", "config", "to", "constructor", "__proto__"];
     const types = ["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange", "x"];
     let accepted = 0;
@@ -265,7 +266,7 @@ describe("requests that are not right", () => {
       if (r.status !== 200) continue;
       accepted++;
       const line = JSON.parse((market.read({ after: before, crc: crcOf((market.read(START) as LogReply).lines[before - 1] as string) }) as LogReply).lines[0] as string) as { command: { type: string; participant?: string } };
-      expect([undefined, "Asha"], text).toContain(line.command.participant);
+      expect([undefined, who], text).toContain(line.command.participant);
       expect(["ConfigSet", "PhaseChange"], text).not.toContain(line.command.type);
       if (market.last() > 1_900) break; // one answer has no more lines
     }

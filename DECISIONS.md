@@ -1434,3 +1434,29 @@ on purpose is not looked for here.
 | The leader remembers how far each follower was | the leader can be the one that is gone, and it does not know for whom the follower has voted |
 | To ask only the one that leads | it may be an old leader that has been cut off. Just then the other one is the one who knows |
 | To treat every start like a new machine | after a power cut of all three nobody could begin |
+
+## D91 - The log has a pseudonym in place of the name (changes D58, extends D75)
+Every trader has the whole log, because every page is a replica (D58). So everybody could read who had sent which order, and could keep it for ever: an event is never changed. The engine does not need
+names for anything. It only has to know which orders belong together, and `test/model/related.test.ts` shows that other names change nothing but themselves.
+
+- **A pseudonym is drawn when somebody takes a name**: `T-` and eight letters or digits, 40 random bits. It stands in the log, in the snapshots, in the state for a new page and in every answer about others.
+  The engines, the log format and the state hash are as before: for them it is a participant like any other.
+- **The name is in two places only**: in the trader's own token, signed like the rest of it, and in his line of `names.key`, which is written before his first command (D75) and in a cluster goes through the
+  journal to every machine (D85). So nobody has to store anything for a visitor, and a restart loses nobody.
+- **The trader knows his own, the operator knows all** (`GET /api/names`, with his key). He needs that: a trader calls him by phone and says his name. A command to the market always has the pseudonym. If
+  the operator sends a name, it is refused, and the answer has the pseudonym. The server does not exchange one for the other by itself: what is in the log should be what was sent.
+- **No log is rewritten.** Whoever had his name before keeps it, in the log and in his token, because his orders and positions are under it. An old log goes on with both kinds in it. Only a claim that was never
+  written down is not taken over: that visitor takes his name again, and is a newcomer.
+- **A name that changes hands gets another pseudonym.** That can only happen to a name without a command, but nobody has to think about it.
+- **`--new-names-key` keeps the pseudonyms.** It makes tokens worthless, and nothing else says whose orders are whose.
+
+**What it does not do.** It is a pseudonym, and not anonymity. Everybody still sees which orders come from the same trader, what he has gained and lost, and since when he is there. Whoever knows one of his orders from
+somewhere else knows all of them. That is the price of a log that everybody can replay. In a market from before D91 the old names stay in the log, and whoever has a copy of it has them.
+
+| Rejected | Why |
+|---|---|
+| An HMAC of the name | whoever gets the key once can try all names. A number that was drawn says nothing, with or without the key |
+| Numbers one after the other | they say who came first, and how many there are |
+| Another pseudonym for every order, or every day | a cancel, a position and the self-trade check need to know whose order it is. The log would have to say it anyway, and then it is no secret |
+| To rewrite old logs | every checksum, state hash, snapshot and copy is about the log as it is. And whoever has a copy keeps the names |
+| To send every page a log of its own without the others' numbers | then no page could replay it and compare its hash, and that is what the pages are for |

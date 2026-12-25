@@ -3,7 +3,9 @@
 //   GET  /                                  the web app, one HTML file
 //   GET  /api/status                        -> {"market":"sequitur","last":123,"online":2,"phase":"Continuous","halted":null}
 //        `halted`: the event that has halted the market, or null (D88)
-//   POST /api/join    {"name":"Vikram"}     -> {"participant":"Vikram","token":"..."}   with "token": come back to a name
+//   POST /api/join    {"name":"Vikram"}     -> {"participant":"T-7K2M9QX4","name":"Vikram","token":"..."}   with "token": come back to a name
+//        `participant` is what stands in the log for him. Everybody can read the log, so it does not have his name (D91)
+//   GET  /api/names                         -> {"traders":[{"participant":"T-7K2M9QX4","name":"Vikram"}]}   only for the operator, with `x-operator`
 //   GET  /api/state                         -> the engine's state after one of the last events (src/server/startState.ts, D81)
 //   GET  /api/log?after=120&crc=cbf43926    -> {"lines":["{\"v\":3,\"seq\":121,...}",...],"last":123,"online":2,"check":{...}}
 //   POST /api/orders?after=120&crc=cbf43926 -> the same and "seq", the place of this command in the log
@@ -11,7 +13,7 @@
 //        With "ref":"k7Qz", a number of the sender's own, the same command can be sent again if the answer got lost: it is
 //        in the log only once, and the answer has the seq of the first one (D59).
 //        {"type":"CancelAll"}   all open orders of the sender. Only for the operator, with `x-operator`:
-//        {"type":"Halt"}   {"type":"Resume"}   {"type":"OperatorCancel","participant":"Asha"}   {"type":"OperatorCancel","everybody":true}
+//        {"type":"Halt"}   {"type":"Resume"}   {"type":"OperatorCancel","participant":"T-7K2M9QX4"}   {"type":"OperatorCancel","everybody":true}
 //        The reply to one of these five has "answer", too: what the engine says, for example
 //        [{"type":"Cancelled","orderId":7,"remainingQty":5},{"type":"AllCancelled","orders":1}] (docs/halt.md, D88)
 //
@@ -23,7 +25,7 @@
 // `authorization: Bearer <token>` says who sends an order, `x-operator` holds the operator's key. A token is good for an hour;
 // /api/join gives a new one for an old one for 30 days (D75). And:
 //   POST /api/revoke  {}                    -> like join; all tokens that this trader had before are worthless
-//                     {"name":"Asha"}       the same for somebody else, only for the operator
+//                     {"name":"Asha"}       the same for somebody else, only for the operator; the name or the pseudonym
 //
 // Who is asking is found out in one place (`caller`), what he may do in another one (`Market.submit` and the calls themselves). What
 // comes from the network is checked here before anything else looks at it: the host name, the site that a browser request comes
@@ -40,7 +42,7 @@ import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import { deskOf, type Desk } from "./desk.js";
 import { countsFor, type Answer, type Market } from "./market.js";
 import { same } from "./names.js";
-import type { ClusterStatus, Cursor, StatusReply, Why } from "./protocol.js";
+import type { ClusterStatus, Cursor, NamesReply, StatusReply, Why } from "./protocol.js";
 import { parseStrict } from "./strictJson.js";
 
 /** How long /api/log waits for an event. Below the 30 seconds after which some proxies give up. */
@@ -106,7 +108,7 @@ export type HttpOptions = {
    * under a name of its own (DNS rebinding). Undefined: any name.
    */
   readonly names?: ReadonlySet<string>;
-  /** Can everybody read the log, or only who has a name? The log says who sent every order. */
+  /** Can everybody read the log, or only who has a name? The log says which orders came from the same trader. */
   readonly openLog?: boolean;
   /** Must every command have a ref? Then a copy of a request can never be a second command (D59). */
   readonly needsRef?: boolean;
@@ -180,6 +182,11 @@ export function createMarketServer(o: HttpOptions): Server {
         if (!openLog && caller(req).trader === undefined) return no("not signed in", ONLY_TRADERS);
         if (url.search !== "") return no("bad request", "this address has no fields");
         return (await inBulkLine(res, client, () => ({ status: 200, body: market.startState(), again: true }))) ?? refuse("full", "too many clients are loading the log");
+      }
+      case "GET /api/names": {
+        if (!hasKey(req)) return no("not allowed", "only the operator of this server can see the names");
+        if (url.search !== "") return no("bad request", "this address has no fields");
+        return { status: 200, body: { traders: market.pseudonyms() } satisfies NamesReply };
       }
       case "POST /api/join": {
         const body = await readJson(req, res);

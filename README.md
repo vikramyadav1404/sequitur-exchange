@@ -380,7 +380,8 @@ One market for everybody who opens the page. The server is the durable exchange 
    events and otherwise waits for the next one. Every request says where the client is, so after a lost connection it goes
    on from there, and no event is missed or applied twice.
 5. **Names**: whoever takes a name first has it. The answer is a token that later requests carry. It is good for an hour, the page gets
-   a new one in time, and "Sign out elsewhere" makes all others worthless. There are no passwords. (D75)
+   a new one in time, and "Sign out elsewhere" makes all others worthless. There are no passwords. (D75) Everybody can read the log, so it does not
+   have the name in it but a pseudonym like `T-7K2M9QX4`. The trader sees his own name, and only the operator sees all of them. (D91)
 6. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
    Try it: kill it while you trade, and start it again. If the market is damaged, the server says so and does not start.
 7. **One program per market.** The server holds a lock of the operating system on a file in the directory of the market. A
@@ -626,7 +627,8 @@ incoming order, U = order ids accepted so far.
   plain HTTP, so TLS is the task of the host or tunnel in front of it. Its limits are for each address, so they do not stop somebody
   with very many. Nobody from outside has examined it ([docs/security.md](docs/security.md)).
 - A browser that joins an old market begins with the state that the server gives, so it has to trust the server for what was before, until somebody presses
-  "Replay all of them" (D81). And everybody sees the whole log with all names; a real exchange publishes neither. (D58)
+  "Replay all of them" (D81). And everybody sees the whole log, and in it which orders come from the same trader, although not who he is; a real exchange publishes
+  neither. (D58, D91)
 - Every page that is open on the server keeps one connection. Over HTTP/1.1 a browser opens only six to one address, so at
   most six windows of the same browser can be in the market. (D58)
 - The risk gate has static limits per participant (max order qty, max position, price collar); no

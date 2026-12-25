@@ -2,7 +2,7 @@
 // asks for a new one in time, and whenever the server does not take the old one any more. This part has no fetch and no
 // localStorage in it, so it can be tested without a browser.
 
-import { err, ok, type Result } from "../domain/types.js";
+import { err, ok, type ParticipantId, type Result } from "../domain/types.js";
 import type { JoinReply, Problem } from "./protocol.js";
 
 /** Where the browser keeps the tokens. All tabs share it. Reading gives undefined if there is none, or if it may not keep anything. */
@@ -22,6 +22,8 @@ export class Membership {
 
   private constructor(
     readonly name: string,
+    /** What stands in the log for us (D91). */
+    readonly participant: ParticipantId,
     private token: string,
     private readonly o: MembershipOptions,
   ) {
@@ -34,7 +36,7 @@ export class Membership {
     const r = await o.ask("api/join", token === undefined ? { name } : { name, token });
     if ("error" in r) return err(r.error);
     o.store.write(name, r.token);
-    return ok(new Membership(name, r.token, o));
+    return ok(new Membership(name, r.participant as ParticipantId, r.token, o));
   }
 
   current(): string {
@@ -91,7 +93,8 @@ export class Membership {
       throw new Error(r.error);
     }
     this.keep(r.token);
-    return true;
+    // The name was free, and it is ours again. But in the log we are somebody else now, so this page has to begin anew.
+    return r.participant === this.participant;
   }
 
   private keep(token: string): void {

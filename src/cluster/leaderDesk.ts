@@ -73,7 +73,7 @@ export class LeaderDesk {
     const line = this.market.lineToRevoke(who);
     if (!line.ok) return done(line);
     const { i } = this.member.propose("note", line.value.line);
-    this.when(i, (yes) => done(yes ? { ok: true, value: this.market.tokenFor(line.value.name) } : UNKNOWN));
+    this.when(i, (yes) => done(yes ? { ok: true, value: this.market.tokenFor(line.value.trader) } : UNKNOWN));
   }
 
   /** To be called whenever the machine has done something: answers everybody about whom something is known now. */

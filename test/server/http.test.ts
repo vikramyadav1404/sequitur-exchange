@@ -36,11 +36,12 @@ async function start(limits: { waitMs?: number; maxWaiting?: number; cluster?: (
 /** What a browser does: take a name, send orders, and replay the server's log. */
 class Client {
   readonly copy = new Replica();
+  participant = ""; // what stands in the log for him
   token = "";
   constructor(readonly base: string) {}
   async enter(name: string): Promise<void> {
     const res = await fetch(`${this.base}/api/join`, { method: "POST", headers: JSON_TYPE, body: JSON.stringify({ name }) });
-    this.token = ((await res.json()) as JoinReply).token;
+    ({ participant: this.participant, token: this.token } = (await res.json()) as JoinReply);
   }
   where(): string {
     const { after, crc } = this.copy.position();
@@ -71,7 +72,7 @@ describe("the server", () => {
     expect(r.lines).toHaveLength(3); // his own order and what he had missed
     const news = await asha.log();
     expect([news.lines.length, news.online]).toEqual([1, 1]);
-    expect(asha.copy.current().risk.positions).toEqual(new Map([["Asha", -3], ["Ravi", 3]]));
+    expect(asha.copy.current().risk.positions).toEqual(new Map([[asha.participant, -3], [ravi.participant, 3]]));
     expect(stateHash(asha.copy.current())).toBe(stateHash(ravi.copy.current()));
     expect(await asha.order({ type: "Cancel", orderId: 1 })).toMatchObject({ seq: 4 });
     expect(market.book().asks).toEqual([]);
@@ -111,7 +112,7 @@ describe("the server", () => {
       revoke: async (...said) => (calls.push(["revoke", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
     };
     const { market, base } = await start({ desk });
-    const { token } = join(market, "Asha");
+    const { who, token } = join(market, "Asha");
     const post = async (path: string, body: object, more: object = {}): Promise<unknown[]> => {
       const res = await fetch(`${base}${path}`, { method: "POST", headers: { ...JSON_TYPE, authorization: `Bearer ${token}`, ...more }, body: JSON.stringify(body) });
       expect(res.headers.get("retry-after")).toBe("1"); // for all of these it is good to ask again
@@ -119,10 +120,10 @@ describe("the server", () => {
     };
     const [order, key] = [buy(90, 1, { ref: "r1" }), { "x-operator": "op-key" }];
     const [again, askAgain, nobody] = [{ why: "not confirmed", error: "send it again" }, { why: "not confirmed", error: "ask again" }, { why: "no leader", error: "nobody leads" }];
-    expect(await post("/api/orders", order)).toEqual([503, again, [["submit", "Asha", order, { token, operator: false }]]]);
-    expect(await post("/api/orders", order, key)).toEqual([503, again, [["submit", "Asha", order, { token, operator: true }]]]);
+    expect(await post("/api/orders", order)).toEqual([503, again, [["submit", who, order, { token, operator: false }]]]);
+    expect(await post("/api/orders", order, key)).toEqual([503, again, [["submit", who, order, { token, operator: true }]]]);
     expect(await post("/api/join", { name: "Ravi", token: "old" })).toEqual([503, nobody, [["join", "Ravi", "old"]]]);
-    expect(await post("/api/revoke", {})).toEqual([503, askAgain, [["revoke", "Asha", { token, operator: false }]]]);
+    expect(await post("/api/revoke", {})).toEqual([503, askAgain, [["revoke", who, { token, operator: false }]]]);
     expect(await post("/api/revoke", { name: "Ravi" }, key)).toEqual([503, askAgain, [["revoke", "Ravi", { token, operator: true }]]]);
   });
 
@@ -223,7 +224,7 @@ describe("the server", () => {
     const c = new Client(base);
     await c.enter("Asha");
     const auth = { ...JSON_TYPE, authorization: `Bearer ${c.token}` };
-    market.submit("Asha" as never, buy(1, 1, { ref: "a" }));
+    market.submit(c.participant as never, buy(1, 1, { ref: "a" }));
     const post = (path: string, body: string, headers: Record<string, string>) => fetch(base + path, { method: "POST", headers, body });
     /** A good request of so many bytes. */
     const padded = (o: object, bytes: number) => JSON.stringify(o).padEnd(bytes, " ");

@@ -10,7 +10,7 @@ For the operator of a server (`npm run serve`), and for a trader who wants all o
 | `{"type":"Halt"}` | the operator | nothing trades any more, and no order is taken or changed |
 | `{"type":"Resume"}` | the operator | the market goes on in the phase in which it is |
 | `{"type":"CancelAll"}` | every trader | cancels all open orders of whoever sends it |
-| `{"type":"OperatorCancel","participant":"Asha"}` | the operator | cancels all open orders of Asha |
+| `{"type":"OperatorCancel","participant":"T-7K2M9QX4"}` | the operator | cancels all open orders of this trader. It is his pseudonym, as in the log (D91); with a name the answer says which one it is |
 | `{"type":"OperatorCancel","everybody":true}` | the operator | cancels all open orders of the market |
 
 A trade that has taken place stays, and so do the positions and everything that is in the log. Of an order that is partly filled only the rest is cancelled.
@@ -38,11 +38,13 @@ cancel them. If they all have to go: "Cancel all orders of everybody". Change wh
 **One trader's program runs wild.** In this order: take his tokens back, so that nothing more can come from him, and then cancel his orders. The others go on.
 
 ```bash
-curl -s "$URL/api/revoke" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"name":"Asha"}'
-curl -s "$URL/api/orders" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"type":"OperatorCancel","participant":"Asha","ref":"asha-'$NOW'"}'
+ASHA=$(curl -s "$URL/api/revoke" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"name":"Asha"}')
+WHO=$(echo "$ASHA" | sed 's/.*"participant":"\([^"]*\)".*/\1/')
+curl -s "$URL/api/orders" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"type":"OperatorCancel","participant":"'"$WHO"'","ref":"out-'$NOW'"}'
 ```
 
-The first answer has a new token for this name. Whoever gets it is Asha from then on, so keep it until she may come back.
+The first answer says what stands in the log for Asha, and has a new token for her. Whoever gets that is Asha from then on, so keep it until she may come back. In place of the name you can also send what you
+see in the log: `{"name":"T-7K2M9QX4"}`.
 
 **A closing auction must not take place.** Halt the market, cancel all orders of everybody, and then close the auction. Nothing trades, and because of the halt nobody can get in between two of the three
 steps. If you end the halt first, the auction goes on: a random close that has been waiting comes with the next event.

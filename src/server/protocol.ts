@@ -19,7 +19,12 @@ export type LogReply = {
  */
 export type OrderReply = LogReply & { readonly seq: number; readonly answer?: readonly Output[] };
 
-export type JoinReply = { readonly participant: string; readonly token: string };
+/** `participant` is what stands in the log for him, and `name` what he has called himself (D91). */
+export type JoinReply = { readonly participant: string; readonly name: string; readonly token: string };
+/** Does this look like a pseudonym? Nobody can take such a name: it could be the pseudonym of somebody else. */
+export const looksLikePseudonym = (name: string): boolean => /^T-[0-9A-Z]{8}$/i.test(name);
+/** Only for the operator: whose pseudonym is whose. */
+export type NamesReply = { readonly traders: readonly { readonly participant: string; readonly name: string }[] };
 export type StatusReply = {
   readonly market: "sequitur";
   readonly last: number;

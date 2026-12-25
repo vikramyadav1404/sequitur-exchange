@@ -1,7 +1,10 @@
-// WHO SOMEBODY IS (D58, D75): there are no passwords. Whoever takes a name first gets a token for it, and the token proves the name
+// WHO SOMEBODY IS (D58, D75, D91): there are no passwords. Whoever takes a name first gets a token for it, and the token proves the name
 // from then on. The server keeps no list of tokens: a token says itself what it is good for, and an HMAC proves that this server
 // has made it. It holds
 //   - the name,
+//   - the pseudonym, which stands in the log in place of the name, for example T-7K2M9QX4. It is drawn when somebody takes a name. Everybody can
+//     read the log, so the name is not in it: it is only in the trader's own token and in the file `names.key`. Whoever had his name before D91
+//     has no pseudonym. His name is in the log already, and it stays what he trades under;
 //   - the claim: a random number that is drawn when somebody takes the name. Only tokens of the present claim are good, so a new
 //     claim makes all older tokens worthless, wherever they are;
 //   - when it was made. It is good for requests for TOKEN_MS, and for getting a new one for RETURN_MS.
@@ -35,12 +38,32 @@ export function loadKey(fs: FileSystem, dir: string, make: () => string): string
   return newKey(fs, dir, make);
 }
 
-/** A new key, in place of the old one with all of its claims: every token of this market is worthless then. */
+/**
+ * A new key, in place of the old one: every token of this market is worthless then. Whose pseudonym is whose is kept, because nothing else
+ * says it.
+ */
 export function newKey(fs: FileSystem, dir: string, make: () => string): string {
   const key = make();
-  replaceNames(fs, dir, key);
+  const lines = (fs.read(joinPath(dir, KEY_NAME)) ?? "").split("\n").slice(1);
+  replaceNames(fs, dir, [key, ...lines.filter((line) => claimIn(line)?.pseudonym !== undefined)].join("\n"));
   return key;
 }
+
+/** The claim that a line of the file is about; undefined if it is another line, or one that a power cut has cut short. */
+function claimIn(line: string): Claim | undefined {
+  const { name, claim, pseudonym } = fieldsOf(line);
+  if (typeof name !== "string" || typeof claim !== "number") return undefined;
+  return { name: name as ParticipantId, pseudonym: typeof pseudonym === "string" ? (pseudonym as ParticipantId) : undefined, number: claim, kept: true };
+}
+function fieldsOf(line: string): { readonly [field: string]: unknown } {
+  try {
+    return Object(JSON.parse(line)) as { [field: string]: unknown };
+  } catch {
+    return {};
+  }
+}
+/** The line for a claim. */
+const lineOf = ({ name, number, pseudonym }: Claim): string => JSON.stringify({ name, claim: number, ...(pseudonym === undefined ? {} : { pseudonym }) });
 
 /** The whole file, from another machine of the same cluster (D85), or a new key. */
 export function replaceNames(fs: FileSystem, dir: string, text: string): void {
@@ -60,9 +83,19 @@ export function same(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-type Claim = { readonly number: number; readonly kept: boolean };
-/** What a token says, if this server has made it. Tokens of older versions have no claim (0) and no date. */
-type Said = { readonly name: ParticipantId; readonly claim: number; readonly made: number | undefined };
+type Claim = {
+  readonly name: ParticipantId;
+  /** What stands in the log. Undefined for whoever had his name before D91: then it is the name. */
+  readonly pseudonym: ParticipantId | undefined;
+  readonly number: number;
+  readonly kept: boolean;
+};
+/** What a token says, if this server has made it. Tokens of versions before D91 have no pseudonym, and before D75 no claim (0) and no date. */
+type Said = { readonly name: ParticipantId; readonly pseudonym: ParticipantId | undefined; readonly claim: number; readonly made: number | undefined };
+
+/** Letters and digits that nobody takes for each other when he reads one out: no I, L, O and U. */
+const LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const LENGTH = 8; // and src/server/protocol.ts knows it, too
 
 export type NamesOptions = {
   readonly now?: () => number;
@@ -75,6 +108,8 @@ export type NamesOptions = {
 export class Names {
   /** By the name in lower case, as names are taken. */
   private readonly claims = new Map<string, Claim>();
+  /** From a pseudonym to the name in lower case. */
+  private readonly hidden = new Map<string, string>();
   private oldUntil = 0;
   private readonly now: () => number;
   private readonly random: (below: number) => number;
@@ -104,8 +139,8 @@ export class Names {
     for (const line of (fs.read(path) ?? "").split("\n").slice(1)) names.take(line);
     let isOld = false;
     for (const name of used) {
-      if (names.claims.has(name.toLowerCase())) continue;
-      names.claims.set(name.toLowerCase(), { number: 0, kept: true }); // from a version without claims
+      if (names.find(name) !== undefined) continue;
+      names.put({ name, pseudonym: undefined, number: 0, kept: true }); // from a version without claims
       isOld = true;
     }
     if (isOld && names.oldUntil === 0) names.save(JSON.stringify({ oldTokensUntil: (names.oldUntil = now() + OLD_TOKENS_MS) }));
@@ -114,37 +149,86 @@ export class Names {
 
   /** A line of the file. The last one can be cut short by a power cut; then no command of this name has got into the log. */
   private take(line: string): void {
-    let said: { name?: unknown; claim?: unknown; oldTokensUntil?: unknown };
-    try {
-      said = Object(JSON.parse(line)) as typeof said;
-    } catch {
-      return;
-    }
-    if (typeof said.name === "string" && typeof said.claim === "number") this.claims.set(said.name.toLowerCase(), { number: said.claim, kept: true });
-    if (typeof said.oldTokensUntil === "number") this.oldUntil = said.oldTokensUntil;
+    const claim = claimIn(line);
+    if (claim !== undefined) this.put(claim);
+    const { oldTokensUntil } = fieldsOf(line);
+    if (typeof oldTokensUntil === "number") this.oldUntil = oldTokensUntil;
   }
 
-  /** Somebody takes this name now. Tokens of an earlier claim are worthless from here on. */
+  // A trader is named here by what stands in the log for him, or by his name.
+
+  private find(who: string): Claim | undefined {
+    const key = who.toLowerCase();
+    return this.claims.get(this.hidden.get(key) ?? key);
+  }
+  private put(claim: Claim): void {
+    this.drop(claim.name.toLowerCase());
+    this.claims.set(claim.name.toLowerCase(), claim);
+    if (claim.pseudonym !== undefined) this.hidden.set(claim.pseudonym.toLowerCase(), claim.name.toLowerCase());
+  }
+  private drop(name: string): void {
+    const pseudonym = this.claims.get(name)?.pseudonym;
+    if (pseudonym !== undefined) this.hidden.delete(pseudonym.toLowerCase());
+    this.claims.delete(name);
+  }
+
+  /** What stands in the log for him; undefined if nobody is known under this name or pseudonym. */
+  inLog(who: string): ParticipantId | undefined {
+    const claim = this.find(who);
+    return claim?.pseudonym ?? claim?.name;
+  }
+  /** The name that he has taken. Whoever has no pseudonym is in the log with his name. */
+  nameOf(who: ParticipantId): ParticipantId {
+    return this.find(who)?.name ?? who;
+  }
+  /** Is this the name of somebody who has a pseudonym? Then it must not get into the log. */
+  isHidden(who: string): boolean {
+    return this.claims.get(who.toLowerCase())?.pseudonym !== undefined;
+  }
+  /** Everybody who has a pseudonym. This is only for the operator. */
+  pseudonyms(): { readonly participant: ParticipantId; readonly name: ParticipantId }[] {
+    return [...this.claims.values()].flatMap(({ name, pseudonym }) => (pseudonym === undefined ? [] : [{ participant: pseudonym, name }]));
+  }
+
+  /** Somebody takes this name now, and gets a new pseudonym. Tokens of an earlier claim are worthless from here on. */
   claim(name: ParticipantId): void {
-    const kept = this.claims.get(name.toLowerCase())?.kept === true;
-    this.set(name, this.random(2 ** 48 - 1), kept);
+    const kept = this.find(name)?.kept === true;
+    let pseudonym: ParticipantId;
+    do pseudonym = this.draw();
+    while (this.find(pseudonym) !== undefined);
+    this.set({ name, pseudonym, number: this.newNumber(), kept });
+  }
+  private draw(): ParticipantId {
+    let n = this.random(LETTERS.length ** LENGTH);
+    let text = "";
+    for (let i = 0; i < LENGTH; i++) {
+      text += LETTERS[n % LETTERS.length] as string;
+      n = Math.floor(n / LETTERS.length);
+    }
+    return `T-${text}` as ParticipantId;
+  }
+  private newNumber(): number {
+    return this.random(2 ** 48 - 1);
+  }
+  /** The claim of this trader. If there is none, he is in the log with his name, like everybody before D91. */
+  private claimOf(who: ParticipantId): Claim {
+    return this.find(who) ?? { name: who, pseudonym: undefined, number: this.newNumber(), kept: false };
   }
 
-  /** Before the first command of this name gets into the log: from then on the name is his for good, also after a restart. */
-  keep(name: ParticipantId): void {
-    const claim = this.claims.get(name.toLowerCase());
-    if (claim?.kept === true) return;
-    this.set(name, claim?.number ?? this.random(2 ** 48 - 1), true);
+  /** Before the first command of this trader gets into the log: from then on the name is his for good, also after a restart. */
+  keep(who: ParticipantId): void {
+    const claim = this.claimOf(who);
+    if (!claim.kept) this.set({ ...claim, kept: true });
   }
 
-  /** What `keep` would write for this name; undefined if it is there already. For a cluster, where all machines have to write it (D85). */
-  lineToKeep(name: ParticipantId): string | undefined {
-    const claim = this.claims.get(name.toLowerCase());
-    return claim?.kept === true ? undefined : JSON.stringify({ name, claim: claim?.number ?? this.random(2 ** 48 - 1) });
+  /** What `keep` would write for him; undefined if it is there already. For a cluster, where all machines have to write it (D85). */
+  lineToKeep(who: ParticipantId): string | undefined {
+    const claim = this.claimOf(who);
+    return claim.kept ? undefined : lineOf(claim);
   }
   /** What `revoke` would write. */
-  lineToRevoke(name: ParticipantId): string {
-    return JSON.stringify({ name, claim: this.random(2 ** 48 - 1) });
+  lineToRevoke(who: ParticipantId): string {
+    return lineOf({ ...this.claimOf(who), number: this.newNumber() });
   }
   /** Such a line, once it is certain that every machine will have it. */
   accept(line: string): void {
@@ -152,14 +236,14 @@ export class Names {
     this.take(line);
   }
 
-  /** Make every token of this name worthless, also after a restart. */
-  revoke(name: ParticipantId): void {
-    this.set(name, this.random(2 ** 48 - 1), true);
+  /** Make every token of this trader worthless, also after a restart. */
+  revoke(who: ParticipantId): void {
+    this.set({ ...this.claimOf(who), number: this.newNumber(), kept: true });
   }
 
-  private set(name: ParticipantId, number: number, kept: boolean): void {
-    if (kept) this.save(JSON.stringify({ name, claim: number }));
-    this.claims.set(name.toLowerCase(), { number, kept });
+  private set(claim: Claim): void {
+    if (claim.kept) this.save(lineOf(claim));
+    this.put(claim);
   }
 
   /** The names whose claims are in the file, in lower case. */
@@ -169,28 +253,33 @@ export class Names {
 
   /** Nobody has this name (in lower case) any more. */
   forget(name: string): void {
-    if (this.claims.get(name)?.kept !== true) this.claims.delete(name);
+    if (this.claims.get(name)?.kept !== true) this.drop(name);
   }
 
   /** A new token of the present claim. */
-  token(name: ParticipantId): string {
-    if (!this.claims.has(name.toLowerCase())) this.claim(name);
-    const { number } = this.claims.get(name.toLowerCase()) as Claim;
-    const text = `${Buffer.from(name).toString("base64url")}.${number.toString(36)}.${this.now().toString(36)}`;
+  token(who: ParticipantId): string {
+    if (this.find(who) === undefined) this.claim(who);
+    const { name, pseudonym, number } = this.find(who) as Claim;
+    const text = [Buffer.from(name).toString("base64url"), ...(pseudonym === undefined ? [] : [pseudonym]), number.toString(36), this.now().toString(36)].join(".");
     return `${text}.${this.proof(text)}`;
   }
 
-  /** Whose token this is; undefined if this server did not make it, if it is too old, or if somebody else has the name now. */
+  /** Whose token this is, as he is in the log; undefined if this server did not make it, if it is too old, or if somebody else has the name now. */
   owner(token: string, ms = TOKEN_MS): ParticipantId | undefined {
     const said = this.read(token);
     if (said === undefined) return undefined;
     const age = said.made === undefined ? undefined : this.now() - said.made;
     if (age === undefined ? this.now() >= this.oldUntil : age >= ms || age < -CLOCK_ERROR_MS) return undefined;
     const claim = this.claims.get(said.name.toLowerCase());
+    // From a version before D91. It is good for a name that is in the log, or can be there at any moment. Whoever has never sent a command takes
+    // his name again, and gets a pseudonym with it.
+    if (said.pseudonym === undefined) return claim?.number === said.claim ? said.name : undefined;
     // After a restart nothing is known about a name without a command in the log. The first token that comes brings its claim back.
-    if (claim === undefined) this.claims.set(said.name.toLowerCase(), { number: said.claim, kept: false });
-    else if (claim.number !== said.claim) return undefined;
-    return said.name;
+    if (claim === undefined) {
+      if (this.find(said.pseudonym) !== undefined) return undefined; // a name that somebody else got in the meantime has another one
+      this.put({ name: said.name, pseudonym: said.pseudonym, number: said.claim, kept: false });
+    } else if (claim.number !== said.claim) return undefined;
+    return said.pseudonym;
   }
 
   private read(token: string): Said | undefined {
@@ -198,10 +287,11 @@ export class Names {
     const name = participantId(Buffer.from(parts[0] as string, "base64url").toString("utf8"));
     if (!name.ok) return undefined;
     const encoded = Buffer.from(name.value).toString("base64url"); // the same name can be written in more than one way
-    if (parts.length === 2) return same(token, `${encoded}.${this.oldProof(name.value)}`) ? { name: name.value, claim: 0, made: undefined } : undefined;
-    const [, claim = "", made = "", proof = ""] = parts;
-    if (parts.length !== 4 || !same(proof, this.proof(`${encoded}.${claim}.${made}`)) || parts[0] !== encoded) return undefined;
-    return { name: name.value, claim: parseInt(claim, 36), made: parseInt(made, 36) };
+    if (parts.length === 2) return same(token, `${encoded}.${this.oldProof(name.value)}`) ? { name: name.value, pseudonym: undefined, claim: 0, made: undefined } : undefined;
+    if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== encoded) return undefined;
+    const [claim, made, proof] = parts.slice(-3) as [string, string, string];
+    if (!same(proof, this.proof(parts.slice(0, -1).join(".")))) return undefined;
+    return { name: name.value, pseudonym: parts.length === 5 ? (parts[1] as ParticipantId) : undefined, claim: parseInt(claim, 36), made: parseInt(made, 36) };
   }
 
   /** The first line says what is signed. No name has a line break, so this is never the proof of a token of an older version. */

@@ -127,11 +127,12 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
 
   const inAuction = view.phase.kind === "ClosingAuction";
   const isHalted = view.haltedAt > 0;
+  const label = (who: string): string => (who === trader ? `${who} (you)` : session.label(who));
   const allMine = view.open.find(([who]) => who === trader)?.[1] ?? 0; // also the ones that wait for the uncross
 
   const stop = session.isOperator && (
     <Panel title="Stop trading" aside={<span className="muted small">operator</span>}>
-      <HaltControls halted={isHalted} open={view.open} busy={sending} onSend={submit} />
+      <HaltControls halted={isHalted} open={view.open} label={(who) => session.label(who)} busy={sending} onSend={submit} />
     </Panel>
   );
 
@@ -341,7 +342,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
             <TradesTape trades={view.trades} rows={8} {...(session.knowsAll ? {} : { empty: "No trades since this page was opened." })} />
           </Panel>
           <Panel title="Positions" aside={<span className="muted small">{session.knowsAll ? "FIFO, ticks × lots" : "lots"}</span>}>
-            {view.lots === undefined ? <Positions rows={view.positions} me={trader} /> : <Lots rows={view.lots} me={trader} />}
+            {view.lots === undefined ? <Positions rows={view.positions} me={trader} label={label} /> : <Lots rows={view.lots} me={trader} label={label} />}
           </Panel>
           <Panel title="State hash" aside={<span className="muted small">seq {view.hash.seq}</span>}>
             <Hash value={view.hash.hash} />
@@ -388,7 +389,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                 <li key={h.event.seq}>
                   <span className="muted mono">{h.event.seq}</span>
                   <span className="mono">{describeCommand(h.event.command)}</span>
-                  {h.owner !== "sample" && h.owner !== "" && <span className="tag">{h.owner}</span>}
+                  {h.owner !== "sample" && h.owner !== "" && <span className="tag">{session.label(h.owner)}</span>}
                 </li>
               ))}
             </ol>

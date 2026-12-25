@@ -9,12 +9,12 @@ import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, recover } from "../../src/storage/recovery.js";
 import type { Market } from "../../src/server/market.js";
 import type { EngineCommand, ParticipantId, Ref } from "../../src/domain/types.js";
-import { buy, DIR, join, ManualClock, openMarket, sell } from "../support/server.js";
+import { buy, DIR, inLog, join, ManualClock, openMarket, sell } from "../support/server.js";
 
 const amend = (newTotalQty: number, more: object = {}) => ({ type: "Amend", orderId: 1, newTotalQty, ...more });
 const cancel = { type: "Cancel", orderId: 1 };
 /** What Asha has bought: only she buys. */
-const bought = (m: Market): number => m.stateNow().risk.positions.get("Asha" as ParticipantId) ?? 0;
+const bought = (m: Market): number => m.stateNow().risk.positions.get(inLog(m, "Asha")) ?? 0;
 const left = (m: Market): number => m.book().bids.flatMap((l) => l.orders).reduce((n, o) => n + o.qty, 0);
 const start = (fs = new MemoryFileSystem(), clock = new ManualClock()) => {
   const m = openMarket(fs, clock);

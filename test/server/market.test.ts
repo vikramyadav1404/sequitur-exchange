@@ -36,8 +36,8 @@ describe("names", () => {
     expect(why(m.join("aSHA", undefined))).toBe("taken");
     expect(why(m.join("Asha", "nonsense"))).toBe("taken");
     expect(why(m.join("Asha", join(m, "Ravi").token))).toBe("taken");
-    expect(m.join("Asha", asha.token)).toEqual({ ok: true, value: { participant: "Asha", token: asha.token } });
-    expect(m.who(asha.token)).toBe("Asha");
+    expect(m.join("Asha", asha.token)).toEqual({ ok: true, value: { participant: asha.who, name: "Asha", token: asha.token } });
+    expect(m.who(asha.token)).toBe(asha.who);
   });
 
   it("the names of the house and of old logs can't be taken; a name must be valid", () => {
@@ -49,12 +49,13 @@ describe("names", () => {
   it("a token is only good if this server made it, and nothing about it was changed", () => {
     const names = new Names("key");
     const token = names.token("Asha B" as ParticipantId);
-    expect(names.owner(token)).toBe("Asha B");
-    expect(new Names("key").owner(token)).toBe("Asha B");
+    const who = names.inLog("Asha B");
+    expect(names.owner(token)).toBe(who);
+    expect(new Names("key").owner(token)).toBe(who);
     expect(new Names("other key").owner(token)).toBeUndefined();
-    const [name, proof] = token.split(".") as [string, string];
+    const [name, rest, proof] = /^([^.]+)\.(.+)\.([^.]+)$/.exec(token)?.slice(1) as [string, string, string];
     const other = Buffer.from("Ravi").toString("base64url");
-    for (const bad of ["", ".", name, `${name}.`, `.${proof}`, `${other}.${proof}`, `${name}.${proof}x`, `${name}.${proof.slice(1)}`, `${name}.${proof}.`]) {
+    for (const bad of ["", ".", name, `${name}.`, `.${proof}`, `${name}.${proof}`, `${other}.${rest}.${proof}`, `${name}.${rest}.${proof}x`, `${name}.${rest}.${proof.slice(1)}`, `${name}.${rest}.${proof}.`]) {
       expect(names.owner(bad)).toBeUndefined();
     }
     expect([same("ab", "ab"), same("ab", "ac"), same("ab", "abc"), same("", "")]).toEqual([true, false, false, true]);
@@ -128,10 +129,10 @@ describe("commands", () => {
     m.submit(who, { type: "NewIOC", side: "Buy", price: 9, qty: 1 });
     m.submit(who, { type: "NewFOK", side: "Buy", price: 9, qty: 1, stp: "CancelBoth" });
     expect(text((m.read(START) as LogReply).lines).slice(1)).toEqual([
-      { type: "NewLimit", orderId: 1, participant: "Asha", side: "Buy", price: 100, qty: 5 },
-      { type: "NewMarket", orderId: 2, participant: "Asha", side: "Sell", qty: 2 },
-      { type: "NewIOC", orderId: 3, participant: "Asha", side: "Buy", price: 9, qty: 1 },
-      { type: "NewFOK", orderId: 4, participant: "Asha", side: "Buy", price: 9, qty: 1, stp: "CancelBoth" },
+      { type: "NewLimit", orderId: 1, participant: who, side: "Buy", price: 100, qty: 5 },
+      { type: "NewMarket", orderId: 2, participant: who, side: "Sell", qty: 2 },
+      { type: "NewIOC", orderId: 3, participant: who, side: "Buy", price: 9, qty: 1 },
+      { type: "NewFOK", orderId: 4, participant: who, side: "Buy", price: 9, qty: 1, stp: "CancelBoth" },
     ]);
     for (const own of [{ orderId: 9 }, { participant: "Ravi" }]) {
       expect(m.submit(who, buy(100, 5, own))).toEqual({ ok: false, why: "bad request", error: "the server gives a new order its orderId and participant" });
@@ -327,11 +328,11 @@ describe("restarts", () => {
     const after = openMarket(fs, undefined, "never used");
     expect(after.last()).toBe(3);
     expect(after.recovered().events).toHaveLength(3);
-    expect(after.who(token)).toBe("Asha");
+    expect(after.who(token)).toBe(who);
     expect(why(after.join("asha", undefined))).toBe("taken");
     expect(after.submit(who, sell(100, 1)).ok).toBe(true);
     expect(text((after.read(copy.position()) as LogReply).lines)).toEqual([
-      { type: "NewLimit", orderId: 3, participant: "Asha", side: "Sell", price: 100, qty: 1 },
+      { type: "NewLimit", orderId: 3, participant: who, side: "Sell", price: 100, qty: 1 },
     ]);
   });
 
@@ -343,7 +344,7 @@ describe("restarts", () => {
     before.submit(who, buy(100, 5));
     before.close();
     const after = open();
-    expect([after.last(), after.who(token), after.book()]).toEqual([2, "Asha", before.book()]);
+    expect([after.last(), after.who(token), after.book()]).toEqual([2, who, before.book()]);
     expect(readdirSync(dir).sort()).toEqual(["log.ndjson", KEY_NAME, "snap-000000000002.json"]);
     rmSync(dir, { recursive: true });
   });

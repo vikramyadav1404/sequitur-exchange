@@ -9,8 +9,8 @@ type Props = {
 
 const NAME_RULE = /^[A-Za-z0-9 _-]{2,24}$/;
 
-// Name-only sign-in, no password. The name tags the orders this trader places, so the UI can show "yours" and let you
-// cancel them. On a server the first one who takes a name keeps it (src/server/names.ts).
+// Name-only sign-in, no password. In a tab of its own the name tags the orders this trader places, so the UI can show "yours" and let you
+// cancel them. On a server the first one who takes a name keeps it, and his orders have a pseudonym (src/server/names.ts).
 export function Login({ shared, refused, onEnter }: Props) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | undefined>(refused);
@@ -88,7 +88,7 @@ export function Login({ shared, refused, onEnter }: Props) {
           <h2>Enter the trading floor</h2>
           <p className="muted">
             {shared
-              ? "No account needed. This is one market for everybody on this server: the others see your name and your orders."
+              ? "No account needed. This is one market for everybody on this server. The others see your orders under a number that you get here, not under your name; only the operator knows whose it is."
               : "No account needed. Your name labels the orders you place in this session."}
           </p>
           <label className="field">

@@ -37,14 +37,14 @@ describe("a market of a cluster", () => {
     const [fs, clock] = [new MemoryFileSystem(), new ManualClock()];
     const m = open(fs, clock);
     const leader = open(undefined, clock); // it has the same key
-    const { token } = join(leader, "Asha");
+    const { token, who } = join(leader, "Asha");
     const before = join(m, "Asha").token;
-    expect(isTold(m, () => m.acceptName(leader.lineToKeep(ASHA) as string))).toBe(true);
+    expect(isTold(m, () => m.acceptName(leader.lineToKeep(who) as string))).toBe(true);
     clock.ms += 2 * UNUSED_NAME_MS; // she has never sent a command, but the claim is on every machine
     for (const market of [m, open(fs, clock)]) {
       expect([why(market.join("asha", undefined)), market.isBack("Asha", token), market.isBack("Asha", before)]).toEqual(["taken", true, false]);
-      expect(market.lineToKeep(ASHA)).toBeUndefined();
-      expect(market.who(market.tokenFor(ASHA).token)).toBe("Asha");
+      expect(market.lineToKeep(who)).toBeUndefined();
+      expect(market.who(market.tokenFor(who).token)).toBe(who);
     }
   });
 

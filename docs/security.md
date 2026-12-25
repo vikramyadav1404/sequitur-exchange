@@ -1,7 +1,7 @@
 # Security: who can do what to a market, and what stops them
 
 For somebody who lets others into a market (`npm run serve`), and for somebody who wants to know what was thought of. The decisions are D75 to
-D77 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70 in [SPEC.md](../SPEC.md). Nobody from outside has examined
+D77 and D91 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70 and N80 to N89 in [SPEC.md](../SPEC.md). Nobody from outside has examined
 this. The tests show that certain attacks do not work. They can't show that there are no others.
 
 ## Where trust ends
@@ -30,15 +30,19 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 | `POST /api/orders`: cancel all orders | no | his own orders | his own orders |
 | `POST /api/orders`: phase, config, halt, resume, cancel all orders of somebody or of everybody | no | no | yes |
 | `POST /api/revoke` | no | his own name | every name of a trader |
+| `GET /api/names`: whose pseudonym is whose | no | no | yes, without a token as well |
 
 There are no passwords and no accounts. A name belongs to whoever takes it first, and a **token** proves it from then on:
-`name.claim.time.proof`. The proof is an HMAC-SHA-256 with the key of the market, compared in constant time.
+`name.pseudonym.claim.time.proof`. The proof is an HMAC-SHA-256 with the key of the market, compared in constant time.
 
 - It is good for requests for an hour, and for 30 days for one thing: to get a new one. The page does that by itself.
 - **Taking it back**: `POST /api/revoke`, or the button "Sign out elsewhere". Then all tokens of this name are worthless, and whoever asked gets
   a new one. The operator can do it for somebody who has lost his token: `{"name":"Asha"}`, and hand the new one over.
 - **Sending it again** is possible for whoever has it: a token is like a key, not like a signature. Against a request that is sent twice there are
   refs (D59): the same command with the same ref counts once. A server that others can reach wants a ref with every command.
+- **What the others see of him** is his pseudonym, for example `T-7K2M9QX4` (D91). Everybody with a token gets the whole log, and it has this in place of the name. The name is in his own token and in
+  `names.key`, and only the operator can ask for it. It hides who somebody is, but not what he does: which orders come from the same trader is what the log is about. Whoever was there before D91 is in
+  the log with his name, and stays there.
 - **To put somebody out**: take his tokens back, and then cancel all of his orders ([halt.md](halt.md)). In this order nothing of him can come in after that: who sends a request is looked up when all
   of it has arrived.
 - **What an operator has done** to the market is in its log, with the time and the ref ([halt.md](halt.md#what-have-the-operators-done)). All operators have one key, so the log can't say which of
@@ -93,11 +97,12 @@ On Windows a file has the rights of the folder it is in. Your own user folder is
 | Secret | Where | If somebody has read it |
 |---|---|---|
 | the key for the names | `names.key` | stop, start once with `--new-names-key`. All tokens are worthless then; the operator gives out new ones |
+| whose pseudonym is whose | `names.key`; with three machines for a while also `journal.ndjson` | it can't be taken back: he knows who has sent which order |
 | the operator's key | printed at the start; in `operator.link` if others can reach the server and the output goes to a file; or your own, in `SEQUITUR_OPERATOR_KEY` | start again: there is a new one each time. Your own: choose another one |
 | a trader's token | in his browser | "Sign out elsewhere", or the operator does it |
 
 **Backups**: copy the whole directory while the server is stopped. The copy has `names.key` in it, so keep it as private as the original. To give
-somebody only the market, leave out `names.key` and `operator.link`.
+somebody only the market, leave out `names.key`, `operator.link` and `journal.ndjson`: then nobody finds out from it who the traders are, except for the ones from before D91.
 
 ## How to run it
 
@@ -146,7 +151,9 @@ does not start if other users can read it.
 
 - **Many addresses.** The limits are for each address. Whoever has very many can take all connections, all names, or a large part of the commands.
   When he goes, the connections are free again; names that have sent a command are not, and nobody can delete one.
-- **The log says who did what.** With a token everybody can read the whole log, with all names. That is how the replicas work (D58).
+- **The log says which orders belong together.** With a token everybody can read all of it. That is how the replicas work (D58). A pseudonym is not anonymity: whoever knows from somewhere else that one
+  order was yours knows all of them (D91).
+- **Somebody can find out that a name is taken**, by trying to take it. He does not find out which pseudonym it has.
 - **Whoever is first has the name.** Nobody proves who he is outside of this market.
 - **A script inside the page** could use the token that is in the browser. The content security policy makes that hard, not impossible. An extension
   of the browser can do it in any case.
@@ -154,7 +161,7 @@ does not start if other users can read it.
 - **The old lock** (D64) is a socket with a name that can be guessed in the folder for temporary files. Another user of a shared Linux computer could
   take it first, and then the server does not start. Set `TMPDIR` to a folder of your own there.
 - **The fonts of the page come from Google**, which sees the address of whoever opens it. Without them the page takes a font of the system.
-- **An older version of this program** does not know the new tokens and claims. On a market that this version has used, it would take every name with a
+- **An older version of this program** does not know the new tokens, claims and pseudonyms. On a market that this version has used, it would take every name with a
   command for taken, and no token for good. The market itself is not touched by that.
 - Tried with nginx and TLS in front of it on one computer. Not tried: a real attack over a network, a tunnel with these settings, and the file
   rights on Windows and macOS.

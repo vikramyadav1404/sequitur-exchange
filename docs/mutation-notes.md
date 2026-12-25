@@ -747,3 +747,14 @@ Remaining:
 | `runner.ts` | the question that waits is not asked again at once when the machine is sure | it is asked again within a second; only the time is different |
 | `runner.ts` | a machine in quarantine goes on asking | the answers change nothing for it |
 | `runner.ts` | another number of tries before the note for the operator | only the time of the note is different |
+
+## The log has a pseudonym in place of the name (D91)
+
+Planted by hand in `names.ts`, `market.ts`, `http.ts`, `membership.ts` and `leaderDesk.ts`, one at a time, with the tests of the names, the market and the cluster. At first nobody noticed that two traders could get the same
+pseudonym after a restart, or that a limit from an old log could bring a name back into it. There are tests for these now. Two parts that nothing could break were not needed, and are gone.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `market.ts` | whether a trader's line is in the file is looked up under his pseudonym | then `keep` is asked every time, and it knows by itself that the line is there |
+| `leaderDesk.ts` | the new token is made for the name that the operator has sent | it is the same trader: names and pseudonyms both lead to him |

@@ -5,7 +5,7 @@
 import type { EngineState } from "../../../src/engine/engine.js";
 import { err, isNewOrder, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
 import { Membership, type Ask, type TokenStore } from "../../../src/server/membership.js";
-import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
+import { looksLikePseudonym, type JoinReply, type LogReply, type NamesReply, type OrderReply, type Problem, type StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
 import { decodeState } from "../../../src/server/startState.js";
 import { compose, deliver, type Answer } from "../../../src/server/sender.js";
@@ -94,6 +94,9 @@ export class RemoteSession extends MarketView {
   given: Given | undefined;
   /** The ref of the command that is on its way, and whom to tell when the log has it. */
   private waitsFor: { readonly ref: string; readonly found: (seq: number) => void } | undefined;
+  /** The names behind the pseudonyms, as far as this page may know them. */
+  private readonly names = new Map<string, string>();
+  private asksForNames = false;
   private stopped = false;
   private hashedAt = 0;
   private end: () => void = () => {};
@@ -116,6 +119,29 @@ export class RemoteSession extends MarketView {
     super();
     this.copy = new Replica(undefined, compareWith);
     this.isOperator = operator !== undefined;
+    this.names.set(member.participant, member.name);
+  }
+
+  /** What stands in the log for whoever is signed in here. */
+  get me(): string {
+    return this.member.participant;
+  }
+  override nameOf(participant: string): string | undefined {
+    return this.names.get(participant);
+  }
+  /** Only the operator gets an answer to this. Without the names the page shows the pseudonyms, and everything else works. */
+  private async askForNames(): Promise<void> {
+    if (this.operator === undefined || this.asksForNames) return;
+    this.asksForNames = true;
+    try {
+      const r = (await (await fetch("api/names", { headers: this.headers(this.member.current()), cache: "no-store" })).json()) as NamesReply | Problem;
+      if ("traders" in r) for (const { participant, name } of r.traders) this.names.set(participant, name);
+      this.changed();
+    } catch {
+      // the next newcomer is another chance
+    } finally {
+      this.asksForNames = false;
+    }
   }
 
   current(): EngineState {
@@ -136,6 +162,7 @@ export class RemoteSession extends MarketView {
   async follow(signal: AbortSignal): Promise<void> {
     let pause = 0;
     if (this.compareWith === undefined) await this.beginWithState(signal);
+    void this.askForNames();
     while (!signal.aborted && !this.stopped) {
       try {
         // 0 is never right, because we are there: the first answer after a lost connection comes at once.
@@ -253,8 +280,11 @@ export class RemoteSession extends MarketView {
   /** Apply what the server sent. */
   private take(r: LogReply): void {
     if (this.stopped) return;
+    let isNew = false; // has somebody come whose name the operator does not know yet?
     const done = this.copy.absorb(r, (event, outputs) => {
-      this.record(event, outputs, this.sender(event));
+      const sender = this.sender(event);
+      this.record(event, outputs, sender);
+      isNew ||= looksLikePseudonym(sender) && !this.names.has(sender);
       // Nobody else can have this ref before our command is in the log, so the first event with it is ours.
       if (event.ref !== undefined && event.ref === this.waitsFor?.ref) this.waitsFor.found(event.seq);
     });
@@ -262,6 +292,7 @@ export class RemoteSession extends MarketView {
     this.behind = Math.max(0, r.last - this.copy.position().after);
     if (this.copy.checked() > this.hashedAt && r.check !== undefined) this.hashIs((this.hashedAt = this.copy.checked()), r.check.stateHash);
     if (!done.ok) this.stop(done.error, this.copy.position().after + 1);
+    if (isNew) void this.askForNames();
     this.changed();
   }
 

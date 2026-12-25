@@ -111,6 +111,19 @@ export abstract class MarketView {
   abstract readonly shared: boolean;
   /** Is this the operator? Only he can change the phase, halt the market and cancel the orders of somebody else. */
   abstract readonly isOperator: boolean;
+  /**
+   * The name of whoever is in the log as `participant`, if this page may know it: on a server there are pseudonyms in the log (D91), a trader
+   * knows only his own name, and the operator knows all.
+   */
+  nameOf(_participant: string): string | undefined {
+    return undefined;
+  }
+  /** A trader as the page shows him. */
+  label(participant: string): string {
+    const name = this.nameOf(participant);
+    return name === undefined || name === participant ? participant : `${participant} (${name})`;
+  }
+
   /** The last events. */
   readonly history: HistoryEntry[] = [];
   /** At most one command is on its way at a time. Without a server there never is one. */

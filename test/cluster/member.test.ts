@@ -65,13 +65,13 @@ describe("an order", () => {
   it("whose sender was new keeps his claim to the name on every machine (B41)", () => {
     const [one, two, last] = three();
     const joined = one.desk.join("Asha", undefined);
-    const token = joined.ok ? joined.value.token : "";
-    one.order("Asha", buy(100, 5, { ref: "a" }));
+    const { token, participant } = joined.ok ? joined.value : { token: "", participant: "" };
+    one.order(participant, buy(100, 5, { ref: "a" }));
     two.follow(one);
     last.follow(one);
-    for (const m of [one, two, last]) expect(m.ledger.market.who(token), `machine ${m.nr}`).toBe("Asha");
+    for (const m of [one, two, last]) expect([m.ledger.market.who(token), m.ledger.market.pseudonyms()], `machine ${m.nr}`).toEqual([participant, [{ participant, name: "Asha" }]]);
     two.restart();
-    expect(two.ledger.market.who(token)).toBe("Asha");
+    expect([two.ledger.market.who(token), two.ledger.market.pseudonyms()]).toEqual([participant, [{ participant, name: "Asha" }]]);
     expect(two.ledger.market.join("asha", undefined)).toMatchObject({ ok: false, why: "taken" });
     let revoked: unknown;
     one.desk.revoke("Asha" as never, (a) => (revoked = a));
@@ -83,6 +83,29 @@ describe("an order", () => {
 });
 
 describe("a name", () => {
+  it("stands on every machine only in names.key and in the journal, also on an empty one that takes the place of another; in the log is the pseudonym (D91)", () => {
+    const [one, two, last] = three(2); // so that the leader has cut its journal when the empty machine comes
+    const joined = one.desk.join("Asha", undefined);
+    const { participant, token } = joined.ok ? joined.value : { participant: "", token: "" };
+    for (let k = 0; k < 9; k++) {
+      one.order(participant, buy(100, 1, { ref: `r${k}` }));
+      for (const m of [two, last]) m.follow(one);
+    }
+    two.replace();
+    two.hear(one, last);
+    two.follow(one);
+    for (const m of [one, two, last]) {
+      const files = m.fs.list(M).filter((name) => (m.fs.read(`${M}/${name}`) as string).includes("Asha"));
+      expect(files.filter((name) => name !== "names.key" && !name.startsWith("journal")), `machine ${m.nr}`).toEqual([]);
+      expect([files.includes("names.key"), m.events().length, m.events().filter((l) => l.includes(`"participant":"${participant}"`)).length]).toEqual([true, 10, 9]);
+      expect([m.ledger.market.pseudonyms(), m.ledger.market.who(token)]).toEqual([[{ participant, name: "Asha" }], participant]);
+    }
+    // The empty machine can lead, and has as much room for names as the others: Asha counts there once, not once more for her pseudonym.
+    let free = 0;
+    while (two.ledger.market.join(`T${free}`, undefined).ok) free++;
+    expect(free).toBe(996);
+  });
+
   it("whose claim is in the file is taken on every machine, also if it was in no command yet", () => {
     const [one, two] = three();
     const joined = one.desk.join("Asha", undefined);

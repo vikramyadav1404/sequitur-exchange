@@ -64,9 +64,9 @@ export async function cluster() {
 }
 export type Running = ReturnType<Awaited<ReturnType<typeof cluster>>["start"]>;
 
-/** Asha's token, and what she needs to send commands. */
+/** What stands in the log for Asha (D91), and what she needs to send commands. */
 export const signIn = async (m: Running) => {
   const joined = await m.runner.desk.join("Asha", undefined);
   if (!joined.ok) throw new Error(joined.error);
-  return { token: joined.value.token, operator: false };
+  return { asha: joined.value.participant as ParticipantId, proof: { token: joined.value.token, operator: false } };
 };

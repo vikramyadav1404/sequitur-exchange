@@ -6,7 +6,7 @@ import { HOUSE, UNUSED_NAME_MS, type Market } from "../../src/server/market.js";
 import { KEY_NAME, Names, OLD_TOKENS_MS, RETURN_MS, TOKEN_MS } from "../../src/server/names.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import type { ParticipantId } from "../../src/domain/types.js";
-import { buy, DIR, join, ManualClock, openMarket } from "../support/server.js";
+import { buy, DIR, inLog, join, ManualClock, nameBy, openMarket } from "../support/server.js";
 
 const ASHA = "Asha" as ParticipantId;
 const why = (a: { ok: boolean }) => ("why" in a ? a.why : "ok");
@@ -24,14 +24,14 @@ describe("a token", () => {
     const m = openMarket(undefined, clock);
     const { token } = join(m, "Asha");
     clock.ms += TOKEN_MS - 1;
-    expect(m.who(token)).toBe("Asha");
+    expect(nameBy(m, token)).toBe("Asha");
     clock.ms += 1;
-    expect(m.who(token)).toBeUndefined();
+    expect(nameBy(m, token)).toBeUndefined();
     const again = m.join("Asha", token);
-    expect(again.ok && m.who(again.value.token)).toBe("Asha");
+    expect(again.ok && nameBy(m, again.value.token)).toBe("Asha");
     clock.ms += RETURN_MS - TOKEN_MS;
     expect([why(m.join("Asha", token)), m.isBack("Asha", token)]).toEqual(["ok", false]); // nobody has used the name since: it is taken anew
-    expect(m.who(token)).toBeUndefined();
+    expect(nameBy(m, token)).toBeUndefined();
   });
 
   it("can't come from the future, except for a clock that was set back a little", () => {
@@ -39,21 +39,21 @@ describe("a token", () => {
     const m = openMarket(undefined, clock);
     const { token } = join(m, "Asha");
     clock.ms -= 60_000;
-    expect(m.who(token)).toBe("Asha");
+    expect(nameBy(m, token)).toBe("Asha");
     clock.ms -= 3_600_000;
-    expect(m.who(token)).toBeUndefined();
+    expect(nameBy(m, token)).toBeUndefined();
   });
 
   it("no part of it can be changed, and nothing else that this server signs can be used as one", () => {
     const names = new Names("key", { now: () => 5_000 });
     const token = names.token(ASHA);
-    const [name, claim, made, proof] = token.split(".") as [string, string, string, string];
+    const [name, id, claim, made, proof] = token.split(".") as [string, string, string, string, string];
     const ravi = Buffer.from("Ravi").toString("base64url");
     const later = (9_999_999_999).toString(36);
-    for (const bad of [`${ravi}.${claim}.${made}.${proof}`, `${name}.1.${made}.${proof}`, `${name}.${claim}.${later}.${proof}`, `${name}.${claim}.${proof}`, `${name}.${proof}`, `${token}.`, `${token}=`, `.${token}`, ` ${token}`, token.toLowerCase(), "", "....", "a".repeat(5_000)]) {
+    for (const bad of [`${ravi}.${id}.${claim}.${made}.${proof}`, `${name}.T-00000000.${claim}.${made}.${proof}`, `${name}.${id}.1.${made}.${proof}`, `${name}.${id}.${claim}.${later}.${proof}`, `${name}.${claim}.${made}.${proof}`, `${name}.${id}.${claim}.${proof}`, `${name}.${proof}`, `${token}.`, `${token}=`, `.${token}`, ` ${token}`, token.toLowerCase(), "", "....", "a".repeat(5_000)]) {
       expect(names.owner(bad), bad).toBeUndefined();
     }
-    expect(names.owner(token)).toBe("Asha");
+    expect(names.owner(token)).toBe(id);
     // The proof of an old token is an HMAC of any name that somebody chose. It must not be the proof of a new token.
     const text = token.slice(0, token.lastIndexOf("."));
     expect(names.owner(`${text}.${createHmac("sha256", "key").update(text).digest("base64url")}`)).toBeUndefined();
@@ -65,7 +65,7 @@ describe("a token", () => {
     const names = new Names("key", { now: () => 1_000_000 });
     const m = openMarket(fs);
     for (const name of [HOUSE.maker, HOUSE.taker, "legacy" as ParticipantId]) {
-      for (const token of [names.token(name), oldToken(name)]) expect([m.who(token), m.isBack(name, token), why(m.join(name, token))], name).toEqual([undefined, false, "taken"]);
+      for (const token of [names.token(name), oldToken(name)]) expect([nameBy(m, token), m.isBack(name, token), why(m.join(name, token))], name).toEqual([undefined, false, "taken"]);
       expect(why(m.revoke(name))).toBe("bad request");
     }
   });
@@ -78,11 +78,11 @@ describe("a name", () => {
     const fs = new MemoryFileSystem();
     const { token } = join(openMarket(fs), "Asha");
     const m = restart(fs);
-    expect(m.who(token)).toBe("Asha"); // she is back before anybody has asked for the name
+    expect(nameBy(m, token)).toBe("Asha"); // she is back before anybody has asked for the name
     expect(why(m.join("Asha", undefined))).toBe("taken");
-    expect(m.submit(ASHA, buy(90, 1)).ok).toBe(true);
+    expect(m.submit(inLog(m, "Asha"), buy(90, 1)).ok).toBe(true);
     const later = restart(fs);
-    expect([why(later.join("asha", undefined)), later.who(token)]).toEqual(["taken", "Asha"]);
+    expect([why(later.join("asha", undefined)), nameBy(later, token)]).toEqual(["taken", "Asha"]);
   });
 
   it("without a command in the log it is free after a restart; whoever takes it then has it alone (B31)", () => {
@@ -91,10 +91,10 @@ describe("a name", () => {
     const m = restart(fs);
     const second = join(m, "Asha").token;
     expect(second).not.toBe(first);
-    expect([m.who(first), m.isBack("Asha", first), m.who(second)]).toEqual([undefined, false, "Asha"]);
-    m.submit(ASHA, buy(90, 1));
+    expect([nameBy(m, first), m.isBack("Asha", first), nameBy(m, second)]).toEqual([undefined, false, "Asha"]);
+    m.submit(inLog(m, "Asha"), buy(90, 1));
     const later = restart(fs);
-    expect([later.who(first), later.who(second)]).toEqual([undefined, "Asha"]);
+    expect([nameBy(later, first), nameBy(later, second)]).toEqual([undefined, "Asha"]);
   });
 
   it("that is not used for an hour, and never was in a command, can be taken by somebody else", () => {
@@ -102,7 +102,7 @@ describe("a name", () => {
     const m = openMarket(undefined, clock);
     const asha = join(m, "Asha").token;
     const ravi = join(m, "Ravi").token;
-    m.submit("Ravi" as ParticipantId, buy(90, 1));
+    m.submit(inLog(m, "Ravi"), buy(90, 1));
     clock.ms += UNUSED_NAME_MS - 1;
     expect(why(m.join("ASHA", undefined))).toBe("taken");
     clock.ms += 1;
@@ -120,23 +120,23 @@ describe("a name", () => {
     clock.ms += UNUSED_NAME_MS;
     const { who, token } = join(m, "Asha");
     m.submit(who, buy(90, 1));
-    expect([m.who(token), why(m.join("T0", undefined))]).toEqual(["Asha", "ok"]);
+    expect([nameBy(m, token), why(m.join("T0", undefined))]).toEqual(["Asha", "ok"]);
   });
 
   it("can be cleared of all tokens that are around, by its owner or by the operator, and that lasts", () => {
     const fs = new MemoryFileSystem();
     const m = openMarket(fs);
     const stolen = join(m, "Asha").token;
-    m.submit(ASHA, buy(90, 1));
+    m.submit(inLog(m, "Asha"), buy(90, 1));
     const r = m.revoke(ASHA);
     const token = r.ok ? r.value.token : "";
-    expect([m.who(stolen), m.isBack("Asha", stolen), m.who(token)]).toEqual([undefined, false, "Asha"]);
+    expect([nameBy(m, stolen), m.isBack("Asha", stolen), nameBy(m, token)]).toEqual([undefined, false, "Asha"]);
     const later = restart(fs);
-    expect([later.who(stolen), later.who(token), why(later.join("Asha", stolen))]).toEqual([undefined, "Asha", "taken"]);
+    expect([nameBy(later, stolen), nameBy(later, token), why(later.join("Asha", stolen))]).toEqual([undefined, "Asha", "taken"]);
     expect(why(later.revoke("Nobody" as ParticipantId))).toBe("bad request");
     // The operator writes it in another way: it is still the trader whose orders are in the book.
     const given = later.revoke("ASHA" as ParticipantId);
-    expect(given.ok && [given.value.participant, later.who(given.value.token)]).toEqual(["Asha", "Asha"]);
+    expect(given.ok && [given.value.name, nameBy(later, given.value.token)]).toEqual(["Asha", "Asha"]);
     for (const name of [HOUSE.maker.toUpperCase(), "LEGACY"]) expect(why(later.revoke(name as ParticipantId))).toBe("bad request");
   });
 });
@@ -155,13 +155,13 @@ describe("the key file", () => {
     const clock = new ManualClock();
     const fs = older(clock);
     const token = oldToken("Asha");
-    expect(openMarket(fs, clock).who(token)).toBe("Asha");
+    expect(nameBy(openMarket(fs, clock), token)).toBe("Asha");
     clock.ms += OLD_TOKENS_MS - 1;
     const m = openMarket(fs, clock);
     const r = m.join("Asha", token);
-    expect([m.who(token), r.ok && m.who(r.value.token)]).toEqual(["Asha", "Asha"]);
+    expect([nameBy(m, token), r.ok && nameBy(m, r.value.token)]).toEqual(["Asha", "Asha"]);
     clock.ms += 1;
-    expect([m.who(token), openMarket(fs, clock).who(token), r.ok && m.isBack("Asha", r.value.token)]).toEqual([undefined, undefined, true]);
+    expect([nameBy(m, token), nameBy(openMarket(fs, clock), token), r.ok && m.isBack("Asha", r.value.token)]).toEqual([undefined, undefined, true]);
     expect(why(m.join("Asha", token))).toBe("taken");
   });
 
@@ -173,7 +173,7 @@ describe("the key file", () => {
     const r = m.revoke(ASHA); // now her claim is in the file, although she has never sent a command
     const first = r.ok ? r.value.token : "";
     const again = openMarket(fs, clock);
-    expect(again.who(first)).toBe("Asha");
+    expect(nameBy(again, first)).toBe("Asha");
     for (const market of [again, openMarket(fs, clock)]) {
       clock.ms += UNUSED_NAME_MS;
       const token = join(market, "Asha").token; // nobody has used the name for an hour
@@ -186,18 +186,18 @@ describe("the key file", () => {
     const fs = new MemoryFileSystem();
     const m = openMarket(fs);
     const { token } = join(m, "Asha");
-    m.submit(ASHA, buy(90, 1));
+    m.submit(inLog(m, "Asha"), buy(90, 1));
     fs.append(`${DIR}/${KEY_NAME}`, '\n{"name":"Asha"}\n{"claim":5}\nnull\n{"name":7,"claim":5}\n{"name":"Asha","claim":"5"}\n{"name":"As');
-    expect(openMarket(fs).who(token)).toBe("Asha");
+    expect(nameBy(openMarket(fs), token)).toBe("Asha");
   });
 
   it("a new market takes no tokens of the old kind at all", () => {
     const fs = new MemoryFileSystem();
     const m = openMarket(fs);
     join(m, "Asha");
-    m.submit(ASHA, buy(90, 1));
+    m.submit(inLog(m, "Asha"), buy(90, 1));
     m.submit(HOUSE.maker, buy(80, 1)); // its orders have no claim, but they are not from an older version either
-    for (const market of [m, openMarket(fs)] as Market[]) for (const name of ["Asha", "Ravi"]) expect(market.who(oldToken(name))).toBeUndefined();
+    for (const market of [m, openMarket(fs)] as Market[]) for (const name of ["Asha", "Ravi"]) expect(nameBy(market, oldToken(name))).toBeUndefined();
     expect(keyFile(fs)).not.toContain("oldTokensUntil");
   });
 
@@ -219,15 +219,15 @@ describe("the key file", () => {
         const m = openMarket(fs);
         const first = join(m, "Asha").token;
         fs.left = steps;
-        if (steps < 4) expect(() => m.submit(ASHA, buy(90, 1))).toThrow("power cut");
-        else m.submit(ASHA, buy(90, 1));
+        if (steps < 4) expect(() => m.submit(inLog(m, "Asha"), buy(90, 1))).toThrow("power cut");
+        else m.submit(inLog(m, "Asha"), buy(90, 1));
         fs.left = Infinity;
         fs.crash((_, unsynced) => Math.min(torn, unsynced));
         const after = openMarket(fs);
         const second = after.join("Asha", undefined);
-        const inLog = after.last() === 2;
+        const isInLog = after.last() === 2;
         // Either her command got there, and the name is hers; or it did not, and then only the new owner has it.
-        expect([second.ok, after.who(first), second.ok && after.who(second.value.token)], `${steps} steps, ${torn} characters`).toEqual(inLog ? [false, "Asha", false] : [true, undefined, "Asha"]);
+        expect([second.ok, nameBy(after, first), second.ok && nameBy(after, second.value.token)], `${steps} steps, ${torn} characters`).toEqual(isInLog ? [false, "Asha", false] : [true, undefined, "Asha"]);
       }
     }
   });
@@ -244,10 +244,10 @@ describe("the key file", () => {
     const m = openMarket(fs);
     for (let i = 0; i < 5; i++) {
       const r = m.join("Asha", i === 0 ? undefined : m.join("Asha", undefined).ok);
-      if (r.ok) m.submit(ASHA, buy(90 + i, 1));
-      m.submit(ASHA, buy(80 + i, 1));
+      if (r.ok) m.submit(inLog(m, "Asha"), buy(90 + i, 1));
+      m.submit(inLog(m, "Asha"), buy(80 + i, 1));
     }
     expect(keyFile(fs).split("\n")).toHaveLength(2);
-    expect(JSON.parse(keyFile(fs).split("\n")[1] as string)).toEqual({ name: "Asha", claim: expect.any(Number) });
+    expect(JSON.parse(keyFile(fs).split("\n")[1] as string)).toEqual({ name: "Asha", claim: expect.any(Number), pseudonym: inLog(m, "Asha") });
   });
 });

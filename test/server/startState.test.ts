@@ -71,7 +71,7 @@ describe("a state to begin with", () => {
     const { who: ravi } = join(m, "Ravi");
     for (const [who, body] of [[asha, buy(90, 5)], [ravi, sell(90, 2)], [ravi, buy(80, 1)], [asha, { type: "Cancel", orderId: 3 }], [ravi, { type: "Cancel", orderId: 3 }]] as const) m.submit(who, body);
     const { book } = begin(m).current();
-    expect([1, 2, 3, 4].map((id) => book.ownerOf(id as OrderId))).toEqual(["Asha", NOT_TOLD, NOT_TOLD, undefined]);
+    expect([1, 2, 3, 4].map((id) => book.ownerOf(id as OrderId))).toEqual([asha, NOT_TOLD, NOT_TOLD, undefined]);
     expect(m.startState().ids).toEqual([0, 3]);
     expect(JSON.stringify(m.startState())).not.toContain("trader"); // nothing about anybody who has no order and no position
   });

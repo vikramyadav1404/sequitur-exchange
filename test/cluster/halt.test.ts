@@ -7,7 +7,7 @@ import type { Output, ParticipantId } from "../../src/domain/types.js";
 import { Replica } from "../../src/server/replica.js";
 import type { LogReply } from "../../src/server/protocol.js";
 import { stateHash } from "../../src/replay/replay.js";
-import { asha, cluster, signIn } from "../support/cluster.js";
+import { cluster, signIn } from "../support/cluster.js";
 import { M, three, type Machine } from "../support/machines.js";
 import { buy, sell } from "../support/server.js";
 
@@ -167,7 +167,7 @@ describe("with real connections", () => {
   it("the operator halts and empties the market at a machine that does not lead, and hears there what was done; a trader can't", async () => {
     const { three: start, errors } = await cluster();
     const [one, two, last] = await start();
-    const proof = await signIn(two);
+    const { asha, proof } = await signIn(two);
     const operator = { ...proof, operator: true };
     for (const k of [1, 2]) expect(await two.runner.desk.submit(asha, buy(100, k), proof)).toEqual(good(k + 1));
     for (const body of [HALT, EVERYBODYS]) expect(await last.runner.desk.submit(asha, body, proof)).toMatchObject({ ok: false, why: "not allowed" });
@@ -176,19 +176,19 @@ describe("with real connections", () => {
     expect(await two.runner.desk.submit(asha, EVERYBODYS, operator)).toEqual(good(6));
     expect(two.market.answerTo(6)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: 1 }, { type: "Cancelled", orderId: 2, remainingQty: 2 }, { type: "AllCancelled", orders: 2 }]);
     await expect.poll(() => [one, two, last].map((m) => [m.market.last(), m.market.haltedAt(), stateHash(m.market.stateNow())]), { timeout: 5_000 }).toEqual(Array.from({ length: 3 }, () => [6, 4, stateHash(one.market.stateNow())]));
-    expect(await last.runner.desk.submit("Asha" as ParticipantId, EVERYBODYS, operator)).toEqual(good(6)); // the same one again, at another machine
+    expect(await last.runner.desk.submit(asha, EVERYBODYS, operator)).toEqual(good(6)); // the same one again, at another machine
     expect(errors).toEqual([]);
   });
 
   it("two operators at two machines at the same moment: each command has one place, the same everywhere, and every order is cancelled once", async () => {
     const { three: start, errors } = await cluster();
     const [one, two, last] = await start();
-    const proof = await signIn(two);
+    const { asha, proof } = await signIn(two);
     for (let k = 1; k <= 9; k++) expect(await two.runner.desk.submit(asha, buy(90 + k, k), proof)).toEqual(good(k + 1));
     const olga = await last.runner.desk.join("Olga", undefined);
     if (!olga.ok) throw new Error(olga.error);
     const here = (body: object) => two.runner.desk.submit(asha, body, { ...proof, operator: true });
-    const there = (body: object) => last.runner.desk.submit("Olga" as ParticipantId, body, { token: olga.value.token, operator: true });
+    const there = (body: object) => last.runner.desk.submit(olga.value.participant as ParticipantId, body, { token: olga.value.token, operator: true });
     const sent = await Promise.all([here({ ...HALT, ref: "h1" }), there({ ...HALT, ref: "h2" }), here({ ...EVERYBODYS, ref: "e1" }), there({ ...EVERYBODYS, ref: "e2" }), there({ ...EVERYBODYS, ref: "e1" })]);
     const [h1, h2, e1, e2, again] = sent.map((a) => (a.ok ? a.value : 0)) as [number, number, number, number, number];
     expect([h1, h2, e1, e2].sort((a, b) => a - b)).toEqual([11, 12, 13, 14]);
