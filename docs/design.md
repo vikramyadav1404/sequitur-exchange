@@ -8,7 +8,7 @@
   returns a `Result`, so a float, zero or negative quantity can't get into the domain.
 - `Command = NewLimit (optionally postOnly) | NewMarket | NewIOC | NewFOK | Cancel | Amend`, and the
   engine also takes the control commands `ConfigSet` (risk config), `PhaseChange`, `Halt`, `Resume` and
-  `OperatorCancel`, and a participant's `CancelAll` (D88).
+  `OperatorCancel`, a participant's `CancelAll` (D88), `Disable` and `Enable` (D92).
   `Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced | PhaseChanged |
   PhaseChangeRejected | Uncrossed | Halted | Resumed | AllCancelled | CancelAllRejected`.
   New-order commands carry a `participant` (D19); `Accepted` and `Rejected` carry the `orderId` of
@@ -92,12 +92,13 @@ the replay property test (and the purity scan) would fail.
 
 ## 3. Replay and hashing
 
-- Canonical state (hash format v6, D88):
+- Canonical state (hash format v7, D92):
   `{"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],"risk":{...},"phase":[...]}`
   - arrays only, fixed key order, bids/asks best -> worst, orders FIFO, used ids sorted, a resting
   post-only order marked. From the first amend on that names a whole order there is also `"filled":[[id,lots],...]`:
   then what an order has filled decides about later events. Without such an amend the text is the one of format v4.
-  As long as the market is halted `"halted":N` is the last key, the event that has halted it. Without a halt the text is the one of format v5.
+  As long as the market is halted there is `"halted":N` behind that, the event that has halted it (v6), and as long as somebody is disabled `"disabled":[[participant,N],...]` is the last key (v7). Without
+  them the text is the one of format v5.
   The exact form is the contract comment at the top of `src/replay/replay.ts`.
   Each time state was added (participant v2 D23, risk v3 D34, phase v4 D44) the old checkpoint file
   was kept as `examples/sample.checkpoints.vN.ndjson` and the current one regenerated with the CLI. Formats v5
@@ -142,8 +143,9 @@ the replay property test (and the purity scan) would fail.
    and the phase becomes Closed; the event is then handled as Closed (D42). In a halted market it waits (D88).
 3. Control commands: `ConfigSet` replaces the risk config (D33); `PhaseChange` follows a fixed
    transition table and is rejected otherwise (D42); `Halt` and `Resume` set and end the halt, a flag that lies on
-   top of the phase; `OperatorCancel` takes orders out of the book in every phase (D88).
-4. Order commands. In a halted market only cancels go on to the next line, everything else is rejected (D88). By phase: Continuous -> risk gate (D32), then the book; PreOpen / Closed -> only
+   top of the phase; `OperatorCancel` takes orders out of the book in every phase (D88); `Disable` does that, too, and puts the participant on
+   the list of those who get no order in (D92).
+4. Order commands. In a halted market only cancels go on to the next line, everything else is rejected (D88), and so is every new order of somebody who is disabled (D92). By phase: Continuous -> risk gate (D32), then the book; PreOpen / Closed -> only
    cancels; ClosingAuction -> the auction rules (orders rest without matching, D43).
 5. After the book: the risk state takes the fills (positions, last trade price).
 

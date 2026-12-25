@@ -98,6 +98,7 @@ describe("the plain market", { timeout: 3_600_000 }, () => {
       mustAgree(randomCommands(seed, EVENTS, true, true), `randomCommands(${seed}, ${EVENTS}, true, true)`);
       const commands = haltMix(seed, EVENTS);
       mustAgree(commands, `haltMix(${seed}, ${EVENTS})`);
+      mustAgree(haltMix(seed, EVENTS, true), `haltMix(${seed}, ${EVENTS}, true)`); // with disabled traders (D92)
       let state = initialState();
       commands.forEach((command, i) => {
         const { phase, haltedAt } = state;

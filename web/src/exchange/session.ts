@@ -29,6 +29,7 @@ import {
   type EngineCommand,
   type OrderId,
   type Output,
+  type ParticipantId,
   type PhaseName,
   type StpMode,
   type Result,
@@ -234,6 +235,19 @@ export abstract class MarketView {
   /** The event that has halted the market (D88); 0 if it is not halted. */
   haltedAt(): number {
     return this.current().haltedAt;
+  }
+
+  /** The event that has disabled this trader (D92); undefined if he is not disabled. */
+  disabledSince(participant: string): number | undefined {
+    return this.current().disabled.get(participant as ParticipantId);
+  }
+  /** Everybody whom this page knows: who has ever sent an order, who is disabled, and on a server whoever has a name that the operator sees. */
+  everybody(): string[] {
+    const { book, disabled } = this.current();
+    return [...new Set<string>([...book.participants(), ...disabled.keys(), ...this.named()])].filter((who) => who !== "").sort();
+  }
+  protected named(): Iterable<string> {
+    return [];
   }
 
   /** Everybody who has open orders, and how many. */
@@ -444,6 +458,8 @@ export function describeCommand(c: EngineCommand): string {
     case "Resume":
     case "CancelAll":
     case "OperatorCancel":
+    case "Disable":
+    case "Enable":
       return describeStop(c);
   }
 }
@@ -503,6 +519,8 @@ export function describeOutput(o: Output): string {
     case "Resumed":
     case "AllCancelled":
     case "CancelAllRejected":
+    case "Disabled":
+    case "Enabled":
       return describeStopped(o);
   }
 }

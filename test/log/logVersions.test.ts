@@ -10,7 +10,7 @@ import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { checkCommands, commandsArb, engineCommandsArb } from "../gen/commands.js";
-import { amend, amendWhole, buy, cancel, cancelAll, cancelEverybody, fokSell, halt, marketSell, must, operatorCancels, postBuy, resume, who, withStp } from "../support/builders.js";
+import { amend, amendWhole, buy, cancel, cancelAll, cancelEverybody, disable, enable, fokSell, halt, marketSell, must, operatorCancels, postBuy, resume, who, withStp } from "../support/builders.js";
 import { ref, type EngineCommand } from "../../src/domain/types.js";
 
 const readCheckpoints = (path: string): Checkpoint[] =>
@@ -203,6 +203,22 @@ describe("Amend and stp in the log (D29, D30)", () => {
         "line 6: command: unexpected field(s): stp",
       ]
     `);
+  });
+});
+
+describe("disabled traders in the log (D92)", () => {
+  it("each command has a type of its own and says whom it is about; anything else is refused, and all of it in v1", () => {
+    const cmds = [disable("alice"), enable("alice")];
+    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    expect(lines.map((l) => l.replace(/,"crc":"\w+"/, ""))).toEqual(['{"v":3,"seq":1,"ts":0,"command":{"type":"Disable","participant":"alice"}}', '{"v":3,"seq":2,"ts":0,"command":{"type":"Enable","participant":"alice"}}']);
+    const back = parseLog(`${lines.join("\n")}\n`);
+    expect(back.ok && back.value.map((e) => e.command)).toEqual(cmds);
+    const wrong = ['{"type":"Disable"}', '{"type":"Enable","everybody":true}', '{"type":"Disable","participant":"a","since":3}', '{"type":"Disable","participant":7}', '{"type":"disable","participant":"a"}'].map((c, i) => `{"v":2,"seq":${i + 1},"ts":0,"command":${c}}`);
+    const r = parseLog(`${[...wrong, '{"seq":6,"ts":0,"command":{"type":"Disable","participant":"a"}}'].join("\n")}\n`);
+    expect(r.ok ? [] : r.error).toEqual([
+      "line 1: command: missing field(s): participant", "line 2: command: unexpected field(s): everybody", "line 3: command: unexpected field(s): since",
+      "line 4: command: participant must be a string", 'line 5: command: unknown type "disable"', 'line 6: command: unknown type "Disable"',
+    ]);
   });
 });
 

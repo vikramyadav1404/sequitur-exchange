@@ -66,6 +66,10 @@ describe("the short way of recovery", () => {
     for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 1000]) expectSame(market(seed, 60, every, true, haltMix), `haltMix, seed ${seed}, every ${every}`);
   });
 
+  it("the same where traders are disabled and come back (D92)", () => {
+    for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 1000]) expectSame(market(seed, 60, every, true, (s, n) => haltMix(s, n, true)), `haltMix with disabled traders, seed ${seed}, every ${every}`);
+  });
+
   it("ends like the long way for a log with a flipped bit, a missing or doubled record, or a changed one with a right checksum (fixed seeds)", () => {
     const rand = new Rand(5);
     let refused = 0;

@@ -103,6 +103,21 @@ describe("markets that are halted", () => {
   });
 });
 
+describe("markets in which traders are disabled (D92)", () => {
+  it("are the ones of before with two commands more, and an engine that lets somebody in who is disabled is found with a short list of commands", () => {
+    const mixes = seeds.slice(0, 20).map((seed) => haltMix(seed, 200, true));
+    const count = (type: string) => mixes.flat().filter((c) => c.type === type).length / mixes.length;
+    expect([count("Disable") > 4, count("Enable") > 4, count("NewLimit") > 40]).toEqual([true, true, true]);
+    expect(checkHalts(3, 60, canonicalReplay, true)).toBeUndefined();
+    for (const [right, wrong, least] of [[/"reason":"trader disabled"/g, '"reason":"wrong phase"', 2], [/("type":"Disabled","since":)\d+/g, "$10", 1], [/,"disabled":\[\[/g, ',"disabled":[[1,', 1]] as const) {
+      const other = (text: string, every: number) => canonicalReplay(text, every).replace(right, wrong);
+      const found = seeds.slice(0, 20).flatMap((seed) => checkHalts(seed, 60, other, true) ?? []);
+      expect(found.length, String(right)).toBeGreaterThan(5);
+      expect(Math.min(...found.map((r) => r.commands?.length ?? Infinity)), String(right)).toBe(least);
+    }
+  });
+});
+
 describe("random logs", () => {
   it("the same seed gives the same log, another seed another one", () => {
     const logs = allLogs();

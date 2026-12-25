@@ -99,11 +99,11 @@ describe("client rebuilds the book from the feed only (property)", () => {
 
   it("the same for both feeds in markets with auctions, halts and mass cancels, where one event can empty many levels (D88)", () => {
     let largest = 0;
-    for (let seed = 1; seed <= 40; seed++) {
+    for (let seed = 1; seed <= 60; seed++) {
       const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
       const [l2, l3] = [new FeedPublisher(), new L3Publisher()];
       const [levels, orders] = [new MarketDataClient(), new L3Client()];
-      for (const command of haltMix(seed, 200)) {
+      for (const command of haltMix(seed, 200, seed > 20)) { // from there on also with disabled traders (D92)
         const before = ex.current().book.snapshot();
         const { event, outputs } = ex.submit(command);
         const after = ex.current().book.snapshot();

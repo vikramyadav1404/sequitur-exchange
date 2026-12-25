@@ -25,6 +25,7 @@ describe("restarts", { timeout: 3_600_000 }, () => {
     ["change no answer and no state, whenever they come and whatever the newest snapshot is", marketMix],
     ["the same in a market where orders are changed while they are filled (D87)", amendMix],
     ["the same in a market that is halted in every phase, and where orders are cancelled all at once (D88)", haltMix],
+    ["the same in a market in which traders are disabled and come back (D92)", (seed: number, n: number) => haltMix(seed, n, true)],
   ] as const)("%s", (_name, make) => {
     const from = new Set<string>();
     for (let seed = 1; seed <= LOGS; seed++) {

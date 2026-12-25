@@ -72,7 +72,7 @@ minutes in a market with a long log and many resting orders. It writes a new sna
 ### Going back to an older version
 
 An older version opens a market of a newer one as long as there is nothing in the log that it does not know. The first event that it can't read stops it: it says that a newer version has written it, and
-changes no file. The amend by the whole quantity (D87), a halt, and the cancel of all orders (D88) are such events. So make a copy of the folder before an update, if you may want to go back. The copy is worth as much as it was at that moment: the
+changes no file. The amend by the whole quantity (D87), a halt, the cancel of all orders (D88), and a disabled trader (D92) are such events. So make a copy of the folder before an update, if you may want to go back. The copy is worth as much as it was at that moment: the
 orders that came later are not in it.
 
 ## One program per market

@@ -1,7 +1,7 @@
-# Stopping a market: the halt, and cancelling all orders at once
+# Stopping a market: the halt, cancelling all orders at once, and putting a trader out
 
-For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88 and D89 in
-[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H62 in [SPEC.md](../SPEC.md).
+For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88, D89 and D92 in
+[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H81 in [SPEC.md](../SPEC.md).
 
 ## The commands
 
@@ -12,6 +12,8 @@ For the operator of a server (`npm run serve`), and for a trader who wants all o
 | `{"type":"CancelAll"}` | every trader | cancels all open orders of whoever sends it |
 | `{"type":"OperatorCancel","participant":"T-7K2M9QX4"}` | the operator | cancels all open orders of this trader. It is his pseudonym, as in the log (D91); with a name the answer says which one it is |
 | `{"type":"OperatorCancel","everybody":true}` | the operator | cancels all open orders of the market |
+| `{"type":"Disable","participant":"T-7K2M9QX4"}` | the operator | cancels all open orders of this trader, and takes no new one from him any more |
+| `{"type":"Enable","participant":"T-7K2M9QX4"}` | the operator | he may trade again. His old orders do not come back |
 
 A trade that has taken place stays, and so do the positions and everything that is in the log. Of an order that is partly filled only the rest is cancelled.
 
@@ -20,7 +22,7 @@ Which orders a cancel is about, in each phase:
 | | Pre-open, Continuous, Closed | Auction, order input | Auction, no cancel and random close |
 |---|---|---|---|
 | `CancelAll` | all orders of its sender in the book | his limit orders, and his at-auction orders that wait for the end | none: he can't cancel anything there |
-| `OperatorCancel` with a participant | all orders of this one in the book | his limit orders and his at-auction orders | the same |
+| `OperatorCancel` with a participant, `Disable` | all orders of this one in the book | his limit orders and his at-auction orders | the same |
 | `OperatorCancel` with `everybody` | all orders in the book | all limit orders and all at-auction orders | the same |
 
 It makes no difference if an order came before the auction or during it. A cancel is about what is open at its place in the log, and not about what its sender saw: an order that got in just before it is
@@ -35,16 +37,21 @@ Whoever has a page open sees at once that the market is halted.
 **Something is wrong with the market.** Halt it first: that is one click, it hurts nobody, and it can be taken back. Then there is time to look. The orders stay where they are, and their owners can
 cancel them. If they all have to go: "Cancel all orders of everybody". Change what has to be changed (the limits, the phase), and then "Resume trading".
 
-**One trader's program runs wild.** In this order: take his tokens back, so that nothing more can come from him, and then cancel his orders. The others go on.
+**One trader's program runs wild.** Disable him: on the page "Disable" in the panel "Stop trading", or with a script. It is one command. His orders are gone, whatever he goes on sending is refused, and the others go on.
 
 ```bash
-ASHA=$(curl -s "$URL/api/revoke" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"name":"Asha"}')
-WHO=$(echo "$ASHA" | sed 's/.*"participant":"\([^"]*\)".*/\1/')
-curl -s "$URL/api/orders" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"type":"OperatorCancel","participant":"'"$WHO"'","ref":"out-'$NOW'"}'
+curl -s "$URL/api/names" -H "x-operator: $KEY"
+curl -s "$URL/api/orders" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"type":"Disable","participant":"'"$WHO"'","ref":"out-'$NOW'"}'
 ```
 
-The first answer says what stands in the log for Asha, and has a new token for her. Whoever gets that is Asha from then on, so keep it until she may come back. In place of the name you can also send what you
-see in the log: `{"name":"T-7K2M9QX4"}`.
+The first one says whose pseudonym is whose; put the one that you want into `WHO`. `Enable` lets him in again. He can still sign in and see the market, and his position stays as it is.
+
+**Somebody else has a trader's token.** Disable the trader, so that nothing more can come from him, and take his tokens back. Then the first answer has a new one for him. Whoever gets that is this trader from then on,
+so hand it over in a way that you trust, and then enable him.
+
+```bash
+curl -s "$URL/api/revoke" -H "content-type: application/json" -H "authorization: Bearer $TOKEN" -H "x-operator: $KEY" -d '{"name":"'"$WHO"'"}'
+```
 
 **A closing auction must not take place.** Halt the market, cancel all orders of everybody, and then close the auction. Nothing trades, and because of the halt nobody can get in between two of the three
 steps. If you end the halt first, the auction goes on: a random close that has been waiting comes with the next event.
@@ -65,7 +72,7 @@ A halt only takes something away. What the phase does not allow is not allowed i
 
 The market stays halted when its phase changes, when the server is started again, and when another machine of a cluster begins to lead. Only `Resume` ends it.
 
-A halt is about orders and nothing else: everybody can sign in and read, and the operator can take back tokens and choose another leader as always.
+A halt is about orders and nothing else: everybody can sign in and read, and the operator can take back tokens, disable and enable traders, and choose another leader as always.
 
 ## With a script
 
@@ -97,10 +104,12 @@ A reply to one of these commands has the engine's answer in it, so nobody needs 
 | `Resumed`, `since` | the market goes on. `since` is the event that had halted it, or null if it was not halted |
 | `Cancelled`, `orderId`, `remainingQty` | this order is gone, and so much of it was left |
 | `AllCancelled`, `orders` | the end of the list: so many orders. 0 means that there were none |
+| `Disabled`, `since` | this trader is disabled since this event. It is an earlier one than `seq` if he was disabled already. Behind it is the list of his cancelled orders |
+| `Enabled`, `since` | he may trade again. `since` is the event that had disabled him, or null if he was not disabled |
 | `CancelAllRejected` | a trader wanted to cancel all of his orders where the phase allows no cancels. All of them are still there |
 
 `GET /api/status` says to everybody in which `phase` the market is, and `halted`: the event since which it is halted, or null. For a market whose server does not run, `npm run recover -- data/market`
-says it, and for any log `npm run replay -- <log>`.
+says it, and who is disabled, and for any log `npm run replay -- <log>`.
 
 **No answer?** Send the same command again, this time with the same `ref`. It counts once, and the answer is the one of the first time. That is also true after a restart of the server, but then `answer` can be
 missing: it is only worked out again for what came after the last snapshot, and an ordinary stop writes one. Without an `answer` the command counts all the same.
@@ -112,7 +121,7 @@ Without a `ref` a second one is a new command: it also cancels what has come in 
 | 200 | it is in the log and on the disk, and it counts |
 | 400 | the command is wrong, for example a name that nobody has. Nothing has happened; `error` says what it is |
 | 401 | the token is older than an hour: `POST /api/join` with the name and the old token gives a new one, for 30 days. If it was taken back, only the operator can give a new one |
-| 403 | the key is missing or wrong, or these are the orders of somebody else |
+| 403 | the key is missing or wrong, or these are the orders of somebody else; with `why` "disabled": the operator has disabled whoever sends this |
 | 429 | only for a trader's `CancelAll`: 3 at once, then one every 2 seconds, and 50 a second for all traders together. For the operator there is no limit |
 | 503 "not confirmed", "no leader" | only in a cluster: see below |
 
@@ -121,7 +130,7 @@ Without a `ref` a second one is a new command: it also cancels what has come in 
 Everything that an operator does to the market is an event, so it is in the log for good, with its place, its time (`ts`, milliseconds since 1970) and its `ref`:
 
 ```bash
-grep -E '"type":"(Halt|Resume|OperatorCancel|ConfigSet|PhaseChange)"' data/market/log.ndjson
+grep -E '"type":"(Halt|Resume|OperatorCancel|Disable|Enable|ConfigSet|PhaseChange)"' data/market/log.ndjson
 ```
 
 A request that was refused is not there, because it has done nothing. What a cancel has done follows from the events before it: `npm run feed -- <log> --level 3` shows for every event which orders it has

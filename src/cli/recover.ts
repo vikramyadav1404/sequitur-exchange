@@ -32,3 +32,4 @@ console.log(renderBook(r.state.book.snapshot()));
 console.log(`lastSeq:   ${r.state.lastSeq}`);
 console.log(`stateHash: ${stateHash(r.state)}`);
 if (isHalted(r.state)) console.log(`halted:    since event ${r.state.haltedAt}`);
+for (const [who, since] of r.state.disabled) console.log(`disabled:  ${who}, since event ${since}`);

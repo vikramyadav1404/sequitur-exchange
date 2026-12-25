@@ -161,7 +161,7 @@ export const engineCommandsArb = (maxLength = 60, midConfig = false): fc.Arbitra
 export function showCommand(c: EngineCommand): string {
   if (c.type === "ConfigSet") return `config(${JSON.stringify(c.config)})`;
   if (c.type === "PhaseChange") return `phase(${JSON.stringify(c)})`;
-  if (c.type === "Halt" || c.type === "Resume" || c.type === "CancelAll" || c.type === "OperatorCancel") return JSON.stringify(c);
+  if (c.type === "Halt" || c.type === "Resume" || c.type === "CancelAll" || c.type === "OperatorCancel" || c.type === "Disable" || c.type === "Enable") return JSON.stringify(c);
   const base = showBase(c);
   return c.type !== "Cancel" && c.type !== "Amend" && c.stp !== undefined ? `${base} stp=${c.stp}` : base;
 }

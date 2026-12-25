@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { nodeFs } from "../../src/storage/nodeFs.js";
-import type { EngineCommand } from "../../src/domain/types.js";
+import type { EngineCommand, ParticipantId } from "../../src/domain/types.js";
 
 const root = mkdtempSync(join(tmpdir(), "seq-programs-"));
 const running = new Set<ChildProcess>();
@@ -166,6 +166,19 @@ describe("a damaged market", () => {
     expect(both()).toEqual([[0, "halted:    since event 13"], [0, "halted:    since event 13"]]);
     add({ type: "Resume" });
     expect(both()).toEqual([[0, undefined], [0, undefined]]);
+  });
+
+  it("and who is disabled (D92)", () => {
+    const dir = market(12);
+    const both = () => [run("replay", log(dir)), run("recover", dir)].map(({ code, out }) => [code, out.match(/^disabled: .*$/gm)]);
+    const add = (type: "Disable" | "Enable", participant: string) => DurableExchange.open(nodeFs, dir, new FakeClock(), { durability: { kind: "per-event" } }).submit({ type, participant: participant as ParticipantId });
+    add("Disable", "P1");
+    add("Disable", "P2");
+    const lines = ["disabled:  P1, since event 13", "disabled:  P2, since event 14"];
+    expect(both()).toEqual([[0, lines], [0, lines]]);
+    add("Enable", "P1");
+    add("Enable", "P2");
+    expect(both()).toEqual([[0, null], [0, null]]);
   });
 
   it("where there is nothing, `recover` makes nothing", () => {

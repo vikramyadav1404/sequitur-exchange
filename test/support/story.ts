@@ -63,6 +63,10 @@ export function showOut(o: Output): string {
       return `All cancelled: ${o.orders}`;
     case "CancelAllRejected":
       return `Cancel all: rejected (${o.reason})`;
+    case "Disabled":
+      return `Disabled since e${o.since}`;
+    case "Enabled":
+      return o.since === null ? "Enabled, but he was not disabled" : `Enabled, he was disabled since e${o.since}`;
     default:
       return assertNever(o);
   }
@@ -97,6 +101,7 @@ export function showEngineCmd(c: EngineCommand): string {
   if (c.type === "Halt" || c.type === "Resume") return c.type.toLowerCase();
   if (c.type === "CancelAll") return `cancel all orders of ${c.participant}`;
   if (c.type === "OperatorCancel") return `operator cancels all orders of ${c.everybody === true ? "everybody" : c.participant}`;
+  if (c.type === "Disable" || c.type === "Enable") return `${c.type.toLowerCase()} ${c.participant}`;
   return showCmd(c);
 }
 

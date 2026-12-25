@@ -129,6 +129,9 @@ export class RemoteSession extends MarketView {
   override nameOf(participant: string): string | undefined {
     return this.names.get(participant);
   }
+  protected override named(): Iterable<string> {
+    return this.isOperator ? this.names.keys() : [];
+  }
   /** Only the operator gets an answer to this. Without the names the page shows the pseudonyms, and everything else works. */
   private async askForNames(): Promise<void> {
     if (this.operator === undefined || this.asksForNames) return;
@@ -280,7 +283,7 @@ export class RemoteSession extends MarketView {
   /** Apply what the server sent. */
   private take(r: LogReply): void {
     if (this.stopped) return;
-    let isNew = false; // has somebody come whose name the operator does not know yet?
+    let isNew = r.online !== this.online; // has somebody come whose name the operator does not know yet?
     const done = this.copy.absorb(r, (event, outputs) => {
       const sender = this.sender(event);
       this.record(event, outputs, sender);

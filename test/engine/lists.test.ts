@@ -123,6 +123,7 @@ describe("everybody's list of resting orders (D89)", () => {
     ["random markets: right after every event, and in a book that was read again or copied", marketMix],
     ["the same where orders are changed while they are filled (D87)", amendMix],
     ["the same where the market is halted and orders are cancelled all at once (D88)", haltMix],
+    ["the same where traders are disabled and come back (D92)", (seed: number, n: number) => haltMix(seed, n, true)],
   ] as const)("%s", (_name, make) => {
     const seen = new Set<string>();
     for (let seed = 1; seed <= 30; seed++) {

@@ -318,7 +318,7 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
 | A28 | In the auction an amend by the whole quantity follows the same rules, and nothing trades before the end (D43, D87) | `test/stories/amendWhole.stories.test.ts` > "E4. in the auction the same rules hold, and nothing trades before its end" |
 
-## Halts and mass cancels (D88, D89)
+## Halts, mass cancels and disabled traders (D88, D89, D92)
 
 | ID | Rule | Checked by |
 |---|---|---|
@@ -384,6 +384,25 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | H60 | A machine that is behind says where the command is and how far it is itself, and not what the command has done | `test/server/halt.test.ts` > "a machine that is behind the others says at which place the command is, but not what it has done; and its status says how far it has got itself" |
 | H61 | Whatever an operator has done to the market is in the log, with its time and its ref, and nothing that was refused | `test/server/halt.test.ts` > "the log says what the operators have done, when, and with which ref, and nothing of what was refused. The guide has the command that shows it" |
 | H62 | A halt is about orders: signing in and taking back tokens go on | `test/server/halt.test.ts` > "is about orders and nothing else: everybody can sign in, and the operator can take back tokens" |
+| H63 | A disabled trader has no open order, no new one of his gets in, and the others trade on (D92) | `test/stories/disable.stories.test.ts` > "X1. his orders are gone and no new one gets in, whatever kind it is; the others trade on, and his position stays" |
+| H64 | Whoever is enabled begins with nothing in the book (D92) | `test/stories/disable.stories.test.ts` > "X2. when he is enabled he begins with nothing in the book, and a number that was refused is still free" |
+| H65 | A second Disable and an Enable of somebody who is not disabled change nothing, and they say so (D92) | `test/stories/disable.stories.test.ts` > "X3. said twice, it says since when; and nobody is enabled who was not disabled" |
+| H66 | It works in every phase, also for at-auction orders that wait; a random close that is due comes first (D92) | `test/stories/disable.stories.test.ts` > "X4. in the part of an auction in which nobody can cancel the operator still can, also what waits for the uncross; a close that is due comes first" |
+| H67 | It works in a halted market, and outlasts the halt (D92) | `test/stories/disable.stories.test.ts` > "X5. in a halted market it can be said, too. The halt is the first reason why an order is refused, and after it he is still out" |
+| H68 | In every state of a small market: whoever is disabled has no open order, and nothing that he sends changes anything (D92) | `test/engine/disableWorld.test.ts` > "whoever is disabled has no open order, and no order of his gets in; whatever he sends changes nothing" |
+| H69 | In every state of a small market: for everybody else nothing is different (D92) | `test/engine/disableWorld.test.ts` > "for everybody else nothing is different: the same answers as if the other one had only had his orders cancelled" |
+| H70 | In every state of a small market: a Disable is the operator's mass cancel and one thing more, and an Enable takes away only that (D92) | `test/engine/disableWorld.test.ts` > "to disable is to cancel all of his orders as the operator does, and one thing more; to enable takes away only that" |
+| H71 | Who is disabled is in the state hash and in all three forms of a saved state (D92) | `test/engine/disableWorld.test.ts` > "whoever is disabled stays it when the state is written down and read again, in all three formats" |
+| H72 | A market from before traders could be disabled keeps every answer and every hash (D92) | `test/storage/marketBeforeDisables.test.ts` > "gives the answers and the state hashes that the older version gave, after every event" |
+| H73 | Only the operator can disable and enable, he has to say exactly whom, and a refused request is in no log (D92) | `test/server/disable.test.ts` > "is for the operator only, has to say exactly who, and nothing of a refused request is in the log" |
+| H74 | What a disabled trader goes on sending is not written down (D92) | `test/server/disable.test.ts` > "is one event: his orders are gone, he is told since when, and what he goes on sending fills neither the log nor his limit; the others trade on" |
+| H75 | The same request with the same ref counts once, and a late copy does not put him out again (D59, D92) | `test/server/disable.test.ts` > "counts once if the answer got lost, and a late copy of it does not put him out again" |
+| H76 | A disabled trader still hears what has become of an order that he had sent before (D59, D92) | `test/server/disable.test.ts` > "does not hide from him what has become of an order that he had sent before: the same request again has its old answer" |
+| H77 | It lasts over a stop, a crash and in the state that a page begins with (D92) | `test/server/disable.test.ts` > "lasts: after a stop with a snapshot, after a crash, and in the state that a new page begins with" |
+| H78 | A crash after any byte of a Disable leaves all of it or nothing, and asking again settles it (D92) | `test/server/disable.test.ts` > "a crash while it is written, after any number of bytes: he is out and his orders are gone, or neither" |
+| H79 | It is in the log with its time and its ref (D92) | `test/server/disable.test.ts` > "is in the log with its time and its ref. The guide has the command that shows it" |
+| H80 | On three machines it counts from its place in the log on, everywhere and also under the next leader (D83, D92) | `test/cluster/halt.test.ts` > "whoever is disabled is out from its place in the log on: an order that was on its way before it is cancelled with the others, a later one is refused, on every machine and also under the next leader (D92)" |
+| H81 | For a log or a market that no server runs, `replay` and `recover` say who is disabled (D92) | `test/cli/programs.test.ts` > "and who is disabled (D92)" |
 
 ## Log rules
 

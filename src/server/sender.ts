@@ -63,13 +63,13 @@ export async function deliver({ message, post, inLog, onSilence, clock }: Delive
  * What an answer says for sure, undefined if nothing. Sure is only what the server itself says about the command:
  * - An answer that is not from it, for example the error page of a tunnel in between, says nothing.
  * - With 500 or more the server says that it can't go on, not what has become of the command.
- * - "too fast" is about this moment. An earlier copy that is still on its way can get in a second later.
+ * - "too fast" and "disabled" are about this moment. An earlier copy that is still on its way can get in a second later.
  * All other refusals are about the command itself, so they are the same for every copy of it.
  */
 export function verdict({ status, body }: Answer): Outcome | undefined {
   const { seq, why, error } = Object(body) as { seq?: unknown; why?: unknown; error?: unknown };
   if (status === 200 && typeof seq === "number") return { kind: "logged", seq };
-  if (status >= 400 && status < 500 && typeof why === "string" && typeof error === "string" && why !== "too fast") return { kind: "refused", error };
+  if (status >= 400 && status < 500 && typeof why === "string" && typeof error === "string" && why !== "too fast" && why !== "disabled") return { kind: "refused", error };
   return undefined;
 }
 

@@ -50,6 +50,7 @@ export class PlainMarket {
   private closeAt: N | null = null;
   private tellsFilled = false; // D87: since the first order that was amended by its whole quantity
   private halted: N | null = null; // D88: the event that has halted the market
+  private readonly barred = new Map<string, N>(); // D92: who is disabled, and since which event
   private out: Message[] = [];
 
   /** One command as it is in the log. Returns the outputs. */
@@ -66,6 +67,15 @@ export class PlainMarket {
       this.say({ type: "Resumed", since: this.halted });
       this.halted = null;
     } else if (c.type === "CancelAll" || c.type === "OperatorCancel") this.cancelAll(c);
+    else if (c.type === "Disable") {
+      const who = c.participant as string;
+      if (!this.barred.has(who)) this.barred.set(who, this.seq);
+      this.say({ type: "Disabled", since: this.barred.get(who) as N });
+      this.cancelAll(c);
+    } else if (c.type === "Enable") {
+      this.say({ type: "Enabled", since: this.barred.get(c.participant as string) ?? null });
+      this.barred.delete(c.participant as string);
+    }
     else {
       const problem = this.order(c);
       if (problem !== undefined) this.say({ type: "Rejected", orderId: c.orderId, reason: problem });
@@ -103,6 +113,7 @@ export class PlainMarket {
         : [this.phase],
       ...(this.tellsFilled ? { filled: [...this.queue("Buy"), ...this.queue("Sell")].filter((o) => o.filled > 0n).map((o) => [o.id, o.filled]) } : {}),
       ...(this.halted === null ? {} : { halted: this.halted }),
+      ...(this.barred.size === 0 ? {} : { disabled: byName([...this.barred]) }),
     };
   }
 
@@ -131,6 +142,7 @@ export class PlainMarket {
 
   private order(c: Command): string | undefined {
     if (this.halted !== null && c.type !== "Cancel") return "market halted"; // D88
+    if (c.type !== "Cancel" && c.type !== "Amend" && this.barred.has(c.participant as string)) return "trader disabled"; // D92
     const auction = this.phase.startsWith("Auction");
     if (this.phase === "PreOpen" || this.phase === "Closed") return c.type === "Cancel" ? this.cancel(c) : "wrong phase";
     const all = c.newTotalQty; // D87: the whole order, with what it has filled. The rest of it is what may be left

@@ -43,6 +43,7 @@ console.log(renderBook(state.book.snapshot()));
 console.log(`lastSeq:   ${state.lastSeq}`);
 console.log(`stateHash: ${stateHash(state)}`);
 if (isHalted(state)) console.log(`halted:    since event ${state.haltedAt}`);
+for (const [who, since] of state.disabled) console.log(`disabled:  ${who}, since event ${since}`);
 const rows = positions.report();
 console.log(`positions: ${rows.length === 0 ? "none" : ""}`);
 for (const r of rows) console.log(`  ${showPosition(r)}`);

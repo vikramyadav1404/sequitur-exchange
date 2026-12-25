@@ -10,6 +10,7 @@ import { OrderBook } from "../book/orderBook.js";
 import { afterOutputs, checkOrder, copyOf, endsOrder, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
 import {
   assertNever,
+  isNewOrder,
   RejectReason,
   seqNo,
   type Amend,
@@ -37,11 +38,13 @@ export type EngineState = {
    */
   readonly filledCounts?: boolean;
   readonly haltedAt: SeqNo; // the event that has halted the market (D88); 0 = it is not halted
+  readonly disabled: ReadonlyMap<ParticipantId, SeqNo>; // who gets no order in, and since which event (D92); never mutated (replaced)
 };
 
 export type StepResult = { readonly state: EngineState; readonly outputs: Output[] };
 
 export const NOT_HALTED = 0 as SeqNo;
+export const NOBODY_DISABLED: ReadonlyMap<ParticipantId, SeqNo> = new Map();
 
 /** Thrown when an event arrives out of order. This is a system fault (lost or duplicated event), not bad user input. */
 export class SequenceError extends Error {
@@ -56,7 +59,7 @@ export class SequenceError extends Error {
 
 /** `levels` picks the book's price-level structure (D45); results are identical for every choice. */
 export function initialState(levels: LevelStructure = { kind: "sorted" }): EngineState {
-  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase(), filledCounts: false, haltedAt: NOT_HALTED };
+  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase(), filledCounts: false, haltedAt: NOT_HALTED, disabled: NOBODY_DISABLED };
 }
 
 /**
@@ -76,7 +79,7 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
   if (event.seq !== expected) throw new SequenceError(expected, event.seq);
   const next = seqNo(event.seq);
   if (!next.ok) throw new Error(next.error); // unreachable: event.seq is a valid SeqNo
-  const m: Mutable = { book: state.book, risk: state.risk, phase: state.phase, haltedAt: state.haltedAt, outputs: [] };
+  const m: Mutable = { book: state.book, risk: state.risk, phase: state.phase, haltedAt: state.haltedAt, disabled: state.disabled, outputs: [] };
   const cmd = event.command;
 
   // D42: the random close happens before the first event whose seq reaches closeAt. In a halted market nothing trades, so there it waits
@@ -113,6 +116,18 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
       if (cmd.everybody === true) cancelAll(m, m.book.cancelEverybodys(), () => true);
       else cancelAllOf(m, cmd.participant);
       break;
+    case "Disable": {
+      const since = m.disabled.get(cmd.participant) ?? next.value;
+      m.disabled = new Map(m.disabled).set(cmd.participant, since);
+      m.outputs.push({ type: "Disabled", since });
+      cancelAllOf(m, cmd.participant); // in every phase, like the one of the operator
+      break;
+    }
+    case "Enable": {
+      m.outputs.push({ type: "Enabled", since: m.disabled.get(cmd.participant) ?? null });
+      m.disabled = new Map([...m.disabled].filter(([who]) => who !== cmd.participant));
+      break;
+    }
     case "Cancel":
     case "Amend":
     case "NewLimit":
@@ -126,13 +141,13 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
   }
   // A command that is refused changes nothing, so it does not change this either.
   const filledCounts = state.filledCounts === true || (namesWhole(cmd) && m.outputs.at(-1)?.type !== "Rejected");
-  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase, filledCounts, haltedAt: m.haltedAt }, outputs: m.outputs };
+  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase, filledCounts, haltedAt: m.haltedAt, disabled: m.disabled }, outputs: m.outputs };
 }
 
 /** Is this an amend that names the whole order? Only this version and later ones know it. */
 const namesWhole = (cmd: SequencedEvent["command"]): boolean => cmd.type === "Amend" && cmd.newTotalQty !== undefined;
 
-type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; haltedAt: SeqNo; outputs: Output[] };
+type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; haltedAt: SeqNo; disabled: EngineState["disabled"]; outputs: Output[] };
 
 export const isHalted = (s: { readonly haltedAt: SeqNo }): boolean => s.haltedAt !== NOT_HALTED;
 /** In the last part of an auction nobody can take back an order any more (D42). */
@@ -172,6 +187,8 @@ function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
   const phase = m.phase;
   // D88: a halt only takes something away. What the phase refuses anyway stays refused, also a cancel in the last part of an auction.
   if (isHalted(m) && cmd.type !== "Cancel") return reject(m, cmd.orderId, RejectReason.MarketHalted);
+  // D92: he has no order any more that he could change, so only new ones have to be refused.
+  if (isNewOrder(cmd) && m.disabled.has(cmd.participant)) return reject(m, cmd.orderId, RejectReason.TraderDisabled);
   switch (phase.kind) {
     case "Continuous": {
       if (cmd.type === "Cancel") {

@@ -28,7 +28,7 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 | `POST /api/orders`: a new order | no | in his own name | in his own name |
 | `POST /api/orders`: cancel, amend | no | his own orders | his own orders |
 | `POST /api/orders`: cancel all orders | no | his own orders | his own orders |
-| `POST /api/orders`: phase, config, halt, resume, cancel all orders of somebody or of everybody | no | no | yes |
+| `POST /api/orders`: phase, config, halt, resume, cancel all orders of somebody or of everybody, disable or enable a trader | no | no | yes |
 | `POST /api/revoke` | no | his own name | every name of a trader |
 | `GET /api/names`: whose pseudonym is whose | no | no | yes, without a token as well |
 
@@ -43,8 +43,7 @@ There are no passwords and no accounts. A name belongs to whoever takes it first
 - **What the others see of him** is his pseudonym, for example `T-7K2M9QX4` (D91). Everybody with a token gets the whole log, and it has this in place of the name. The name is in his own token and in
   `names.key`, and only the operator can ask for it. It hides who somebody is, but not what he does: which orders come from the same trader is what the log is about. Whoever was there before D91 is in
   the log with his name, and stays there.
-- **To put somebody out**: take his tokens back, and then cancel all of his orders ([halt.md](halt.md)). In this order nothing of him can come in after that: who sends a request is looked up when all
-  of it has arrived.
+- **To put somebody out**: disable him ([halt.md](halt.md), D92). That one command cancels his orders and refuses every new one, and it is in the log. He can still read. To take that away as well, take his tokens back.
 - **What an operator has done** to the market is in its log, with the time and the ref ([halt.md](halt.md#what-have-the-operators-done)). All operators have one key, so the log can't say which of
   them it was. A request that was refused is written down nowhere, also not one with a wrong key.
 - It proves nothing for the traders of the house or of an imported log. Nobody can trade as them, even with the right key.
@@ -154,7 +153,7 @@ does not start if other users can read it.
 - **The log says which orders belong together.** With a token everybody can read all of it. That is how the replicas work (D58). A pseudonym is not anonymity: whoever knows from somewhere else that one
   order was yours knows all of them (D91).
 - **Somebody can find out that a name is taken**, by trying to take it. He does not find out which pseudonym it has.
-- **Whoever is first has the name.** Nobody proves who he is outside of this market.
+- **Whoever is first has the name.** Nobody proves who he is outside of this market. So whoever is disabled can come back under another name, with nothing in his hands.
 - **A script inside the page** could use the token that is in the browser. The content security policy makes that hard, not impossible. An extension
   of the browser can do it in any case.
 - **The same user, or the administrator, of this computer** can read and change everything. The checksums of the log have no key.

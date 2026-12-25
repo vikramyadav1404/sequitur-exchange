@@ -1460,3 +1460,27 @@ somewhere else knows all of them. That is the price of a log that everybody can 
 | Another pseudonym for every order, or every day | a cancel, a position and the self-trade check need to know whose order it is. The log would have to say it anyway, and then it is no secret |
 | To rewrite old logs | every checksum, state hash, snapshot and copy is about the log as it is. And whoever has a copy keeps the names |
 | To send every page a log of its own without the others' numbers | then no page could replay it and compare its hash, and that is what the pages are for |
+
+## D92 - One command puts a trader out (extends D88 and D91)
+To put a trader out took two requests: take his tokens back, and then cancel his orders. The first one is in `names.key` and in no log, so nobody could read later who was out, since when, and until when. And in
+between, or if the second request got lost, he was out with his orders still in the book. Now it is one logged command, `Disable`, and `Enable` ends it.
+
+- **One event does both**: all of his open orders are cancelled, as with `OperatorCancel`, and from here on no new one of his gets in. Nothing can come in between, because there is no between. A crash leaves both or neither.
+- **The engine refuses him**, with a reason of its own, "trader disabled". So it holds wherever the log goes: in every replay, on every machine, for an order that a leader has already written down behind it, and under the next leader.
+  He has no order any more that he could change, so only new ones have to be refused.
+- **It is state**: who is disabled and since which event is in the state hash, in the snapshots and in what a new page begins with, but only as long as somebody is. So every older log keeps its hashes.
+- **The server refuses him, too, before anything is written down** (403, "disabled"). His program may go on sending, and five refusals a second would fill the log for nothing. A command that he had sent before still has its old
+  answer (D59). This refusal is about now and not about the command, like "too fast": his page asks on, and does not tell him that a command is refused which could still get in after an `Enable`.
+- **It works in every phase and in a halt**, because it is the operator's. In a halted market the halt is still the first reason that a trader hears.
+- **He can still read.** He may want to see what has become of his position. Whoever has lost his token to somebody else needs `POST /api/revoke` as well, which is about who somebody is and not about what he may do.
+- **The traders of the house** can be disabled like everybody else.
+
+**What it does not do.** Nobody proves who he is outside of this market (D75), so whoever is out can come back under another name. His position stays: to close it for him would be a trade that somebody has to answer for. And
+nobody is disabled by himself, for example after a loss. That is a decision for a person here.
+
+| Rejected | Why |
+|---|---|
+| A limit of 0 lots for him | the order limits have to be above 0 in every log that there is, his orders would stay in the book, and the next `ConfigSet` would let him in again |
+| Only in the server, beside the log | an order that was on its way would get in, another machine would not know it, and nobody could look it up |
+| To take his tokens back as part of it | he could not see his own position any more, and it would have to be in two files at the same moment |
+| To let him cancel but not send, with his orders left | that is `Halt` for one trader. In an emergency they have to go, and what is left would trade |

@@ -33,6 +33,8 @@ export function canonicalOutput(o: Output): Record<string, unknown> {
       return { type: o.type, price: o.price, volume: o.volume };
     case "Halted":
     case "Resumed":
+    case "Disabled":
+    case "Enabled":
       return { type: o.type, since: o.since };
     case "AllCancelled":
       return { type: o.type, orders: o.orders };

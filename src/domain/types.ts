@@ -208,8 +208,16 @@ export type OperatorCancel = { readonly type: "OperatorCancel" } & (
   | { readonly everybody: true; readonly participant?: never }
 );
 
+/**
+ * The operator puts one participant out (D92): all of his open orders are cancelled, and from here on he gets no new one in, until `Enable`. Both
+ * in one event, so nothing of his can come in between.
+ */
+export type Disable = { readonly type: "Disable"; readonly participant: ParticipantId };
+/** He may trade again. His old orders do not come back. */
+export type Enable = { readonly type: "Enable"; readonly participant: ParticipantId };
+
 /** Everything the sequencer can put in the log: order commands and control commands. */
-export type EngineCommand = Command | CancelAll | ConfigSet | PhaseChange | Halt | Resume | OperatorCancel;
+export type EngineCommand = Command | CancelAll | ConfigSet | PhaseChange | Halt | Resume | OperatorCancel | Disable | Enable;
 
 /** Commands that create a new order (everything except Cancel). */
 export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
@@ -230,6 +238,7 @@ export const RejectReason = {
   RiskPosition: "risk: position limit",
   WrongPhase: "wrong phase",
   MarketHalted: "market halted",
+  TraderDisabled: "trader disabled",
   OutsideAuctionLimit: "outside auction price limit",
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
@@ -301,6 +310,13 @@ export type Resumed = { readonly type: "Resumed"; readonly since: SeqNo | null }
 export type AllCancelled = { readonly type: "AllCancelled"; readonly orders: number };
 /** A participant wanted to cancel all of his orders where the phase allows no cancels. Every one of them is still there. */
 export type CancelAllRejected = { readonly type: "CancelAllRejected"; readonly reason: RejectReason };
+/**
+ * This participant is disabled (D92). `since` is the event that has disabled him: this one, or an earlier one if he was disabled already. Behind it
+ * come his cancelled orders, as after a mass cancel.
+ */
+export type Disabled = { readonly type: "Disabled"; readonly since: SeqNo };
+/** He is not disabled any more. `since` is the event that had disabled him; null if he was not disabled. */
+export type Enabled = { readonly type: "Enabled"; readonly since: SeqNo | null };
 
 export type Output =
   | Accepted
@@ -315,7 +331,9 @@ export type Output =
   | Halted
   | Resumed
   | AllCancelled
-  | CancelAllRejected;
+  | CancelAllRejected
+  | Disabled
+  | Enabled;
 
 // ---------- Sequenced events (what the log stores and the engine consumes) ----------
 

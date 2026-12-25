@@ -80,6 +80,8 @@ export const resume: EngineCommand = { type: "Resume" };
 /** All orders of `p`, sent by himself or by the operator, and the ones of everybody (D88). */
 export const cancelAll = (p: string): EngineCommand => ({ type: "CancelAll", participant: who(p) });
 export const operatorCancels = (p: string): EngineCommand => ({ type: "OperatorCancel", participant: who(p) });
+export const disable = (p: string): EngineCommand => ({ type: "Disable", participant: who(p) });
+export const enable = (p: string): EngineCommand => ({ type: "Enable", participant: who(p) });
 export const cancelEverybody: EngineCommand = { type: "OperatorCancel", everybody: true };
 
 /** The same new-order command with an explicit self-match prevention mode. */

@@ -14,7 +14,8 @@
 //        in the log only once, and the answer has the seq of the first one (D59).
 //        {"type":"CancelAll"}   all open orders of the sender. Only for the operator, with `x-operator`:
 //        {"type":"Halt"}   {"type":"Resume"}   {"type":"OperatorCancel","participant":"T-7K2M9QX4"}   {"type":"OperatorCancel","everybody":true}
-//        The reply to one of these five has "answer", too: what the engine says, for example
+//        {"type":"Disable","participant":"T-7K2M9QX4"}   {"type":"Enable","participant":"T-7K2M9QX4"}   (D92)
+//        The reply to one of these seven has "answer", too: what the engine says, for example
 //        [{"type":"Cancelled","orderId":7,"remainingQty":5},{"type":"AllCancelled","orders":1}] (docs/halt.md, D88)
 //
 // `after` and `crc` name the last event that the client has; /api/log answers at once if there are newer ones, and
@@ -77,6 +78,7 @@ const STATUS: Record<Why, number> = {
   "bad request": 400,
   "not signed in": 401,
   "not allowed": 403,
+  disabled: 403,
   "unknown order": 404,
   taken: 409,
   used: 409,

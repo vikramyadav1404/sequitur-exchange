@@ -5,7 +5,7 @@ import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { parseCommand } from "../../src/log/eventLog.js";
 import { price, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
 import { bodyOf, describeStop, describeStopped, openCounts, shortened, SHOWN } from "../../web/src/exchange/stop.js";
-import { amendWhole, buy, cancel, cancelAll, cancelEverybody, halt, marketBuy, must, operatorCancels, postBuy, resume, sell } from "../support/builders.js";
+import { amendWhole, buy, cancel, cancelAll, cancelEverybody, disable, enable, halt, marketBuy, must, operatorCancels, postBuy, resume, sell } from "../support/builders.js";
 
 describe("what the page sends", () => {
   it("a new order without its number and its trader, and everything else as it is: whose orders the operator cancels is never left out", () => {
@@ -14,7 +14,7 @@ describe("what the page sends", () => {
     expect(bodyOf(cancelAll("Asha"))).toStrictEqual({ type: "CancelAll" }); // the server knows who sends it
     expect(bodyOf(operatorCancels("Asha"))).toStrictEqual({ type: "OperatorCancel", participant: "Asha" });
     expect(bodyOf(cancelEverybody)).toStrictEqual({ type: "OperatorCancel", everybody: true });
-    for (const c of [halt, resume, cancel(3), amendWhole(3, 5), { type: "PhaseChange", to: "Closed" }, { type: "ConfigSet", config: {} }] as EngineCommand[]) {
+    for (const c of [halt, resume, disable("Asha"), enable("Asha"), cancel(3), amendWhole(3, 5), { type: "PhaseChange", to: "Closed" }, { type: "ConfigSet", config: {} }] as EngineCommand[]) {
       expect(bodyOf(c)).toStrictEqual(c);
       expect(parseCommand(bodyOf(c))).toEqual({ ok: true, value: c });
     }
@@ -46,6 +46,13 @@ describe("what the page says", () => {
       "The market is halted since event 5", "Trading goes on. It was halted since event 5", "The market was not halted",
       "There was no open order to cancel", "1 order cancelled", "2 orders cancelled",
       "Nothing was cancelled: in this part of the auction only the operator can cancel orders",
+    ]);
+  });
+
+  it("also about somebody who is disabled (D92)", () => {
+    expect([disable("T-7K2M9QX4"), enable("T-7K2M9QX4")].map((c) => describeStop(c as never))).toEqual(["Disable T-7K2M9QX4", "Enable T-7K2M9QX4"]);
+    expect([{ type: "Disabled", since: 5 }, { type: "Enabled", since: 5 }, { type: "Enabled", since: null }].map((o) => describeStopped(o as never))).toEqual([
+      "This trader is disabled since event 5", "This trader may trade again. He was disabled since event 5", "This trader was not disabled",
     ]);
   });
 

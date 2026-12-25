@@ -77,7 +77,8 @@ let after_fills risk outputs ~(taker_side : Side.t) ~owner =
         let positions = move (move risk.positions (owner taker) bought) (owner maker) (-bought) in
         { risk with positions; last_trade_price = Some price }
     | Accepted _ | Rejected _ | Cancelled _ | Ended_by_amend _ | Amended _ | Reduced _ | Phase_changed _
-    | Phase_change_rejected _ | Uncrossed _ | Halted _ | Resumed _ | All_cancelled _ | Cancel_all_rejected _ ->
+    | Phase_change_rejected _ | Uncrossed _ | Halted _ | Resumed _ | All_cancelled _ | Cancel_all_rejected _
+    | Disabled _ | Enabled _ ->
         risk
   in
   List.fold_left after risk outputs

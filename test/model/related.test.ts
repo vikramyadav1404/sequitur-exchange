@@ -48,16 +48,17 @@ function apply<T>(x: T, c: Change): T {
 const same = (seed: number, commands: readonly EngineCommand[], other: readonly EngineCommand[], c: Change): void => {
   const [a, b] = [run(commands).answers, run(other).answers];
   // A mass cancel names the buys before the sells (D88). That is only the order in which it tells of them.
-  const inAnyOrder = (outputs: unknown, i: number) => (/CancelAll|OperatorCancel/.test((commands[i] as EngineCommand).type) ? (outputs as unknown[]).map((o) => JSON.stringify(o)).sort() : outputs);
+  const inAnyOrder = (outputs: unknown, i: number) => (/CancelAll|OperatorCancel|Disable/.test((commands[i] as EngineCommand).type) ? (outputs as unknown[]).map((o) => JSON.stringify(o)).sort() : outputs);
   a.forEach((outputs, i) => expect(inAnyOrder(b[i], i), `seed ${seed}, event ${i + 1}: ${JSON.stringify(commands[i])}`).toEqual(inAnyOrder(apply(outputs, c), i)));
 };
-/** The same without the numbers of the events that have halted the market. */
+/** The same without the numbers of the events that have halted the market or disabled somebody. */
 const withoutPlaces = <T>(x: T): T => JSON.parse(JSON.stringify(x).replace(/"since":\d+/g, '"since":1')) as T;
 
 describe.each([
   ["related markets", (seed: number) => marketMix(seed, EVENTS)],
   ["related markets in which orders are changed while they are filled", (seed: number) => amendMix(seed, EVENTS)], // D87
   ["related markets that are halted, and in which somebody cancels all orders", (seed: number) => haltMix(seed, EVENTS)], // D88
+  ["related markets in which traders are disabled and come back", (seed: number) => haltMix(seed, EVENTS, true)], // D92
 ] as const)("%s", { timeout: 3_600_000 }, (_name, mix) => {
 
   it("names of traders and numbers of orders change nothing but themselves, even if later orders have smaller numbers", () => {
@@ -104,7 +105,7 @@ describe.each([
         if (i % 2 === 0) expect(withoutPlaces(outputs), `seed ${seed}, event ${i / 2 + 1}`).toEqual(withoutPlaces(plain.answers[i / 2]));
         else expect(outputs.map((o) => o.type)).toEqual(["Rejected"]);
       });
-      const text = (s: EngineState) => canonicalState(s).replace(/"lastSeq":\d+/, "").replace(/"halted":\d+/, '"halted"');
+      const text = (s: EngineState) => canonicalState(s).replace(/"lastSeq":\d+/, "").replace(/"halted":\d+/, '"halted"').replace(/(\["T\d"),\d+\](?=[^{}]*\}$)/g, "$1]");
       expect(text(mixed.state)).toBe(text(plain.state));
     }
   });

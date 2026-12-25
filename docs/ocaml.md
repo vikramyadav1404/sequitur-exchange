@@ -91,6 +91,7 @@ valid.
 - **Orders that are changed while they are filled** (`src/sim/amendMix.ts`, D87): large orders, many small ones that trade with them, and amends of both kinds.
   And one order that has filled more than there are numbers for.
 - **Halts and mass cancels** (`src/sim/haltMix.ts`, D88): in every phase, a halt often just when the auction would close, and commands of all kinds in between.
+- **Disabled traders** (the same with `disables`, D92): the same markets, in which the operator puts traders out and lets them in again.
 - **Damage**: half of the random logs are cut off, have a flipped bit, a wrong value, a field that is written
   twice, or records that are missing, repeated or swapped. Both engines must stop at the same byte.
 

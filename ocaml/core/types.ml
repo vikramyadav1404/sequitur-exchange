@@ -119,6 +119,8 @@ type command =
   | Operator_cancel of whose
   | Halt
   | Resume
+  | Disable of Participant.t
+  | Enable of Participant.t
   | Set_config of risk_config
   | Change_phase of phase_change
 
@@ -133,6 +135,7 @@ type reject_reason =
   | Risk_position
   | Wrong_phase
   | Market_halted
+  | Trader_disabled
   | Outside_auction_limit
 
 type phase_name = Pre_open | Continuous | Auction_input | Auction_no_cancel | Auction_random_close | Closed
@@ -152,6 +155,8 @@ type output =
   | Resumed of { since : int option }
   | All_cancelled of int
   | Cancel_all_rejected of reject_reason
+  | Disabled of { since : int }
+  | Enabled of { since : int option }
 
 type resting = {
   id : Order_id.t;

@@ -4,7 +4,7 @@ import { STP_MODES, type EngineCommand, type OrderId, type ParticipantId, type P
 import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
 import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
-import { HaltControls, HaltNotice, SureButton } from "../components/Halt.js";
+import { DisabledNotice, HaltControls, HaltNotice, SureButton } from "../components/Halt.js";
 import { MarketPhase } from "../components/MarketPhase.js";
 import { OnItsWay } from "../components/OnItsWay.js";
 import { Lots, Positions } from "../components/Positions.js";
@@ -71,6 +71,8 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
       phase: session.phase(),
       phaseName: session.phaseName(),
       haltedAt: session.haltedAt(),
+      disabledSince: session.disabledSince(trader),
+      everybody: session.isOperator ? session.everybody() : [],
       open: session.openCounts(),
       indicative: session.indicative(),
       positions: session.positions(),
@@ -132,7 +134,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
 
   const stop = session.isOperator && (
     <Panel title="Stop trading" aside={<span className="muted small">operator</span>}>
-      <HaltControls halted={isHalted} open={view.open} label={(who) => session.label(who)} busy={sending} onSend={submit} />
+      <HaltControls halted={isHalted} open={view.open} everybody={view.everybody} disabledSince={(who) => session.disabledSince(who)} label={(who) => session.label(who)} busy={sending} onSend={submit} />
     </Panel>
   );
 
@@ -145,6 +147,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
     <div className="page">
       {session.onItsWay && <OnItsWay sent={session.onItsWay} />}
       {isHalted && <HaltNotice since={view.haltedAt} mayCancel={!["AuctionNoCancel", "AuctionRandomClose"].includes(view.phaseName)} />}
+      {view.disabledSince !== undefined && <DisabledNotice since={view.disabledSince} />}
       <div className="stats">
         <Stat label="Last trade" value={view.lastPrice ?? "–"} />
         <Stat label="Best bid" value={view.bestBid ?? "–"} tone="bid" />
@@ -240,7 +243,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                   {error}
                 </p>
               )}
-              <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`} disabled={sending}>
+              <button type="submit" className={`btn block ${side === "Buy" ? "buy" : "sell"}`} disabled={sending || view.disabledSince !== undefined}>
                 {side} {type === "Market" ? "at market" : type === "IOC" ? "IOC" : type === "FOK" ? "FOK" : postOnly ? "post-only" : "limit"}
                 {!session.shared && ` · event ${view.lastSeq + 1}`}
               </button>

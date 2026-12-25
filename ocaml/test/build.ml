@@ -68,6 +68,8 @@ let phase change = Change_phase change
 let cancel_all who = Cancel_own (participant who)
 let operator_cancels who = Operator_cancel (Orders_of (participant who))
 let operator_cancels_everybody = Operator_cancel Everybodys
+let disable who = Disable (participant who)
+let enable who = Enable (participant who)
 
 let auction reference_price band_percent =
   Change_phase (To_auction_input { reference_price = Price.of_int_exn reference_price; band_percent })

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { canonicalOutput, canonicalReplay } from "../../src/replay/canonical.js";
 import { plainLog } from "../../src/sim/crossCheck.js";
 import { RejectReason, type OrderId, type Output, type Price, type Qty, type SeqNo } from "../../src/domain/types.js";
-import { amendWhole, buy, cancel, cancelAll, cancelEverybody, halt, resume, sell } from "../support/builders.js";
+import { amendWhole, buy, cancel, cancelAll, cancelEverybody, disable, enable, halt, resume, sell } from "../support/builders.js";
 
 const [id, px, lots, seq] = [(n: number) => n as OrderId, (n: number) => n as Price, (n: number) => n as Qty, (n: number) => n as SeqNo];
 
@@ -86,6 +86,13 @@ describe("canonical replay text", () => {
       {"events":5,"validBytes":608,"stateHash":"53e16004fc3ac75ad68724cb574d612a3249ab0e74f802618e4722dac4549e61"}
       "
     `);
+  });
+
+  it("the state says who is disabled, by name and since when, and only as long as somebody is (D92)", () => {
+    expect([{ since: seq(7), type: "Disabled" }, { since: null, type: "Enabled" }].map((o) => JSON.stringify(canonicalOutput(o as Output)))).toEqual(['{"type":"Disabled","since":7}', '{"type":"Enabled","since":null}']);
+    const log = plainLog([buy(1, 100, 1), halt, disable("P2"), disable("P1"), disable("P2"), enable("P1"), enable("P2")]);
+    const end = (n: number) => /"phase":.*$/m.exec(canonicalReplay(`${log.split("\n").slice(0, n).join("\n")}\n`, 9))?.[0];
+    expect([2, 3, 5, 6, 7].map(end)).toEqual(['', ',"disabled":[["P2",3]]', ',"disabled":[["P1",4],["P2",3]]', ',"disabled":[["P2",3]]', ''].map((text) => `"phase":["Continuous"],"halted":2${text}}`));
   });
 
   it("a halt, its end and a mass cancel have answers of their own, and the state says that the market is halted only as long as it is (D88)", () => {

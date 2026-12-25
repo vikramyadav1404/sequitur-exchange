@@ -61,6 +61,8 @@ let show_command = function
   | Cancel_own who -> sprintf "cancel all orders of %s" (Participant.to_string who)
   | Operator_cancel Everybodys -> "operator cancels all orders of everybody"
   | Operator_cancel (Orders_of who) -> sprintf "operator cancels all orders of %s" (Participant.to_string who)
+  | Disable who -> sprintf "disable %s" (Participant.to_string who)
+  | Enable who -> sprintf "enable %s" (Participant.to_string who)
   | Order (New order) -> show_new order
   | Order (Cancel i) -> sprintf "cancel #%d" (id i)
   | Order (Amend { id = i; change }) -> sprintf "amend #%d%s" (id i) (show_change change)
@@ -102,6 +104,9 @@ let show_output = function
   | Resumed { since = None } -> "Resumed, but it was not halted"
   | All_cancelled orders -> sprintf "All cancelled: %d" orders
   | Cancel_all_rejected reason -> sprintf "Cancel all: rejected (%s)" (Canonical.reject_reason reason)
+  | Disabled { since } -> sprintf "Disabled since e%d" since
+  | Enabled { since = Some since } -> sprintf "Enabled, he was disabled since e%d" since
+  | Enabled { since = None } -> "Enabled, but he was not disabled"
 
 (* ---------- the book as a price ladder ---------- *)
 
@@ -142,7 +147,8 @@ let tell_book (module Book : Book_intf.S) commands =
     let order_command =
       match command with
       | Order c -> c
-      | Cancel_own _ | Operator_cancel _ | Halt | Resume | Set_config _ | Change_phase _ -> invalid_arg "not for a book"
+      | Cancel_own _ | Operator_cancel _ | Halt | Resume | Disable _ | Enable _ | Set_config _ | Change_phase _ ->
+          invalid_arg "not for a book"
     in
     let book, outputs = Book.apply book order_command in
     let buys = Book.orders book Buy and sells = Book.orders book Sell in

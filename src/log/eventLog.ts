@@ -14,6 +14,7 @@
 //     {"type":"PhaseChange","to":"AuctionRandomClose","seed":7,"window":5}, or just "to" for the other phases.
 //   {"type":"Halt"}, {"type":"Resume"}, {"type":"CancelAll","participant":"P1"} (sent by P1), and from the operator
 //     {"type":"OperatorCancel","participant":"P1"} or {"type":"OperatorCancel","everybody":true}: exactly one of the two (D88).
+//   {"type":"Disable","participant":"P1"} and {"type":"Enable","participant":"P1"}, both from the operator (D92).
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 //   In a v3 record also next to the command, "ts":1000,"ref":"k7Qz","command":{...}: the sender's own number for it (D59).
@@ -113,6 +114,8 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
       command = { type: c.type };
       break;
     case "CancelAll":
+    case "Disable":
+    case "Enable":
       command = { type: c.type, participant: c.participant };
       break;
     case "OperatorCancel":
@@ -401,6 +404,7 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
   if (type === "PhaseChange" && version !== 1) return parsePhaseChange(raw);
   if ((type === "Halt" || type === "Resume") && version !== 1) return only(raw, ["type"]) ?? ok({ type });
   if ((type === "CancelAll" || type === "OperatorCancel") && version !== 1) return parseMassCancel(raw, type);
+  if ((type === "Disable" || type === "Enable") && version !== 1) return parseAbout(raw, type);
   const who = version === 1 ? [] : ["participant"];
   const allowed: Record<string, readonly string[]> = {
     NewLimit: ["type", "orderId", ...who, "side", "price", "qty"],
@@ -487,6 +491,11 @@ function parseMassCancel(raw: Record<string, unknown>, type: "CancelAll" | "Oper
     return raw["everybody"] === true ? ok({ type, everybody: true }) : err("everybody must be true when present");
   }
   if (type === "OperatorCancel" && !("participant" in raw)) return err("OperatorCancel needs a participant, or everybody: true");
+  return parseAbout(raw, type);
+}
+
+/** A command that is about one participant, and nothing else. */
+function parseAbout(raw: Record<string, unknown>, type: "CancelAll" | "OperatorCancel" | "Disable" | "Enable"): Result<EngineCommand> {
   const wrong = only(raw, ["type", "participant"]);
   if (wrong !== undefined) return wrong;
   const who = parseParticipant(raw["participant"]);

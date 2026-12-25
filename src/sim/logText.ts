@@ -72,6 +72,8 @@ function scaled(c: EngineCommand, ticks: number, lots: number): EngineCommand {
     case "OperatorCancel":
     case "Halt":
     case "Resume":
+    case "Disable":
+    case "Enable":
       return c;
     case "PhaseChange":
       return c.to === "AuctionInput" ? { ...c, referencePrice: px(c.referencePrice) } : c;

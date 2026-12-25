@@ -45,6 +45,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Pre-trade risk gate | max order qty, max absolute position (open orders counted as if filled), price collar around the last trade, per-participant overrides; set by a logged `ConfigSet` command | `npx vitest run test/risk` | D32-D34 |
 | Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
 | Trading halt and mass cancel | the operator stops the market in any phase and lets it go on where it was; all orders of one trader, or of everybody, are cancelled in one event; every trader can do it for his own ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/halt.stories.test.ts test/server/halt.test.ts` | D88 |
+| Putting a trader out | one logged command of the operator cancels all open orders of a trader and refuses every new one, on every machine and in every replay, until another one lets him in again ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/disable.stories.test.ts test/server/disable.test.ts` | D92 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
@@ -395,7 +396,7 @@ One market for everybody who opens the page. The server is the durable exchange 
     order is on two disks, and the operator chooses another leader if one dies: [docs/cluster.md](docs/cluster.md). (D83 to D86)
 
 At the start the server prints a second link for its operator, who can change the market phase, for example to hold a
-closing auction with everybody. If something goes wrong he can halt the market and cancel all orders, of one trader or of everybody:
+closing auction with everybody. If something goes wrong he can halt the market, cancel all orders of one trader or of everybody, and disable a trader:
 [docs/halt.md](docs/halt.md). `--lan` also lets other devices of the same network in. The market is kept in `data/market`.
 
 **On the internet.** GitHub Pages only serves files, so it can't run this. Two ways that can:

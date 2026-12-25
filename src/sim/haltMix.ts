@@ -1,6 +1,6 @@
 // MARKETS THAT ARE HALTED, AND ORDERS THAT ARE CANCELLED ALL AT ONCE (D88). In the other random markets most of the time is continuous trading.
 // Here it is about what comes together seldom: a halt in every phase, an auction that is due while nothing may trade, orders of all kinds that
-// somebody cancels together, and all of it again right after it.
+// somebody cancels together, and all of it again right after it. If somebody asks for it, the operator also disables traders and enables them (D92).
 
 import { transitionAllowed } from "../auction/phase.js";
 import { assertNever, orderId, participantId, PHASE_NAMES, price, qty, type EngineCommand, type ParticipantId, type PhaseName, type Side } from "../domain/types.js";
@@ -30,12 +30,13 @@ const NEXT: Record<PhaseName, PhaseName> = {
   Closed: "PreOpen",
 };
 
-/** `count` commands; the same seed always gives the same ones. */
-export function haltMix(seed: number, count: number): EngineCommand[] {
+/** `count` commands; the same seed always gives the same ones. Without `disables` they are the same as ever. */
+export function haltMix(seed: number, count: number, disables = false): EngineCommand[] {
   const rand = new Rand(seed);
   let last = 0;
   let phase: PhaseName = "Continuous"; // where the market should be by now. An auction may have closed by itself, or it could not be closed
   let halted = false;
+  const out = new Set<ParticipantId>(); // who is disabled
 
   const px = () => valid(price(rand.int(96, 104)));
   const lots = () => valid(qty(rand.int(1, 9)));
@@ -48,6 +49,14 @@ export function haltMix(seed: number, count: number): EngineCommand[] {
     if (halted && rand.chance(12)) {
       halted = false;
       return { type: "Resume" };
+    }
+    // Whoever is disabled comes back after some commands. Now and then it is said twice, or about somebody whom it does not concern.
+    if (disables && rand.chance(out.size > 0 ? 12 : 5)) {
+      const participant = out.size > 0 && rand.chance(60) ? rand.pick([...out]) : who();
+      const type = rand.chance(out.has(participant) ? 85 : 10) ? "Enable" : "Disable";
+      if (type === "Enable") out.delete(participant);
+      else out.add(participant);
+      return { type, participant };
     }
     const kind = (phase === "PreOpen" || phase === "Closed") && rand.chance(35) ? "phase" : rand.weighted(KINDS);
     switch (kind) {

@@ -102,7 +102,9 @@ export type Ahead = { readonly nextId: number; find(sender: string, ref: string)
 
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
 /** Only the operator can send these. */
-const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet", "Halt", "Resume", "OperatorCancel"];
+const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet", "Halt", "Resume", "OperatorCancel", "Disable", "Enable"];
+/** These say about whom they are, and he has to be somebody. */
+const ABOUT_ONE: readonly unknown[] = ["OperatorCancel", "Disable", "Enable"];
 /** A trader in the log, and the name that he has taken (D91). */
 export type Pseudonym = { readonly participant: ParticipantId; readonly name: ParticipantId };
 /** All operators together count as one more sender. No trader can have this name. */
@@ -300,7 +302,8 @@ export class Market {
   }
   /** The same, also for the traders of the house. The operator may write a name differently than its owner. */
   private inLog(who: string): ParticipantId | undefined {
-    const known = [...this.exchange.current().book.participants(), ...NOBODYS].find((p) => p.toLowerCase() === who.toLowerCase());
+    const { book, disabled } = this.exchange.current(); // somebody can be disabled before his first order, and then the names do not know him after a restart
+    const known = [...book.participants(), ...disabled.keys(), ...NOBODYS].find((p) => p.toLowerCase() === who.toLowerCase());
     return known ?? this.names.inLog(who) ?? (this.taken.has(who.toLowerCase()) ? (who as ParticipantId) : undefined);
   }
 
@@ -472,6 +475,9 @@ export class Market {
     // command that is in the log.
     if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: { known: before } } : refuse("used", "this ref belongs to another command");
 
+    // The engine refuses his orders, too (D92). But a program that goes on sending must not fill the log with that.
+    const since = isControl ? undefined : this.exchange.current().disabled.get(who);
+    if (since !== undefined) return refuse("disabled", `the operator has disabled you since event ${since}`);
     if (body["type"] === "CancelAll") {
       if (!this.stops.take(who)) return refuse("too fast", `at most ${STOPS.burst} times at once, and then one every ${1 / STOPS.perSecond} seconds`);
     } else if (!isControl && !this.withinLimit(who)) return refuse("too fast", `at most ${PER_SECOND} commands a second`);
@@ -482,7 +488,7 @@ export class Market {
     } else if (body["type"] === "CancelAll") {
       if ("participant" in body && body["participant"] !== who) return refuse("not allowed", "these are not your orders. Only the operator can cancel all orders of somebody else");
       raw = { ...body, participant: who };
-    } else if (body["type"] === "OperatorCancel" && typeof body["participant"] === "string") {
+    } else if (ABOUT_ONE.includes(body["type"]) && typeof body["participant"] === "string") {
       const wrong = this.notInLog(body["participant"]);
       if (wrong !== undefined) return refuse("bad request", wrong);
     } else if (!isControl && "orderId" in body) {
@@ -667,6 +673,11 @@ export class Market {
 
   phase(): PhaseName {
     return phaseName(this.exchange.current().phase);
+  }
+
+  /** The event that has disabled this trader (D92); undefined if he is not disabled. */
+  disabledSince(who: ParticipantId): SeqNo | undefined {
+    return this.exchange.current().disabled.get(who);
   }
 
   /** The event that has halted the market (D88); 0 if it is not halted. */

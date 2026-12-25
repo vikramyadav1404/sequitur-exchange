@@ -135,6 +135,8 @@ type command =
   | Operator_cancel of whose  (** the operator does it, in any phase *)
   | Halt  (** nothing trades, and no order is taken or changed, until [Resume] *)
   | Resume
+  | Disable of Participant.t  (** his orders are cancelled, and he gets no new one in until [Enable] (D92) *)
+  | Enable of Participant.t
   | Set_config of risk_config
   | Change_phase of phase_change
 
@@ -153,6 +155,7 @@ type reject_reason =
   | Risk_position
   | Wrong_phase
   | Market_halted
+  | Trader_disabled
   | Outside_auction_limit
 
 type phase_name = Pre_open | Continuous | Auction_input | Auction_no_cancel | Auction_random_close | Closed
@@ -177,6 +180,8 @@ type output =
   | Resumed of { since : int option }  (** the event that had halted it; [None]: it was not halted *)
   | All_cancelled of int  (** the end of a mass cancel; so many [Cancelled] come before it *)
   | Cancel_all_rejected of reject_reason  (** all of his orders are still there *)
+  | Disabled of { since : int }  (** the event that has disabled him: this one, or an earlier one *)
+  | Enabled of { since : int option }  (** the event that had disabled him; [None]: he was not disabled *)
 
 (** {1 Orders in a book} *)
 

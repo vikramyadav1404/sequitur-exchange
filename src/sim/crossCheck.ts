@@ -57,8 +57,8 @@ export function checkAmends(seed: number, events: number, other: OtherEngine): S
 }
 
 /** The same for markets that are halted and in which somebody cancels all orders, in every phase (D88). */
-export function checkHalts(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
-  const commands = haltMix(seed, events);
+export function checkHalts(seed: number, events: number, other: OtherEngine, disables = false): SeedResult | undefined {
+  const commands = haltMix(seed, events, disables);
   return check(commands, plainLog(commands), other);
 }
 

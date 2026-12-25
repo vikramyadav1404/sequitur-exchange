@@ -23,6 +23,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
         (* An order was amended by its whole quantity (D87). From then on what the orders have filled decides about
            later events, so it is part of the state's text. *)
     halted_at : int option;  (* the event that has halted the market (D88) *)
+    disabled : int Participant_map.t;  (* who gets no order in, and since which event (D92) *)
   }
 
   let initial =
@@ -33,6 +34,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
       phase = Continuous;
       tells_filled = false;
       halted_at = None;
+      disabled = Participant_map.empty;
     }
 
   let last_seq state = state.last_seq
@@ -144,6 +146,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
   let order_command state command =
     match (state.phase, command) with
     | _, (New { id; _ } | Amend { id; _ }) when Option.is_some state.halted_at -> refuse state id Market_halted
+    | _, New { id; participant; _ } when Participant_map.mem participant state.disabled -> refuse state id Trader_disabled
     | Closing_auction auction, _ -> collect state auction command
     | (Pre_open | Continuous | Closed), Cancel _ -> Book.apply state.book command |> with_book state
     | (Pre_open | Closed), (New { id; _ } | Amend { id; _ }) -> refuse state id Wrong_phase
@@ -180,6 +183,17 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     | Closing_auction { stage = No_cancel _ | Random_close _; _ } -> (state, [ Cancel_all_rejected Wrong_phase ])
     | Closing_auction { stage = Input; _ } | Pre_open | Continuous | Closed ->
         cancel_all state (Participant.equal participant)
+
+  (** Cancel all of his orders and take no new one from him: both in one event, so nothing can come in between (D92). *)
+  let disable state participant ~seq =
+    let since = Option.value (Participant_map.find_opt participant state.disabled) ~default:seq in
+    let disabled = Participant_map.add participant since state.disabled in
+    let state, outputs = cancel_all { state with disabled } (Participant.equal participant) in
+    (state, Disabled { since } :: outputs)
+
+  let enable state participant =
+    let since = Participant_map.find_opt participant state.disabled in
+    ({ state with disabled = Participant_map.remove participant state.disabled }, [ Enabled { since } ])
 
   (** Trade everything that can trade at one price, cancel what is left of the at-auction orders, and close. *)
   let uncross_and_close state (auction : Phase.auction) =
@@ -278,13 +292,16 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
           let since = Option.value state.halted_at ~default:seq in
           ({ state with halted_at = Some since }, [ Halted { since } ])
       | Resume -> ({ state with halted_at = None }, [ Resumed { since = state.halted_at } ])
+      | Disable participant -> disable state participant ~seq
+      | Enable participant -> enable state participant
       | Set_config config -> ({ state with risk = { state.risk with config } }, [])
       | Change_phase change -> change_phase state change ~seq
     in
     let names_whole =
       match command with
       | Order (Amend { change; _ }) -> Option.is_some (new_whole change)
-      | Order (New _ | Cancel _) | Cancel_own _ | Operator_cancel _ | Halt | Resume | Set_config _ | Change_phase _ ->
+      | Order (New _ | Cancel _)
+      | Cancel_own _ | Operator_cancel _ | Halt | Resume | Disable _ | Enable _ | Set_config _ | Change_phase _ ->
           false
     in
     let refused = List.exists (function Rejected _ -> true | _ -> false) [@warning "-4"] in
@@ -293,7 +310,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
   let canonical state =
     Canonical.state ~last_seq:state.last_seq ~buys:(orders state Buy) ~sells:(orders state Sell)
       ~used_ids:(Book.used_ids state.book) ~risk:state.risk ~phase:state.phase ~tells_filled:state.tells_filled
-      ~halted_at:state.halted_at
+      ~halted_at:state.halted_at ~disabled:state.disabled
 end
 
 module Real = Make (Order_book) (Uncross)

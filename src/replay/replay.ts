@@ -1,6 +1,6 @@
 // DETERMINISTIC REPLAY + STATE HASHING.
 //
-// State hash (contract, hash format v6 - D44, D87, D88): SHA-256 (hex) of the canonical JSON
+// State hash (contract, hash format v7 - D44, D87, D88, D92): SHA-256 (hex) of the canonical JSON
 //   {"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],
 //    "risk":{"config":[collar,maxOrderQty,maxAbsPosition,[[participant,maxOrderQty,maxAbsPosition],...]],
 //            "positions":[[participant,lots],...],"lastTradePrice":price|null},
@@ -9,7 +9,8 @@
 //   A resting post-only order is [id,qty,participant,"postOnly"] (D29; only when set).
 //   From the first amend on that names a whole order (newTotalQty, D87) there is one more key at the end, "filled":[[id,lots],...]: what
 //   the resting orders have filled, only those that have, in the order of the book, first the bids. Without such an amend this is format v4.
-//   As long as the market is halted (D88) "halted":N is the last key: the event that has halted it. Otherwise this is format v5.
+//   As long as the market is halted (D88) there is "halted":N behind that: the event that has halted it. Otherwise this is format v5.
+//   As long as somebody is disabled (D92) "disabled":[[participant,N],...] is the last key, sorted by participant: since which event. Otherwise v6.
 // - bids best -> worst, asks best -> worst, orders in FIFO order inside a level
 // - usedIds sorted ascending (they decide future duplicate rejects, so they are state)
 // Only arrays and fixed key order are used, so the same state always gives the same bytes.
@@ -19,7 +20,7 @@ import { canonicalPhase } from "../auction/phase.js";
 import { canonicalRisk } from "../risk/riskGate.js";
 import { initialState, isHalted, stepInPlace, type EngineState } from "../engine/engine.js";
 import { readEvents } from "../storage/logFile.js";
-import type { Output, Price, SeqNo, SequencedEvent, Side } from "../domain/types.js";
+import type { Output, ParticipantId, Price, SeqNo, SequencedEvent, Side } from "../domain/types.js";
 
 export type Checkpoint = { readonly seq: SeqNo; readonly stateHash: string };
 
@@ -72,8 +73,12 @@ function canonicalPieces(state: EngineState, take: (piece: string) => void): voi
     next("]");
   }
   if (isHalted(state)) take(`,"halted":${state.haltedAt}`);
+  if (state.disabled.size > 0) take(`,"disabled":${JSON.stringify(canonicalDisabled(state.disabled))}`);
   take("}");
 }
+
+/** Who is disabled, and since which event, in a fixed order. */
+export const canonicalDisabled = (disabled: EngineState["disabled"]): [ParticipantId, SeqNo][] => [...disabled].sort(([a], [b]) => (a < b ? -1 : 1));
 
 /** All of it as one string. For small states. */
 export function canonicalState(state: EngineState): string {

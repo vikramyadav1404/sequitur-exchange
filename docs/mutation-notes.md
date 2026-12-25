@@ -758,3 +758,8 @@ Remaining, **equivalent**:
 |---|---|---|
 | `market.ts` | whether a trader's line is in the file is looked up under his pseudonym | then `keep` is asked every time, and it knows by itself that the line is there |
 | `leaderDesk.ts` | the new token is made for the name that the operator has sent | it is the same trader: names and pseudonyms both lead to him |
+
+## One command puts a trader out (D92)
+
+Planted by hand in the engine, the state hash, the three forms of a saved state, the log reader, `market.ts`, `answers.ts`, `sender.ts` and the two programs that print the state, one at a time: every one of them was noticed. In OCaml the same
+stories have the same text, and a mix of random markets with disabled traders is compared between the two engines byte for byte.

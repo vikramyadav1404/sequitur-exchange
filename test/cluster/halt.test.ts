@@ -57,6 +57,35 @@ describe("on three machines", () => {
     expect(new Set([one, two, last].map(hash)).size).toBe(1);
   });
 
+  it("whoever is disabled is out from its place in the log on: an order that was on its way before it is cancelled with the others, a later one is refused, on every machine and also under the next leader (D92)", () => {
+    const [one, two, last] = busy();
+    const before = one.order("Asha", buy(89, 1));
+    const off = one.order("Boss", { type: "Disable", participant: "Asha", ref: "d" }, true);
+    const after = one.order("Asha", buy(88, 1)); // the leader has not applied it yet, so the engine has to refuse this one
+    expect([before.answer, off.answer, after.answer]).toEqual([undefined, undefined, undefined]);
+    two.follow(one);
+    expect([before.answer, off.answer, after.answer]).toEqual([good(5), good(6), good(7)]);
+    expect(one.order("Asha", buy(88, 1)).answer).toMatchObject({ ok: false, why: "disabled" }); // from now on it does not get as far as the journal
+    last.follow(one);
+    for (const m of [one, two, last]) {
+      expect([market(m).disabledSince("Asha" as ParticipantId), open(m), answer(m, 7)], `machine ${m.nr}`).toEqual([6, [3], [{ type: "Rejected", orderId: 5, reason: "trader disabled" }]]);
+      expect(market(m).answerTo(6)?.[0]).toEqual({ type: "Disabled", since: 6 });
+    }
+    // The leader is gone. The next one knows it, and answers the same request in the same way.
+    expect(two.stand(last)).toBe(true);
+    last.follow(two);
+    expect(two.order("Asha", buy(88, 1)).answer).toMatchObject({ ok: false, why: "disabled" });
+    expect(two.order("Boss", { type: "Disable", participant: "Asha", ref: "d" }, true).answer).toEqual(good(6));
+    const on = two.order("Boss", { type: "Enable", participant: "Asha" }, true);
+    last.follow(two);
+    expect(on.answer?.ok).toBe(true);
+    const back = two.order("Asha", buy(88, 1));
+    last.follow(two);
+    one.restart();
+    one.follow(two);
+    expect([back.answer?.ok, new Set([one, two, last].map(hash)).size, open(one).length]).toEqual([true, 1, 2]);
+  });
+
   it("a mass cancel is about what is open at its place in the log, and not about what its sender saw: also about a trade and an order that were on their way before it", () => {
     const [one, two, last] = busy();
     const trade = one.order("Uma", sell(91, 1)); // with order 3 of Ravi, who has 3 lots there

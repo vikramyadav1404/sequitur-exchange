@@ -39,8 +39,9 @@ function reaches(s: EngineState): Map<string, number> {
 
 /** Checks one log and returns how often the interesting things have happened. */
 function watch(commands: readonly EngineCommand[]) {
-  const seen = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0 };
+  const seen = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0, disabled: 0 };
   let haltedSince: number | undefined; // counted here, from the commands alone
+  const disabled = new Map<ParticipantId, number>(); // the same
   let state = initialState();
   const sent = new Map<OrderId, Sent>();
   commands.forEach((command, i) => {
@@ -80,6 +81,22 @@ function watch(commands: readonly EngineCommand[]) {
       must(last?.type === "Resumed" && last.since === (haltedSince ?? null), "the answer to a resume is wrong");
       haltedSince = undefined;
     }
+    // D92: whoever is disabled has no open order, nothing of his gets in, and nobody else hears that he is disabled.
+    if (command.type === "Disable") {
+      const since = disabled.get(command.participant) ?? i + 1;
+      disabled.set(command.participant, since);
+      const at = r.outputs.findIndex((o) => o.type === "Disabled");
+      must(JSON.stringify(r.outputs[at]) === JSON.stringify({ type: "Disabled", since }), "the answer to a Disable is wrong");
+      const [gone, last] = [r.outputs.slice(at + 1, -1), r.outputs.at(-1)];
+      must(gone.every((o) => o.type === "Cancelled") && last?.type === "AllCancelled" && last.orders === gone.length, "it does not say what it has cancelled");
+    }
+    if (command.type === "Enable") {
+      must(JSON.stringify(r.outputs.at(-1)) === JSON.stringify({ type: "Enabled", since: disabled.get(command.participant) ?? null }), "the answer to an Enable is wrong");
+      disabled.delete(command.participant);
+    }
+    must(![...restingIn(state).map((o) => o.who), ...waitingIn(state).map((o) => o.participant)].some((who) => disabled.has(who)), "somebody who is disabled has an open order");
+    if (isNewOrder(command) && !isHalted) must(r.outputs.some((o) => o.type === "Rejected" && o.reason === "trader disabled") === disabled.has(command.participant), "refused because he is disabled, and he is not, or the other way round");
+    if (disabled.size > 0) seen.disabled++;
     // A mass cancel ends every order that it is about and no other one, and it says of each of them what was left, and how many it were.
     if (command.type === "CancelAll" || command.type === "OperatorCancel") {
       const isWanted = (who: ParticipantId) => (command.type === "OperatorCancel" && command.everybody === true) || who === command.participant;
@@ -215,9 +232,10 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     ["randomCommands with amends that name the whole order", (seed: number) => randomCommands(seed, EVENTS, true)],
     ["amendMix", (seed: number) => amendMix(seed, EVENTS)],
     ["haltMix", (seed: number) => haltMix(seed, EVENTS)],
+    ["haltMix with disabled traders", (seed: number) => haltMix(seed, EVENTS, true)],
     ["randomCommands with halts and mass cancels", (seed: number) => randomCommands(seed, EVENTS, true, true)],
   ] as const)("no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s", (name, make) => {
-    const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0 };
+    const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0, disabled: 0 };
     for (let seed = 1; seed <= LOGS; seed++) {
       try {
         const seen = watch(make(seed));
@@ -229,9 +247,10 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     // The logs have to reach what is checked, or the checks say nothing.
     expect(total.fills / LOGS).toBeGreaterThan(5);
     expect(total.refused / LOGS).toBeGreaterThan(5);
-    const halts = name === "haltMix" || name.includes("halts");
+    const halts = name.startsWith("haltMix") || name.includes("halts");
     if (!halts) expect(total.beyondLimit / LOGS).toBeGreaterThan(name.startsWith("marketMix") ? 1 : 0);
     expect(total.halted / LOGS).toBeGreaterThan(halts ? 10 : -1);
+    expect(total.disabled / LOGS).toBeGreaterThan(name.includes("disabled") ? 20 : -1);
     expect(total.cancelledTogether / LOGS).toBeGreaterThan(halts ? 1 : -1);
     if (name.startsWith("marketMix")) expect(total.cameBack / LOGS).toBeGreaterThan(0.1);
   });

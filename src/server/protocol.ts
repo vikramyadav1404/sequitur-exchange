@@ -37,7 +37,7 @@ export type StatusReply = {
 export type ClusterStatus = { readonly machine: number; readonly role: string; readonly leader: number | null; readonly term: number };
 
 /** Why something was refused. */
-export type Why = "bad request" | "not signed in" | "not allowed" | "taken" | "used" | "unknown order" | "too fast" | "full" | "other log" | "damaged" | "stopped" | "no leader" | "not confirmed";
+export type Why = "bad request" | "not signed in" | "not allowed" | "disabled" | "taken" | "used" | "unknown order" | "too fast" | "full" | "other log" | "damaged" | "stopped" | "no leader" | "not confirmed";
 export type Problem = { readonly why: Why; readonly error: string };
 
 /** The last event that a client has. The checksum tells the server if it is really an event of this log. */

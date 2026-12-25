@@ -38,6 +38,7 @@ let reject_reason = function
   | Risk_position -> "risk: position limit"
   | Wrong_phase -> "wrong phase"
   | Market_halted -> "market halted"
+  | Trader_disabled -> "trader disabled"
   | Outside_auction_limit -> "outside auction price limit"
 
 (** A field that is only written when it is true. *)
@@ -72,6 +73,8 @@ let output o =
     | Resumed { since } -> ("Resumed", [ ("since", option (fun seq -> Int seq) since) ])
     | All_cancelled orders -> ("AllCancelled", [ ("orders", Int orders) ])
     | Cancel_all_rejected reason -> ("CancelAllRejected", [ ("reason", String (reject_reason reason)) ])
+    | Disabled { since } -> ("Disabled", [ ("since", Int since) ])
+    | Enabled { since } -> ("Enabled", [ ("since", option (fun seq -> Int seq) since) ])
   in
   Object (("type", String kind) :: fields)
 
@@ -131,8 +134,9 @@ let phase (p : Phase.t) =
           List (List.map waiting at_auction);
         ]
 
-let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase ~tells_filled ~halted_at =
+let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase ~tells_filled ~halted_at ~disabled =
   let filled (o : resting) = if o.filled > 0 then Some (List [ id o.id; Int o.filled ]) else None in
+  let since (who, seq) = List [ participant who; Int seq ] in
   print
     (Object
        ([
@@ -144,4 +148,8 @@ let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase
           ("phase", phase current_phase);
         ]
        @ (if tells_filled then [ ("filled", List (List.filter_map filled (buys @ sells))) ] else [])
-       @ match halted_at with None -> [] | Some seq -> [ ("halted", Int seq) ]))
+       @ (match halted_at with None -> [] | Some seq -> [ ("halted", Int seq) ])
+       @
+       match Participant_map.bindings disabled with
+       | [] -> []
+       | all -> [ ("disabled", List (List.map since all)) ]))

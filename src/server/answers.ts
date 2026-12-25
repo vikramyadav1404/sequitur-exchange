@@ -1,4 +1,4 @@
-// WHAT THE ENGINE HAS ANSWERED (D88) to a mass cancel, a halt or a resume. The page works that out itself, because it has a copy of the
+// WHAT THE ENGINE HAS ANSWERED (D88, D92) to a mass cancel, a halt or a resume, and when somebody was disabled or enabled. The page works that out itself, because it has a copy of the
 // market (D58). But these commands are also for somebody who only has a script and is in a hurry, so the server tells it. If the answer got
 // lost, he asks again with the same ref (D59), and then it has to be the same one. So the last ones are kept, and recovery brings back the
 // ones of all events that it goes through again. Older ones are gone: that the command counts is known for ever, the list of the orders is not.
@@ -10,7 +10,7 @@ export const MOST_TOLD = 10_000;
 /** So many outputs are kept, of all answers together. */
 export const MOST_KEPT = 50_000;
 
-const TOLD: readonly EngineCommand["type"][] = ["CancelAll", "OperatorCancel", "Halt", "Resume"];
+const TOLD: readonly EngineCommand["type"][] = ["CancelAll", "OperatorCancel", "Halt", "Resume", "Disable", "Enable"];
 
 export class Answers {
   private readonly answers = new Map<number, readonly Output[]>(); // the oldest one first

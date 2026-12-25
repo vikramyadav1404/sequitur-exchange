@@ -1,7 +1,7 @@
-// HALTS AND MASS CANCELS ON THE PAGE (D88): what the page sends, what it says about it, and whose orders there are to cancel. No browser code, so
+// HALTS, MASS CANCELS AND DISABLED TRADERS ON THE PAGE (D88, D92): what the page sends, what it says about it, and whose orders there are to cancel. No browser code, so
 // the tests run it as it is.
 
-import { isNewOrder, type CancelAll, type EngineCommand, type Halt, type OperatorCancel, type Output, type Resume } from "../../../src/domain/types.js";
+import { isNewOrder, type CancelAll, type Disable, type Enable, type EngineCommand, type Halt, type OperatorCancel, type Output, type Resume } from "../../../src/domain/types.js";
 import type { EngineState } from "../../../src/engine/engine.js";
 
 /** What is sent to a server for a command. It gives new orders their number, and it knows who sends something. */
@@ -11,7 +11,7 @@ export function bodyOf(command: EngineCommand): object {
     return rest;
   }
   if (command.type === "CancelAll") return { type: command.type };
-  return command; // the participant of an OperatorCancel is not the one who sends it
+  return command; // the participant in what an operator sends is not the one who sends it
 }
 
 /** How many open orders everybody has, also the ones that wait for the uncross of an auction: what a mass cancel is about. */
@@ -25,7 +25,7 @@ export function openCounts(state: Pick<EngineState, "book" | "phase">): [who: st
 
 export const orders = (n: number): string => (n === 1 ? "1 order" : `${n} orders`);
 
-export function describeStop(c: Halt | Resume | CancelAll | OperatorCancel): string {
+export function describeStop(c: Halt | Resume | CancelAll | OperatorCancel | Disable | Enable): string {
   switch (c.type) {
     case "Halt":
       return "Halt the market";
@@ -35,10 +35,14 @@ export function describeStop(c: Halt | Resume | CancelAll | OperatorCancel): str
       return `Cancel all orders of ${c.participant}`;
     case "OperatorCancel":
       return `Operator cancels all orders of ${c.everybody === true ? "everybody" : c.participant}`;
+    case "Disable":
+      return `Disable ${c.participant}`;
+    case "Enable":
+      return `Enable ${c.participant}`;
   }
 }
 
-export function describeStopped(o: Extract<Output, { type: "Halted" | "Resumed" | "AllCancelled" | "CancelAllRejected" }>): string {
+export function describeStopped(o: Extract<Output, { type: "Halted" | "Resumed" | "AllCancelled" | "CancelAllRejected" | "Disabled" | "Enabled" }>): string {
   switch (o.type) {
     case "Halted":
       return `The market is halted since event ${o.since}`;
@@ -48,6 +52,10 @@ export function describeStopped(o: Extract<Output, { type: "Halted" | "Resumed" 
       return o.orders === 0 ? "There was no open order to cancel" : `${orders(o.orders)} cancelled`;
     case "CancelAllRejected":
       return "Nothing was cancelled: in this part of the auction only the operator can cancel orders";
+    case "Disabled":
+      return `This trader is disabled since event ${o.since}`;
+    case "Enabled":
+      return o.since === null ? "This trader was not disabled" : `This trader may trade again. He was disabled since event ${o.since}`;
   }
 }
 

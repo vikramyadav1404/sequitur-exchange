@@ -145,7 +145,7 @@ Give all of them the same `SEQUITUR_OPERATOR_KEY`. Their clocks have to be right
 | New version of the program | one machine after the other, the leader last; wait until each one counts again |
 
 Why the leader last: a machine does not confirm an event that it can't read, and an old version can't read what only a new one knows, for example an amend by the whole quantity
-(D87) or a trading halt (D88). If the leader is new and both followers are old, such an event is not confirmed, and nothing behind it, until one of them has the new version, too. Its sender hears `not confirmed`.
+(D87), a trading halt (D88) or a disabled trader (D92). If the leader is new and both followers are old, such an event is not confirmed, and nothing behind it, until one of them has the new version, too. Its sender hears `not confirmed`.
 Nothing is lost, but the market stands still. If only one follower is old, the market goes on without it.
 
 ### The leader is gone
