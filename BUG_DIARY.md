@@ -469,6 +469,18 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: every price is there once.
 - **Covered by**: `test/web/priceLabels.test.ts`.
 
+## B46 - REAL: lots that were filled while an amend was on its way were traded a second time
+- **Found by**: comparing D29 with what FIX, OUCH and CME say about the same field. No test had noticed it, because all of them ask if the code does what D29 says. It did.
+- **Counterexample**: `buy(#1, 100, 10)`. Its sender sends an amend to 8, and `sell(#2, 100, 5)` arrives first. Then 8 are left, and in the end he has bought 13. With both requests on their way
+  at the same time to a running server this happened whenever the fill came first. On the page it was worse. Whoever changed only the price sent the old quantity as well, if something had been
+  filled since the form was opened: 4 of 10 were filled, he changed 100 to 101, and in the end he had 14.
+- **Root cause**: the quantity said what should be left. What that means depends on how much is filled when the amend arrives, and its sender can't know that. D29 had the right worry and the
+  wrong answer. The page compared what was in the form with the order as it was by then, and not with what it had shown.
+- **Fix**: an amend names the whole order, with what it has filled (D87). The page sends only what was changed.
+- **Why the model did not show it**: in `spec/Matching.tla` a command counts in the moment in which it is sent. `spec/Amend.tla` has the way between the two. With the old rule TLC finds a trader
+  who gets more than he has ever asked for after four steps.
+- **Covered by**: `test/stories/amendWhole.stories.test.ts`, `test/server/amend.test.ts`, `test/web/amend.test.ts`, `test/engine/amendWorld.test.ts`.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

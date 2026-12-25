@@ -23,13 +23,12 @@ import {
   price,
   qty,
   seqNo,
+  type Amend,
   type Command,
   type EngineCommand,
   type OrderId,
   type Output,
   type PhaseName,
-  type Price,
-  type Qty,
   type StpMode,
   type Result,
   type SequencedEvent,
@@ -56,7 +55,8 @@ export type OpenOrder = {
   readonly orderId: OrderId;
   readonly side: Side;
   readonly price: number;
-  readonly qty: number;
+  readonly qty: number; // what is left
+  readonly filled: number;
   readonly queuePosition: number; // 1 = next to fill at its price
 };
 
@@ -237,12 +237,13 @@ export abstract class MarketView {
   /** Resting orders whose engine participant is `participant`. */
   openOrders(participant: string): OpenOrder[] {
     const snap = this.snapshot();
+    const { book } = this.current();
     const out: OpenOrder[] = [];
     for (const [side, levels] of [["Buy", snap.bids], ["Sell", snap.asks]] as const) {
       for (const level of levels) {
         level.orders.forEach((o, i) => {
           if (o.participant === participant) {
-            out.push({ orderId: o.orderId, side, price: level.price, qty: o.qty, queuePosition: i + 1 });
+            out.push({ orderId: o.orderId, side, price: level.price, qty: o.qty, filled: book.filledOf(o.orderId), queuePosition: i + 1 });
           }
         });
       }
@@ -333,23 +334,6 @@ export function cancelCommand(id: OrderId): Command {
   return { type: "Cancel", orderId: id };
 }
 
-/** Amend (D29): new price and/or new remaining qty; an empty field keeps the current value. */
-export function amendCommand(id: OrderId, priceText: string, qtyText: string, current: { price: number; qty: number }): Result<Command> {
-  let newPrice: Price | undefined;
-  let newQty: Qty | undefined;
-  if (priceText.trim() !== "" && Number(priceText) !== current.price) {
-    const p = price(Number(priceText));
-    if (!p.ok) return p;
-    newPrice = p.value;
-  }
-  if (qtyText.trim() !== "" && Number(qtyText) !== current.qty) {
-    const q = qty(Number(qtyText));
-    if (!q.ok) return q;
-    newQty = q.value;
-  }
-  if (newPrice === undefined && newQty === undefined) return err("Change the price or the quantity");
-  return ok({ type: "Amend", orderId: id, ...(newPrice === undefined ? {} : { newPrice }), ...(newQty === undefined ? {} : { newQty }) });
-}
 
 export type PhaseForm = { readonly referencePrice: string; readonly bandPercent: string; readonly seed: string; readonly window: string };
 
@@ -426,13 +410,16 @@ export function describeCommand(c: EngineCommand): string {
     case "Cancel":
       return `Cancel #${c.orderId}`;
     case "Amend":
-      return `Amend #${c.orderId}${c.newPrice === undefined ? "" : ` price ${c.newPrice}`}${c.newQty === undefined ? "" : ` qty ${c.newQty}`}`;
+      return `Amend #${c.orderId}${c.newPrice === undefined ? "" : ` price ${c.newPrice}`}${amount(c)}`;
     case "ConfigSet":
       return `Risk config ${JSON.stringify(c.config)}`;
     case "PhaseChange":
       return `Phase → ${c.to}${c.to === "AuctionInput" ? ` (ref ${c.referencePrice}, band ±${c.bandPercent}%)` : c.to === "AuctionRandomClose" ? ` (seed ${c.seed}, window ${c.window})` : ""}`;
   }
 }
+
+/** Older logs say what should be left (D29), newer ones the whole order (D87). */
+const amount = (c: Amend): string => (c.newTotalQty !== undefined ? ` to ${c.newTotalQty} in all` : c.newQty !== undefined ? ` to ${c.newQty} left` : "");
 
 const stpText = (m: StpMode | undefined): string => (m === undefined || m === "CancelResting" ? "" : ` · STP ${m}`);
 
@@ -471,9 +458,9 @@ export function describeOutput(o: Output): string {
     case "Fill":
       return `Filled ${o.qty} @ ${o.price} against #${o.makerId}`;
     case "Cancelled":
-      return `Cancelled #${o.orderId}, ${o.remainingQty} not filled${o.selfMatch === true ? " (self-match prevention)" : ""}`;
+      return `Cancelled #${o.orderId}, ${o.remainingQty} not filled${o.selfMatch === true ? " (self-match prevention)" : o.byAmend === true ? " (it has filled all that the amend asks for)" : ""}`;
     case "Amended":
-      return `Amended #${o.orderId} to ${o.qty} @ ${o.price}`;
+      return `Amended #${o.orderId} to ${o.qty} @ ${o.price}${o.filled === undefined ? "" : ` (${o.filled + o.qty} in all, ${o.filled} filled)`}`;
     case "Reduced":
       return `Reduced #${o.orderId} by ${o.by} (self-match prevention), ${o.remainingQty} left`;
     case "PhaseChanged":

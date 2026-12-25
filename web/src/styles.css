@@ -1013,6 +1013,11 @@ code {
   border: 1px solid var(--line-2);
   background: var(--bg);
 }
+@media (min-width: 600px) {
+  .mine-list li > .mono {
+    white-space: nowrap;
+  }
+}
 .mine-list li .row-buttons {
   display: flex;
   gap: 6px;

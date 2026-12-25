@@ -441,6 +441,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | N76 | Many newcomers do not hold up orders (D82, B37) | `test/server/newcomers.test.ts` > "are told of at once if they are few, and together if they are many" |
 | N77 | Nobody can send the amend of older logs any more; whoever does is told what to send (D87) | `test/server/amend.test.ts` > "is refused with a text that says what to send instead, and nothing is written" |
 | N78 | In an older log it means what it always meant, and a repeat of one from before the update is answered as before (D59, D87) | `test/server/amend.test.ts` > "means in an older log what it always meant, and whoever has sent it before the update hears that it is there" |
+| N79 | The page sends only what was changed in the form since it was opened (B46) | `test/web/amend.test.ts` > "sends only what was changed, whatever has been filled since it was opened (B46)" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

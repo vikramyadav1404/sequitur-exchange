@@ -8,8 +8,8 @@ import { MarketPhase } from "../components/MarketPhase.js";
 import { OnItsWay } from "../components/OnItsWay.js";
 import { Lots, Positions } from "../components/Positions.js";
 import { Queue } from "../components/Queue.js";
+import { amendCommand, amendHint, openAmend, type AmendForm } from "../exchange/amend.js";
 import {
-  amendCommand,
   buildCommand,
   cancelCommand,
   describeCommand,
@@ -19,7 +19,6 @@ import {
   LiveSession,
   type HistoryEntry,
   type MarketView,
-  type OpenOrder,
   type OrderType,
   type PhaseForm,
 } from "../exchange/session.js";
@@ -45,7 +44,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
   const [qtyText, setQtyText] = useState("5");
   const [postOnly, setPostOnly] = useState(false);
   const [stp, setStp] = useState<StpMode>("CancelResting");
-  const [amending, setAmending] = useState<{ id: OrderId; price: string; qty: string; error?: string } | undefined>();
+  const [amending, setAmending] = useState<AmendForm | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [last, setLast] = useState<HistoryEntry | undefined>();
   const [sending, setSending] = useState(false);
@@ -104,12 +103,10 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
 
   const cancel = async (id: OrderId) => setError(await submit(cancelCommand(id)));
 
-  const startAmend = (o: OpenOrder) => setAmending({ id: o.orderId, price: String(o.price), qty: String(o.qty) });
-
-  const sendAmend = async (e: FormEvent, o: OpenOrder) => {
+  const sendAmend = async (e: FormEvent) => {
     e.preventDefault();
     if (amending === undefined) return;
-    const cmd = amendCommand(o.orderId, amending.price, amending.qty, o);
+    const cmd = amendCommand(amending);
     if (!cmd.ok) {
       setAmending({ ...amending, error: cmd.error });
       return;
@@ -270,9 +267,12 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                     <span className="mono">
                       {o.qty} @ {o.price}
                     </span>
-                    <span className="muted small">#{o.orderId} · place {o.queuePosition}</span>
+                    <span className="muted small">
+                      #{o.orderId} · place {o.queuePosition}
+                      {o.filled > 0 && ` · ${o.filled} of ${o.filled + o.qty} filled`}
+                    </span>
                     <span className="row-buttons">
-                      <button type="button" className="btn small ghost" onClick={() => (amending?.id === o.orderId ? setAmending(undefined) : startAmend(o))}>
+                      <button type="button" className="btn small ghost" onClick={() => setAmending(amending?.id === o.orderId ? undefined : openAmend(o))}>
                         Amend
                       </button>
                       <button type="button" className="btn small ghost" disabled={sending} onClick={() => cancel(o.orderId)}>
@@ -280,19 +280,19 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                       </button>
                     </span>
                     {amending?.id === o.orderId && (
-                      <form className="amend" onSubmit={(e) => sendAmend(e, o)} noValidate>
+                      <form className="amend" onSubmit={sendAmend} noValidate>
                         <label className="field">
                           <span>New price</span>
                           <input inputMode="numeric" value={amending.price} onChange={(e) => setAmending({ ...amending, price: e.target.value, error: undefined })} />
                         </label>
                         <label className="field">
-                          <span>New quantity left</span>
-                          <input inputMode="numeric" value={amending.qty} onChange={(e) => setAmending({ ...amending, qty: e.target.value, error: undefined })} />
+                          <span>Whole quantity</span>
+                          <input inputMode="numeric" value={amending.whole} onChange={(e) => setAmending({ ...amending, whole: e.target.value, error: undefined })} />
                         </label>
                         <button type="submit" className="btn small" disabled={sending}>
                           Send amend
                         </button>
-                        <p className="hint">Same price and less quantity keeps your place; a new price or more quantity goes to the back.</p>
+                        <p className="hint">{amendHint(amending, o)}</p>
                         {amending.error && (
                           <p className="field-error" role="alert">
                             {amending.error}
