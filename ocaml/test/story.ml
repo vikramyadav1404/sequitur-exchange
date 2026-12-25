@@ -56,6 +56,11 @@ let show_config (config : risk_config) =
   json ((field "collarTicks" config.collar_ticks :: own config.default_limits) @ [ overrides ])
 
 let show_command = function
+  | Halt -> "halt"
+  | Resume -> "resume"
+  | Cancel_own who -> sprintf "cancel all orders of %s" (Participant.to_string who)
+  | Operator_cancel Everybodys -> "operator cancels all orders of everybody"
+  | Operator_cancel (Orders_of who) -> sprintf "operator cancels all orders of %s" (Participant.to_string who)
   | Order (New order) -> show_new order
   | Order (Cancel i) -> sprintf "cancel #%d" (id i)
   | Order (Amend { id = i; change }) -> sprintf "amend #%d%s" (id i) (show_change change)
@@ -87,10 +92,16 @@ let show_output = function
   | Reduced { id = i; by; remaining } ->
       sprintf "Reduced #%d by %d (%d left) [self-match]" (id i) (qty by) (qty remaining)
   | Phase_changed name -> sprintf "Phase -> %s" (Canonical.phase_name name)
-  | Phase_change_rejected { from; target } ->
-      sprintf "PhaseChange %s -> %s rejected" (Canonical.phase_name from) (Canonical.phase_name target)
+  | Phase_change_rejected { from; target; would_trade } ->
+      let why = if would_trade then ": it would trade, and the market is halted" else "" in
+      sprintf "PhaseChange %s -> %s rejected%s" (Canonical.phase_name from) (Canonical.phase_name target) why
   | Uncrossed None -> "Uncrossed: nothing can trade"
   | Uncrossed (Some (p, volume)) -> sprintf "Uncrossed at %d, volume %d" (price p) volume
+  | Halted { since } -> sprintf "Halted since e%d" since
+  | Resumed { since = Some since } -> sprintf "Resumed, it was halted since e%d" since
+  | Resumed { since = None } -> "Resumed, but it was not halted"
+  | All_cancelled orders -> sprintf "All cancelled: %d" orders
+  | Cancel_all_rejected reason -> sprintf "Cancel all: rejected (%s)" (Canonical.reject_reason reason)
 
 (* ---------- the book as a price ladder ---------- *)
 
@@ -129,7 +140,9 @@ let print_same real reference =
 let tell_book (module Book : Book_intf.S) commands =
   let one (book, number) command =
     let order_command =
-      match command with Order c -> c | Set_config _ | Change_phase _ -> invalid_arg "not for a book"
+      match command with
+      | Order c -> c
+      | Cancel_own _ | Operator_cancel _ | Halt | Resume | Set_config _ | Change_phase _ -> invalid_arg "not for a book"
     in
     let book, outputs = Book.apply book order_command in
     let buys = Book.orders book Buy and sells = Book.orders book Sell in

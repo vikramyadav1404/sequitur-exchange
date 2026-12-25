@@ -37,6 +37,7 @@ let reject_reason = function
   | Risk_price_collar -> "risk: price outside collar"
   | Risk_position -> "risk: position limit"
   | Wrong_phase -> "wrong phase"
+  | Market_halted -> "market halted"
   | Outside_auction_limit -> "outside auction price limit"
 
 (** A field that is only written when it is true. *)
@@ -62,10 +63,15 @@ let output o =
           [ ("orderId", id a.id); ("side", side a.side); ("price", price a.price); ("qty", qty a.qty) ] @ filled )
     | Reduced r -> ("Reduced", [ ("orderId", id r.id); ("by", qty r.by); ("remainingQty", qty r.remaining) ])
     | Phase_changed phase -> ("PhaseChanged", [ ("phase", String (phase_name phase)) ])
-    | Phase_change_rejected { from; target } ->
-        ("PhaseChangeRejected", [ ("from", String (phase_name from)); ("to", String (phase_name target)) ])
+    | Phase_change_rejected { from; target; would_trade } ->
+        ( "PhaseChangeRejected",
+          [ ("from", String (phase_name from)); ("to", String (phase_name target)) ] @ flag "halted" would_trade )
     | Uncrossed None -> ("Uncrossed", [ ("price", Null); ("volume", Int 0) ])
     | Uncrossed (Some (at, volume)) -> ("Uncrossed", [ ("price", price at); ("volume", Int volume) ])
+    | Halted { since } -> ("Halted", [ ("since", Int since) ])
+    | Resumed { since } -> ("Resumed", [ ("since", option (fun seq -> Int seq) since) ])
+    | All_cancelled orders -> ("AllCancelled", [ ("orders", Int orders) ])
+    | Cancel_all_rejected reason -> ("CancelAllRejected", [ ("reason", String (reject_reason reason)) ])
   in
   Object (("type", String kind) :: fields)
 
@@ -125,7 +131,7 @@ let phase (p : Phase.t) =
           List (List.map waiting at_auction);
         ]
 
-let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase ~tells_filled =
+let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase ~tells_filled ~halted_at =
   let filled (o : resting) = if o.filled > 0 then Some (List [ id o.id; Int o.filled ]) else None in
   print
     (Object
@@ -137,4 +143,5 @@ let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase
           ("risk", risk risk_state);
           ("phase", phase current_phase);
         ]
-       @ if tells_filled then [ ("filled", List (List.filter_map filled (buys @ sells))) ] else []))
+       @ (if tells_filled then [ ("filled", List (List.filter_map filled (buys @ sells))) ] else [])
+       @ match halted_at with None -> [] | Some seq -> [ ("halted", Int seq) ]))

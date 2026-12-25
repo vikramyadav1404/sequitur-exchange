@@ -22,9 +22,19 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     tells_filled : bool;
         (* An order was amended by its whole quantity (D87). From then on what the orders have filled decides about
            later events, so it is part of the state's text. *)
+    halted_at : int option;  (* the event that has halted the market (D88) *)
   }
 
-  let initial = { book = Book.empty; last_seq = 0; risk = Risk.initial; phase = Continuous; tells_filled = false }
+  let initial =
+    {
+      book = Book.empty;
+      last_seq = 0;
+      risk = Risk.initial;
+      phase = Continuous;
+      tells_filled = false;
+      halted_at = None;
+    }
+
   let last_seq state = state.last_seq
   let orders state side = Book.orders state.book side
   let risk state = state.risk
@@ -130,8 +140,10 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
           | Some reason -> refuse state id reason
           | None -> Book.auction_amend state.book id change |> with_book state)
 
+  (** A cancel goes on also in a halted market, as far as the phase allows it. Orders and amends do not (D88). *)
   let order_command state command =
     match (state.phase, command) with
+    | _, (New { id; _ } | Amend { id; _ }) when Option.is_some state.halted_at -> refuse state id Market_halted
     | Closing_auction auction, _ -> collect state auction command
     | (Pre_open | Continuous | Closed), Cancel _ -> Book.apply state.book command |> with_book state
     | (Pre_open | Closed), (New { id; _ } | Amend { id; _ }) -> refuse state id Wrong_phase
@@ -140,6 +152,34 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
         match Book.find state.book id with
         | None -> refuse state id Unknown_order_id
         | Some { side; _ } -> trade state command id ~taker_side:side)
+
+  (** Cancel all open orders of these participants in one event (D88): the buys in their priority order, the sells, and
+      then the at-auction orders that wait. *)
+  let cancel_all state is_wanted =
+    let in_book =
+      List.filter (fun (o : resting) -> is_wanted o.participant) (orders state Buy @ orders state Sell)
+    in
+    let one book (o : resting) = Book.apply book (Cancel o.id) in
+    let book, cancelled = List.fold_left_map one state.book in_book in
+    let phase, waiting =
+      match state.phase with
+      | Closing_auction auction ->
+          let gone, stay =
+            List.partition (fun (o : Phase.at_auction) -> is_wanted o.participant) auction.at_auction
+          in
+          (Phase.Closing_auction { auction with at_auction = stay }, gone)
+      | (Pre_open | Continuous | Closed) as phase -> (phase, [])
+    in
+    let cancel (o : Phase.at_auction) = Cancelled { id = o.id; remaining = o.qty; self_match = false } in
+    let gone = List.concat cancelled @ List.map cancel waiting in
+    ({ state with book; phase }, gone @ [ All_cancelled (List.length gone) ])
+
+  (** A participant can do by himself what he could do order by order. *)
+  let cancel_own state participant =
+    match state.phase with
+    | Closing_auction { stage = No_cancel _ | Random_close _; _ } -> (state, [ Cancel_all_rejected Wrong_phase ])
+    | Closing_auction { stage = Input; _ } | Pre_open | Continuous | Closed ->
+        cancel_all state (Participant.equal participant)
 
   (** Trade everything that can trade at one price, cancel what is left of the at-auction orders, and close. *)
   let uncross_and_close state (auction : Phase.auction) =
@@ -179,6 +219,10 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
   (** The allowed changes of phase, each with the data that it needs. *)
   let change_phase state change ~seq =
     let move phase = ({ state with phase }, [ Phase_changed (Phase.name phase) ]) in
+    let refused ~would_trade =
+      let from = Phase.name state.phase and target = Phase.target change in
+      (state, [ Phase_change_rejected { from; target; would_trade } ])
+    in
     match[@warning "-4"] (state.phase, change) with
     | Pre_open, To_continuous -> move Continuous
     | Continuous, To_auction_input { reference_price; band_percent } ->
@@ -196,20 +240,28 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     | Closing_auction ({ stage = No_cancel range; _ } as auction), To_auction_random_close { seed; window } ->
         let close_at = Phase.close_at ~change_seq:seq ~seed ~window in
         move (Closing_auction { auction with stage = Random_close { range; close_at } })
-    | Closing_auction auction, To_closed -> uncross_and_close state auction
+    | Closing_auction auction, To_closed ->
+        let ((_, outputs) as closed) = uncross_and_close state auction in
+        let trades = List.exists (function Fill _ -> true | _ -> false) outputs in
+        (* Nothing trades in a halted market (D88). *)
+        if trades && Option.is_some state.halted_at then refused ~would_trade:true else closed
     | Continuous, To_closed -> move Closed
     | Closed, To_pre_open -> move Pre_open
     | _ ->
         (* A wildcard on purpose: a change that is not listed above is refused, also with a new phase. *)
-        (state, [ Phase_change_rejected { from = Phase.name state.phase; target = Phase.target change } ])
+        refused ~would_trade:false
 
   let step state { seq; command } =
     let expected = state.last_seq + 1 in
     if seq <> expected then raise (Sequence_error { expected; got = seq });
     let state = { state with last_seq = seq } in
-    (* The random close comes before the first event that has reached its number. *)
+    (* The random close comes before the first event that has reached its number. In a halted market it waits, and a halt
+       that comes at that moment is the first of the two (D88). *)
+    let stands_still = Option.is_some state.halted_at || match[@warning "-4"] command with Halt -> true | _ -> false in
     let is_due (auction : Phase.auction) =
-      match auction.stage with Random_close { close_at; _ } -> seq >= close_at | Input | No_cancel _ -> false
+      match auction.stage with
+      | Random_close { close_at; _ } -> seq >= close_at && not stands_still
+      | Input | No_cancel _ -> false
     in
     let state, closing =
       match state.phase with
@@ -219,13 +271,21 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     let state, outputs =
       match command with
       | Order command -> order_command { state with risk = Risk.after_sending state.risk command } command
+      | Cancel_own participant -> cancel_own state participant
+      | Operator_cancel Everybodys -> cancel_all state (fun _ -> true)
+      | Operator_cancel (Orders_of participant) -> cancel_all state (Participant.equal participant)
+      | Halt ->
+          let since = Option.value state.halted_at ~default:seq in
+          ({ state with halted_at = Some since }, [ Halted { since } ])
+      | Resume -> ({ state with halted_at = None }, [ Resumed { since = state.halted_at } ])
       | Set_config config -> ({ state with risk = { state.risk with config } }, [])
       | Change_phase change -> change_phase state change ~seq
     in
     let names_whole =
       match command with
       | Order (Amend { change; _ }) -> Option.is_some (new_whole change)
-      | Order (New _ | Cancel _) | Set_config _ | Change_phase _ -> false
+      | Order (New _ | Cancel _) | Cancel_own _ | Operator_cancel _ | Halt | Resume | Set_config _ | Change_phase _ ->
+          false
     in
     let refused = List.exists (function Rejected _ -> true | _ -> false) [@warning "-4"] in
     ({ state with tells_filled = state.tells_filled || (names_whole && not (refused outputs)) }, closing @ outputs)
@@ -233,6 +293,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
   let canonical state =
     Canonical.state ~last_seq:state.last_seq ~buys:(orders state Buy) ~sells:(orders state Sell)
       ~used_ids:(Book.used_ids state.book) ~risk:state.risk ~phase:state.phase ~tells_filled:state.tells_filled
+      ~halted_at:state.halted_at
 end
 
 module Real = Make (Order_book) (Uncross)

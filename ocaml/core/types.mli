@@ -126,7 +126,17 @@ type phase_change =
   | To_auction_random_close of { seed : int; window : int }
   | To_closed
 
-type command = Order of order_command | Set_config of risk_config | Change_phase of phase_change
+(** Whose orders the operator cancels. *)
+type whose = Everybodys | Orders_of of Participant.t
+
+type command =
+  | Order of order_command
+  | Cancel_own of Participant.t  (** a participant cancels all of his open orders (D88) *)
+  | Operator_cancel of whose  (** the operator does it, in any phase *)
+  | Halt  (** nothing trades, and no order is taken or changed, until [Resume] *)
+  | Resume
+  | Set_config of risk_config
+  | Change_phase of phase_change
 
 (** A command with its place in the log: 1, 2, 3, ... The log also has a time for every event. It is not here,
     so the engine can't use it. *)
@@ -142,6 +152,7 @@ type reject_reason =
   | Risk_price_collar
   | Risk_position
   | Wrong_phase
+  | Market_halted
   | Outside_auction_limit
 
 type phase_name = Pre_open | Continuous | Auction_input | Auction_no_cancel | Auction_random_close | Closed
@@ -159,8 +170,13 @@ type output =
   | Reduced of { id : Order_id.t; by : Qty.t; remaining : Qty.t }
       (** Self-match prevention took lots off an order that stays alive. *)
   | Phase_changed of phase_name
-  | Phase_change_rejected of { from : phase_name; target : phase_name }
+  | Phase_change_rejected of { from : phase_name; target : phase_name; would_trade : bool }
+      (** [would_trade]: it is refused only because the market is halted, and the end of this auction would trade (D88) *)
   | Uncrossed of (Price.t * int) option  (** price and volume; [None]: nothing could trade *)
+  | Halted of { since : int }  (** the event that has halted the market: this one, or an earlier one *)
+  | Resumed of { since : int option }  (** the event that had halted it; [None]: it was not halted *)
+  | All_cancelled of int  (** the end of a mass cancel; so many [Cancelled] come before it *)
+  | Cancel_all_rejected of reject_reason  (** all of his orders are still there *)
 
 (** {1 Orders in a book} *)
 

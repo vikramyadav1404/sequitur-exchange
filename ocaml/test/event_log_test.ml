@@ -109,17 +109,59 @@ let%expect_test "every command" =
     refused: unknown type toString
     |}]
 
+let%expect_test "a halt and a mass cancel: whose orders are cancelled is always in the record" =
+  List.iter
+    (fun command -> show (v2 command))
+    [
+      {|{"type":"Halt"}|};
+      {|{"type":"Resume"}|};
+      {|{"type":"CancelAll","participant":"bob"}|};
+      {|{"type":"OperatorCancel","participant":"bob"}|};
+      {|{"type":"OperatorCancel","everybody":true}|};
+      {|{"type":"Halt","participant":"bob"}|};
+      {|{"type":"Resume","since":1}|};
+      {|{"type":"CancelAll"}|};
+      {|{"type":"CancelAll","everybody":true}|};
+      {|{"type":"CancelAll","participant":""}|};
+      {|{"type":"OperatorCancel"}|};
+      {|{"type":"OperatorCancel","everybody":false}|};
+      {|{"type":"OperatorCancel","everybody":1}|};
+      {|{"type":"OperatorCancel","participant":"bob","everybody":true}|};
+      {|{"type":"OperatorCancel","participant":7}|};
+    ];
+  [%expect {|
+    1: halt
+    1: resume
+    1: cancel all orders of bob
+    1: operator cancels all orders of bob
+    1: operator cancels all orders of everybody
+    refused: unexpected field: participant
+    refused: unexpected field: since
+    refused: missing field: participant
+    refused: unexpected field: everybody
+    refused: wrong value for participant
+    refused: missing field: participant
+    refused: wrong value for everybody
+    refused: wrong value for everybody
+    refused: unexpected field: participant
+    refused: wrong value for participant
+    |}]
+
 let%expect_test "v1 has no participants and no newer commands" =
   let v1 command = Printf.sprintf {|{"seq":1,"ts":1000,"command":%s}|} command in
   show (v1 {|{"type":"NewMarket","orderId":1,"side":"Buy","qty":5,"participant":"P1"}|});
   show (v1 {|{"type":"NewMarket","orderId":1,"side":"Buy","qty":5,"stp":"CancelBoth"}|});
   show (v1 {|{"type":"Amend","orderId":1,"newQty":2}|});
   show (v1 {|{"type":"PhaseChange","to":"Closed"}|});
+  show (v1 {|{"type":"Halt"}|});
+  show (v1 {|{"type":"OperatorCancel","everybody":true}|});
   [%expect {|
     refused: unexpected field: participant
     refused: unexpected field: stp
     refused: unknown type Amend
     refused: unknown type PhaseChange
+    refused: unknown type Halt
+    refused: unknown type OperatorCancel
     |}]
 
 let%expect_test "a number may be written in any JSON way, but it has to be whole and in range" =

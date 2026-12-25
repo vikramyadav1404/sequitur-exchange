@@ -111,7 +111,17 @@ type phase_change =
   | To_auction_random_close of { seed : int; window : int }
   | To_closed
 
-type command = Order of order_command | Set_config of risk_config | Change_phase of phase_change
+type whose = Everybodys | Orders_of of Participant.t
+
+type command =
+  | Order of order_command
+  | Cancel_own of Participant.t
+  | Operator_cancel of whose
+  | Halt
+  | Resume
+  | Set_config of risk_config
+  | Change_phase of phase_change
+
 type event = { seq : int; command : command }
 
 type reject_reason =
@@ -122,6 +132,7 @@ type reject_reason =
   | Risk_price_collar
   | Risk_position
   | Wrong_phase
+  | Market_halted
   | Outside_auction_limit
 
 type phase_name = Pre_open | Continuous | Auction_input | Auction_no_cancel | Auction_random_close | Closed
@@ -135,8 +146,12 @@ type output =
   | Amended of { id : Order_id.t; side : Side.t; price : Price.t; qty : Qty.t; filled : int option }
   | Reduced of { id : Order_id.t; by : Qty.t; remaining : Qty.t }
   | Phase_changed of phase_name
-  | Phase_change_rejected of { from : phase_name; target : phase_name }
+  | Phase_change_rejected of { from : phase_name; target : phase_name; would_trade : bool }
   | Uncrossed of (Price.t * int) option
+  | Halted of { since : int }
+  | Resumed of { since : int option }
+  | All_cancelled of int
+  | Cancel_all_rejected of reject_reason
 
 type resting = {
   id : Order_id.t;

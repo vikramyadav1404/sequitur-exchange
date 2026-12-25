@@ -10,7 +10,8 @@ val reject_reason : reject_reason -> string
 val outputs : output list -> string
 
 (** The state as JSON; the state hash is the SHA-256 of this text. Both order lists are best price first, then
-    oldest first; [used_ids] is sorted. [tells_filled]: what the orders have filled is in it, too (D87). *)
+    oldest first; [used_ids] is sorted. [tells_filled]: what the orders have filled is in it, too (D87).
+    [halted_at]: the event that has halted the market, if it is halted (D88). *)
 val state :
   last_seq:int ->
   buys:resting list ->
@@ -19,4 +20,5 @@ val state :
   risk:Risk.t ->
   phase:Phase.t ->
   tells_filled:bool ->
+  halted_at:int option ->
   string

@@ -177,6 +177,17 @@ let phase_change fields =
       Ok (Change_phase (To_auction_random_close { seed; window }))
   | other -> Error ("unknown phase " ^ other)
 
+(** Whose orders are cancelled is never left open (D88). *)
+let operator_cancel fields =
+  if List.mem_assoc "everybody" fields then
+    let* () = check_names fields ~required:[ "type"; "everybody" ] ~optional:[] in
+    let* () = get fields "everybody" as_true in
+    Ok (Operator_cancel Everybodys)
+  else
+    let* () = check_names fields ~required:[ "type"; "participant" ] ~optional:[] in
+    let* participant = get fields "participant" as_participant in
+    Ok (Operator_cancel (Orders_of participant))
+
 let command version fields =
   let* name = get fields "type" as_string in
   match (name, version) with
@@ -206,6 +217,14 @@ let command version fields =
       let* limits = get fields "config" as_object in
       config limits
   | "PhaseChange", (V2 | V3) -> phase_change fields
+  | (("Halt" | "Resume") as name), (V2 | V3) ->
+      let* () = check_names fields ~required:[ "type" ] ~optional:[] in
+      Ok (if String.equal name "Halt" then Halt else Resume)
+  | "CancelAll", (V2 | V3) ->
+      let* () = check_names fields ~required:[ "type"; "participant" ] ~optional:[] in
+      let* participant = get fields "participant" as_participant in
+      Ok (Cancel_own participant)
+  | "OperatorCancel", (V2 | V3) -> operator_cancel fields
   | other, _ -> Error ("unknown type " ^ other)
 
 (* ---------- records ---------- *)

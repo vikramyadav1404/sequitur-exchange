@@ -92,7 +92,7 @@ let filled outputs =
   let lots = function
     | Fill { qty; _ } -> Qty.to_int qty
     | Accepted _ | Rejected _ | Cancelled _ | Ended_by_amend _ | Amended _ | Reduced _ | Phase_changed _
-    | Phase_change_rejected _ | Uncrossed _ ->
+    | Phase_change_rejected _ | Uncrossed _ | Halted _ | Resumed _ | All_cancelled _ | Cancel_all_rejected _ ->
         0
   in
   List.fold_left (fun sum output -> sum + lots output) 0 outputs

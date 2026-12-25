@@ -12,6 +12,7 @@ const SOURCES = [
   "test/stories/amendStp.stories.test.ts",
   "test/stories/amendWhole.stories.test.ts",
   "test/stories/fokPostOnly.stories.test.ts",
+  "test/stories/halt.stories.test.ts",
   "test/risk/risk.test.ts",
   "test/risk/riskGate.test.ts",
   "test/auction/auction.test.ts",
