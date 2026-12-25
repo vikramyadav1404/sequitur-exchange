@@ -8,6 +8,7 @@ import { canonicalState, replayEvents, stateHash } from "../../src/replay/replay
 import { scanLog } from "../../src/log/eventLog.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -23,6 +24,7 @@ describe("restarts", { timeout: 3_600_000 }, () => {
   it.each([
     ["change no answer and no state, whenever they come and whatever the newest snapshot is", marketMix],
     ["the same in a market where orders are changed while they are filled (D87)", amendMix],
+    ["the same in a market that is halted in every phase, and where orders are cancelled all at once (D88)", haltMix],
   ] as const)("%s", (_name, make) => {
     const from = new Set<string>();
     for (let seed = 1; seed <= LOGS; seed++) {

@@ -70,6 +70,7 @@ branches with the old one, so this costs O(log R) per order and not a copy (R = 
 | A step that changes the old state | `step` copies the book; a property compares the state before and after | all states are immutable, and mutable containers are hidden from the core |
 | A clock, randomness or a file inside the core | `test/purity.test.ts` searches the sources for names like `Date.now` | `prelude/prelude.ml` hides them. `print_endline` or `Sys.time` in `core/` does not compile |
 | A change of phase without the data of the phase before | a table says what is allowed; then the code checks again and throws "unreachable" | one `match` on (phase, change) both allows a change and hands over its data |
+| A mass cancel that says neither whose orders nor "everybody" | two types of command with one name, and the reader refuses what is in between | `whose` is `Orders_of of Participant.t` or `Everybodys`: there is no third case |
 | An amend with neither a price nor a quantity | the type allows it, the reader refuses it | the type has three cases: new price, new quantity, or both |
 | What should be left of an order, read as the whole order | two fields with different names (D87); whoever uses one has to know which it is | the quantity of an amend is `Whole of Qty.t` or `Left of Qty.t`: nobody gets the number without its meaning |
 | A command or an output that a `switch` forgets | every `switch` must end in `assertNever` | the compiler refuses it. In the core also a wildcard that would hide a new case is an error |
@@ -89,6 +90,7 @@ valid.
 - **Another mix** (`src/sim/marketMix.ts`, D71): limits that are lowered in the middle, few or many traders, narrow and wide books.
 - **Orders that are changed while they are filled** (`src/sim/amendMix.ts`, D87): large orders, many small ones that trade with them, and amends of both kinds.
   And one order that has filled more than there are numbers for.
+- **Halts and mass cancels** (`src/sim/haltMix.ts`, D88): in every phase, a halt often just when the auction would close, and commands of all kinds in between.
 - **Damage**: half of the random logs are cut off, have a flipped bit, a wrong value, a field that is written
   twice, or records that are missing, repeated or swapped. Both engines must stop at the same byte.
 

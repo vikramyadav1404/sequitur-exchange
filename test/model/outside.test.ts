@@ -6,6 +6,7 @@ import { initialState, stepInPlace, type EngineState } from "../../src/engine/en
 import { canonicalState } from "../../src/replay/replay.js";
 import { limitsFor } from "../../src/risk/riskGate.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { isNewOrder, LEGACY_PARTICIPANT, type EngineCommand, type OrderId, type Output, type ParticipantId, type Price, type SeqNo, type Side } from "../../src/domain/types.js";
@@ -213,6 +214,7 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     ["marketMix with amends that name the whole order", (seed: number) => marketMix(seed, EVENTS, 1, true)],
     ["randomCommands with amends that name the whole order", (seed: number) => randomCommands(seed, EVENTS, true)],
     ["amendMix", (seed: number) => amendMix(seed, EVENTS)],
+    ["haltMix", (seed: number) => haltMix(seed, EVENTS)],
     ["randomCommands with halts and mass cancels", (seed: number) => randomCommands(seed, EVENTS, true, true)],
   ] as const)("no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s", (name, make) => {
     const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0 };
@@ -227,7 +229,7 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     // The logs have to reach what is checked, or the checks say nothing.
     expect(total.fills / LOGS).toBeGreaterThan(5);
     expect(total.refused / LOGS).toBeGreaterThan(5);
-    const halts = name.includes("halts");
+    const halts = name === "haltMix" || name.includes("halts");
     if (!halts) expect(total.beyondLimit / LOGS).toBeGreaterThan(name.startsWith("marketMix") ? 1 : 0);
     expect(total.halted / LOGS).toBeGreaterThan(halts ? 10 : -1);
     expect(total.cancelledTogether / LOGS).toBeGreaterThan(halts ? 1 : -1);

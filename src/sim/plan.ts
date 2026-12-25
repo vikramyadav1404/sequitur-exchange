@@ -51,7 +51,7 @@ export function planFor(seed: number, count: number = DEFAULT_STEPS): SimPlan {
     [often(), "flip"],
     [often(), "restart"],
   ];
-  const commands = new CommandSource(rand, seed % 2 === 0); // so half of the seeds have the amends of older logs only
+  const commands = new CommandSource(rand, seed % 2 === 0, seed % 5 === 0); // half of the seeds have the amends of older logs only, and a fifth has halts and mass cancels
   const step = (kind: SimStep["kind"]): SimStep => {
     switch (kind) {
       case "submit":

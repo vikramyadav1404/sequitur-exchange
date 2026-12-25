@@ -7,6 +7,7 @@ import { canonicalState, stateHash } from "../../src/replay/replay.js";
 import { decodeSnapshot, encodeSnapshot } from "../../src/storage/snapshot.js";
 import { valid } from "../../src/sim/commands.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { LEGACY_PARTICIPANT, ref, type EngineCommand, type OrderId, type Output, type Qty, type SeqNo, type Side } from "../../src/domain/types.js";
 
@@ -56,6 +57,7 @@ const withoutPlaces = <T>(x: T): T => JSON.parse(JSON.stringify(x).replace(/"sin
 describe.each([
   ["related markets", (seed: number) => marketMix(seed, EVENTS)],
   ["related markets in which orders are changed while they are filled", (seed: number) => amendMix(seed, EVENTS)], // D87
+  ["related markets that are halted, and in which somebody cancels all orders", (seed: number) => haltMix(seed, EVENTS)], // D88
 ] as const)("%s", { timeout: 3_600_000 }, (_name, mix) => {
 
   it("names of traders and numbers of orders change nothing but themselves, even if later orders have smaller numbers", () => {

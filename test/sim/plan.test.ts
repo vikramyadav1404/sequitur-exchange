@@ -77,7 +77,15 @@ describe("plans", () => {
 
   it("every type of command is generated, with and without its optional parts", () => {
     const types = count(commands.map((c) => (c.type === "NewLimit" && c.postOnly === true ? "PostOnly" : c.type)));
-    expect([...types.keys()].sort()).toEqual(["Amend", "Cancel", "ConfigSet", "NewFOK", "NewIOC", "NewLimit", "NewMarket", "PhaseChange", "PostOnly"]);
+    expect([...types.keys()].sort()).toEqual(["Amend", "Cancel", "CancelAll", "ConfigSet", "Halt", "NewFOK", "NewIOC", "NewLimit", "NewMarket", "OperatorCancel", "PhaseChange", "PostOnly", "Resume"]);
+    // A fifth of the seeds has halts and mass cancels (D88). A halt ends soon, or the rest of the plan would only be refused.
+    const stops = plans.map((p) => ({ seed: p.seed, types: p.steps.flatMap((s) => (s.kind === "submit" && ["Halt", "Resume", "CancelAll", "OperatorCancel"].includes(s.command.type) ? [s.command.type] : [])) }));
+    const have = stops.filter((s) => s.types.length > 0).map((s) => s.seed);
+    expect(have.every((seed) => seed % 5 === 0)).toBe(true);
+    expect(have.length).toBeGreaterThan(20); // of 24
+    const all = count(stops.flatMap((s) => s.types));
+    expect(all.get("Resume") ?? 0).toBeGreaterThan(0.6 * (all.get("Halt") ?? 0));
+    expect(new Set(commands.flatMap((c) => (c.type === "OperatorCancel" ? [c.everybody ?? "one"] : [])))).toEqual(new Set([true, "one"]));
     const phases = commands.flatMap((c) => (c.type === "PhaseChange" ? [c.to] : []));
     expect(new Set(phases)).toEqual(new Set(["PreOpen", "Continuous", "AuctionInput", "AuctionNoCancel", "AuctionRandomClose", "Closed"]));
     const stp = commands.flatMap((c) => ("stp" in c ? [c.stp] : []));

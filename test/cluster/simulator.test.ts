@@ -19,7 +19,7 @@ describe("three simulated machines", () => {
     expect(broken).toEqual([]);
     expect(confirmed).toBeGreaterThan(3_000);
     // Otherwise it would prove little.
-    for (const what of ["elected", "dropped", "two think that they lead", "log taken", "joined", "stopped by its disk", "does not start", "message doubled", "message late", "leader cut off", "bad entry", "not leader any more"]) {
+    for (const what of ["elected", "dropped", "two think that they lead", "log taken", "joined", "stopped by its disk", "does not start", "message doubled", "message late", "leader cut off", "bad entry", "not leader any more", "halted", "all cancelled"]) {
       expect(happened[what] ?? 0, what).toBeGreaterThan(0);
     }
   });

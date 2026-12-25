@@ -3,7 +3,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { amendMix, filledAgain } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
+import { phaseName } from "../../src/auction/phase.js";
 import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { replayEvents } from "../../src/replay/replay.js";
 import { valid } from "../../src/sim/commands.js";
@@ -87,6 +89,38 @@ describe("the plain market", { timeout: 3_600_000 }, () => {
     // The logs have to reach the new cases: an order that has filled something is changed, and one that has filled enough is ended.
     expect(seen.amended / LOGS).toBeGreaterThan(2);
     expect(seen.ended / LOGS).toBeGreaterThan(0.5);
+  });
+
+  it("the same for markets that are halted, and in which somebody cancels all orders, in every phase (D88)", () => {
+    const seen = new Map<string, number>();
+    const see = (what: string) => seen.set(what, (seen.get(what) ?? 0) + 1);
+    for (const seed of seeds) {
+      mustAgree(randomCommands(seed, EVENTS, true, true), `randomCommands(${seed}, ${EVENTS}, true, true)`);
+      const commands = haltMix(seed, EVENTS);
+      mustAgree(commands, `haltMix(${seed}, ${EVENTS})`);
+      let state = initialState();
+      commands.forEach((command, i) => {
+        const { phase, haltedAt } = state;
+        const isDue = phase.kind === "ClosingAuction" && phase.stage.kind === "RandomClose" && i + 1 >= phase.stage.closeAt;
+        const r = stepInPlace(state, { seq: (i + 1) as SeqNo, ts: 0, command });
+        state = r.state;
+        if (command.type === "Halt" && haltedAt === 0) see(isDue ? "halted when a close was due" : `halted in ${phaseName(phase)}`);
+        if (haltedAt > 0 && isDue) see("a close waits");
+        for (const o of r.outputs) {
+          if (o.type === "PhaseChangeRejected" && o.halted === true) see("a close that would trade is refused");
+          if (o.type === "Uncrossed" && haltedAt > 0) see("a close that does not trade");
+          if (o.type === "CancelAllRejected") see("a participant may not cancel");
+          if (o.type === "AllCancelled" && o.orders > 1) see(`${command.type}${"everybody" in command ? " of everybody" : ""}, ${phase.kind}`);
+        }
+      });
+    }
+    // The logs have to reach all of it.
+    const rare = [
+      "halted when a close was due", "a close waits", "a close that would trade is refused", "a close that does not trade", "a participant may not cancel",
+      ...["PreOpen", "Continuous", "AuctionInput", "AuctionNoCancel", "AuctionRandomClose", "Closed"].map((p) => `halted in ${p}`),
+      ...["CancelAll", "OperatorCancel", "OperatorCancel of everybody"].flatMap((c) => ["Continuous", "ClosingAuction", "Closed"].map((p) => `${c}, ${p}`)),
+    ];
+    expect(rare.filter((what) => (seen.get(what) ?? 0) < LOGS / 40)).toEqual([]);
   });
 
   it("the same for thousands of small closing auctions, where many prices trade the same volume", () => {

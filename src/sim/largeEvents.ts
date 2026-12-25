@@ -38,4 +38,8 @@ export const LARGE_EVENTS: Readonly<Record<string, (n: number) => EngineCommand[
     ...times(n, (i) => limit(i + 2, i % 2 === 0 ? "Buy" : "Sell", i % 2 === 0 ? 2 * n + i : 6 * n - i, `A${i % 7}`)),
     { type: "PhaseChange", to: "Closed" },
   ],
+  /** The operator cancels n orders of seven traders, each at a price of its own, on both sides of the book (D88). */
+  cancelEverybody: (n) => [...times(n, (i) => limit(i, i % 2 === 0 ? "Buy" : "Sell", i % 2 === 0 ? 2 * n - i : 2 * n + i, `M${i % 7}`)), { type: "OperatorCancel", everybody: true }],
+  /** One trader cancels n orders, and in the queue one of somebody else is behind each of them. */
+  cancelMine: (n) => [...times(2 * n, (i) => limit(i, "Sell", 100, i % 2 === 0 ? "S" : "T")), { type: "CancelAll", participant: valid(participantId("T")) }],
 };

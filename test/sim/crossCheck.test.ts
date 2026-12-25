@@ -6,9 +6,10 @@ import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { encodeEvent, encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { canonicalReplay } from "../../src/replay/canonical.js";
 import { limitsFor } from "../../src/risk/riskGate.js";
-import { checkAmends, checkMix, checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
+import { checkAmends, checkHalts, checkMix, checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
 import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { Rand } from "../../src/sim/rand.js";
 import { isNewOrder, LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
@@ -16,7 +17,7 @@ import { amend, buy, cancel, fokBuy, iocSell, marketBuy, must, postBuy, sell, wi
 
 const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
 // Functions, so that every test makes its own: Stryker then sees which tests use the generators.
-const allCommands = () => seeds.map((seed) => randomCommands(seed, 40));
+const allCommands = () => seeds.map((seed) => randomCommands(seed, 40, false, seed % 3 === 0));
 const allLogs = () => allCommands().map((commands, i) => randomLog(i + 1, commands));
 
 const TICK_FACTORS = [85_000_000_000_000, 7, 1];
@@ -85,15 +86,36 @@ describe("orders that are changed while they are filled", () => {
   });
 });
 
+describe("markets that are halted", () => {
+  it("the same seed gives the same commands, and a difference is found, with a short list of commands that shows it", () => {
+    expect(haltMix(5, 200)).toEqual(haltMix(5, 200));
+    expect(haltMix(5, 200)).not.toEqual(haltMix(6, 200));
+    const kinds = seeds.slice(0, 20).flatMap((seed) => haltMix(seed, 200)).map((c) => (c.type === "Amend" ? `Amend, ${c.newPrice === undefined ? "same" : "new"} price` : c.type === "ConfigSet" ? `${Object.keys(c.config).length} limits` : c.type));
+    expect(new Set(kinds)).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "Cancel", "Amend, same price", "Amend, new price", "PhaseChange", "Halt", "Resume", "CancelAll", "OperatorCancel", "0 limits", "2 limits"]));
+    expect(checkHalts(3, 60, canonicalReplay)).toBeUndefined();
+    // Another engine that lets orders in during a halt, and one that counts the cancelled orders wrongly.
+    for (const [right, wrong, least] of [[/"reason":"market halted"/g, '"reason":"wrong phase"', 2], [/"orders":1\b/g, '"orders":2', 2]] as const) {
+      const other = (text: string, every: number) => canonicalReplay(text, every).replace(right, wrong);
+      const found = seeds.slice(0, 20).flatMap((seed) => checkHalts(seed, 60, other) ?? []);
+      expect(found.length).toBeGreaterThan(10);
+      expect(Math.min(...found.map((r) => r.commands?.length ?? Infinity))).toBe(least);
+    }
+  });
+});
+
 describe("random logs", () => {
   it("the same seed gives the same log, another seed another one", () => {
     const logs = allLogs();
     expect(randomLog(7, randomCommands(7, 40))).toBe(logs[6]);
+    expect(randomLog(9, randomCommands(9, 40, false, true))).toBe(logs[8]);
     expect(new Set(logs).size).toBe(logs.length);
   });
 
   it("have every command type, small and very large numbers, and no total above 2^53 - 1", () => {
-    expect(new Set(allCommands().flat().map((c) => c.type))).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange"]));
+    const types = (commands: readonly EngineCommand[]) => new Set(commands.map((c) => c.type));
+    const usual = ["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange"];
+    expect(types(allCommands().flat())).toEqual(new Set([...usual, "Halt", "Resume", "CancelAll", "OperatorCancel"]));
+    expect(types(allCommands().filter((_, i) => seeds[i]! % 3 !== 0).flat())).toEqual(new Set(usual)); // only for whoever asks for them
     const settings = allCommands().flat().flatMap((c) => (c.type === "ConfigSet" ? [c.config, ...(c.config.overrides ?? [])] : []));
     expect(new Set(settings.flatMap(Object.keys))).toEqual(new Set(["collarTicks", "maxOrderQty", "maxAbsPosition", "overrides", "participant"]));
     const scales = { ticks: new Set<number>(), lots: new Set<number>() };
@@ -135,7 +157,7 @@ describe("random logs", () => {
       });
     });
     const oldest = ["Cancel", "NewIOC", "NewLimit", "NewMarket"];
-    const all = [...oldest, "Amend", "ConfigSet", "NewFOK", "PhaseChange"].sort();
+    const all = [...oldest, "Amend", "ConfigSet", "NewFOK", "PhaseChange", "Halt", "Resume", "CancelAll", "OperatorCancel"].sort();
     expect([1, 2, 3].map((v) => [...(types[v] ?? [])].sort())).toEqual([oldest, all, all]);
     expect(reordered).toBeGreaterThan(100);
     expect(withoutRef).toBeGreaterThan(refs.length);

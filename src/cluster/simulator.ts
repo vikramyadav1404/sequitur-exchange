@@ -20,7 +20,7 @@ import { Member, NODES, type NodeNr, type Question, type Reply, type Who } from 
 import { Rand } from "../sim/rand.js";
 import { SimFileSystem } from "../sim/simFs.js";
 import { LOG_NAME } from "../storage/recovery.js";
-import type { ParticipantId } from "../domain/types.js";
+import type { OrderId, ParticipantId } from "../domain/types.js";
 import type { Answer } from "../server/market.js";
 
 const DIR = "m";
@@ -67,7 +67,8 @@ type Machine = {
   ran: number; // how many times it was started
 };
 type Message = { readonly from: NodeNr; readonly to: NodeNr; readonly question?: Question; readonly reply?: Reply; readonly due: number };
-type Order = { readonly ref: string; readonly who: ParticipantId; readonly body: object; seq: number | undefined; term: number };
+type Command = { readonly who: ParticipantId; readonly body: object; readonly operator?: true };
+type Order = Command & { readonly ref: string; seq: number | undefined; term: number };
 
 export type ClusterOptions = {
   readonly seed: number;
@@ -102,6 +103,8 @@ export class ClusterSim {
   /** The market as it is: the longest one that any machine has ever had. */
   private readonly truth: string[] = [];
   private readonly refs = new Set<string>();
+  /** Orders that are in the log, but that the engine has refused, because the market was halted. */
+  private readonly neverIn = new Set<number>();
   private readonly checked = new Map<NodeNr, number>();
   private readonly hashes = new Map<number, string>();
   private readonly leaders = new Map<number, string>();
@@ -400,16 +403,30 @@ export class ClusterSim {
   private sendOrder(): void {
     const old = this.orders.filter((o) => o.seq === undefined);
     const isNew = old.length === 0 || this.rand.chance(60);
-    if (isNew) this.orders.push({ ref: `r${this.orders.length}`, ...(this.change() ?? { who: this.rand.pick(["Asha", "Ravi", "Mei"]) as ParticipantId, body: this.command() }), seq: undefined, term: 0 });
+    if (isNew) this.orders.push({ ref: `r${this.orders.length}`, ...(this.stopOrGoOn() ?? this.change() ?? { who: this.rand.pick(["Asha", "Ravi", "Mei"]) as ParticipantId, body: this.command() }), seq: undefined, term: 0 });
     this.submit(isNew ? (this.orders.at(-1) as Order) : this.rand.pick(old));
   }
+  /** In every fifth run now and then: the market is halted for a while, or somebody cancels all orders (D88). */
+  private stopOrGoOn(): Command | undefined {
+    if (this.o.seed % 5 !== 0 || !this.rand.chance(15)) return undefined;
+    const placed = this.orders.filter((o) => o.seq !== undefined && "side" in o.body); // the operator can only name somebody who has sent something
+    const who = placed.length === 0 ? undefined : this.rand.pick(placed).who;
+    const boss = { who: "Boss" as ParticipantId, operator: true as const };
+    return this.rand.weighted<Command>([
+      [3, { ...boss, body: { type: "Halt" } }],
+      [4, { ...boss, body: { type: "Resume" } }],
+      [2, { ...boss, body: { type: "OperatorCancel", everybody: true } }],
+      ...(who === undefined ? [] : [[2, { ...boss, body: { type: "OperatorCancel", participant: who } }], [3, { who, body: { type: "CancelAll" } }]] as [number, Command][]),
+    ]);
+  }
   /** In every second run now and then: one of the confirmed orders is changed, by its whole quantity (D87), or cancelled. It may be filled or gone by now. */
-  private change(): Pick<Order, "who" | "body"> | undefined {
+  private change(): Command | undefined {
     if (this.o.seed % 2 !== 0 || !this.rand.chance(25)) return undefined;
     const placed = this.orders.filter((o) => o.seq !== undefined && "side" in o.body);
     if (placed.length === 0) return undefined;
     const { who, seq } = this.rand.pick(placed.slice(-12));
     const orderId = Number(/"orderId":(\d+)/.exec(this.truth[(seq as number) - 1] as string)?.[1]);
+    if (this.neverIn.has(orderId)) return undefined;
     return { who, body: this.rand.chance(20) ? { type: "Cancel", orderId } : { type: "Amend", orderId, newTotalQty: this.rand.int(1, 12), ...(this.rand.chance(30) ? { newPrice: this.rand.int(98, 102) } : {}) } };
   }
   private command(): object {
@@ -429,7 +446,7 @@ export class ClusterSim {
     const m = this.rand.pick(leaders);
     this.does(m, () => {
       m.desk?.openMarket();
-      m.desk?.submit(o.who, { ...o.body, ref: o.ref }, false, (a) => this.answered(o, a, m));
+      m.desk?.submit(o.who, { ...o.body, ref: o.ref }, o.operator === true, (a) => this.answered(o, a, m));
     });
   }
   private answered(o: Order, a: Answer<number>, m: Machine): void {
@@ -465,6 +482,10 @@ export class ClusterSim {
         const ref = /"ref":"(\w+)"/.exec(line)?.[1];
         if (ref !== undefined && this.refs.has(ref)) throw new Broken(`once: ${ref} is in the market twice, the second time as event ${seq}`);
         if (ref !== undefined) this.refs.add(ref);
+        if (line.includes('"command":{"type":"Halt"}')) this.count("halted");
+        if (/"type":"(CancelAll|OperatorCancel)"/.test(line)) this.count("all cancelled");
+        const orderId = Number(/"orderId":(\d+),"participant"/.exec(line)?.[1]) as OrderId;
+        if (!Number.isNaN(orderId) && ledger.market.stateNow().book.ownerOf(orderId) === undefined) this.neverIn.add(orderId);
       } else if (known !== line) throw new Broken(`same: event ${seq} of machine ${m.nr} is ${line}, and another machine had ${known}`);
     }
     if (last > (this.checked.get(m.nr) ?? 0)) {

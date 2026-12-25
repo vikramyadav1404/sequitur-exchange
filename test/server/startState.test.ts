@@ -11,6 +11,7 @@ import { crcOf, type LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
 import { decodeState, encodeState, NOT_TOLD, type StateReply } from "../../src/server/startState.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -33,6 +34,7 @@ describe("a state to begin with", () => {
   it.each([
     ["is the state after some event, and a copy that begins with it stays the same as one that has every event (random markets, all kinds of commands)", randomCommands],
     ["the same where orders are changed while they are filled (D87)", amendMix],
+    ["the same where the market is halted and orders are cancelled all at once (D88)", haltMix],
   ] as const)("%s", (_name, make) => {
     let auctions = 0;
     for (let seed = 1; seed <= 60; seed++) {

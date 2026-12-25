@@ -2,14 +2,14 @@
 //    or: npm run ocaml:diff -- <log>                                       only this log
 // Replays every log with this engine and with the OCaml one (ocaml/), there once with the real order book and once
 // with the reference book, and compares what they print, byte for byte (D54). By default 200 logs from seed 1 with
-// 200 events each, from three mixes of random commands (D71, D87), and then a few events with very many outputs (D65).
+// 200 events each, from four mixes of random commands (D71, D87, D88), and then a few events with very many outputs (D65).
 // Exit code 1 if anything differs. Needs OCaml: see docs/ocaml.md.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkAmends, checkMix, checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { checkAmends, checkHalts, checkMix, checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
 import { filledAgain } from "../sim/amendMix.js";
 import { LARGE_EVENTS } from "../sim/largeEvents.js";
 import { nodeFs } from "../storage/nodeFs.js";
@@ -43,7 +43,7 @@ const ocaml =
     return r.stdout; // after a damaged record the exit code is 1, but everything before it is printed
   };
 const ENGINES = [["real", ocaml()], ["reference", ocaml("--reference")]] as const;
-const MIXES = [["", checkSeed], [", the other mix", checkMix], [", amended orders", checkAmends]] as const;
+const MIXES = [["", checkSeed], [", the other mix", checkMix], [", amended orders", checkAmends], [", halts", checkHalts]] as const;
 const CHECKS = MIXES.flatMap(([mix, checkOne]) => ENGINES.map(([book, engine]) => [mix, checkOne, book, engine] as const));
 
 let failed = 0;

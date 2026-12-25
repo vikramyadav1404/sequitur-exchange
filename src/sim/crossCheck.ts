@@ -5,6 +5,7 @@ import { encodeEvent } from "../log/eventLog.js";
 import { canonicalReplay } from "../replay/canonical.js";
 import { randomCommands, randomLog } from "./logText.js";
 import { amendMix, MOST_AMENDED } from "./amendMix.js";
+import { haltMix } from "./haltMix.js";
 import { marketMix } from "./marketMix.js";
 import { shrinkList } from "./shrink.js";
 
@@ -39,7 +40,7 @@ const hasBoth = (seed: number): boolean => seed % 2 === 0;
 
 /** Compare both engines on the random log of one seed. */
 export function checkSeed(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
-  const commands = randomCommands(seed, events, hasBoth(seed));
+  const commands = randomCommands(seed, events, hasBoth(seed), seed % 3 === 0);
   return check(commands, randomLog(seed, commands), other);
 }
 
@@ -52,6 +53,12 @@ export function checkMix(seed: number, events: number, other: OtherEngine): Seed
 /** The same for orders that are changed while they are filled (D87). In every third log the quantities are as large as they can be with exact sums. */
 export function checkAmends(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
   const commands = amendMix(seed, events, seed % 3 === 0 ? Math.floor(Number.MAX_SAFE_INTEGER / (events * MOST_AMENDED)) : 1);
+  return check(commands, plainLog(commands), other);
+}
+
+/** The same for markets that are halted and in which somebody cancels all orders, in every phase (D88). */
+export function checkHalts(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
+  const commands = haltMix(seed, events);
   return check(commands, plainLog(commands), other);
 }
 

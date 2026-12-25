@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { canonicalReplay } from "../dist/replay/canonical.js";
 import { amendMix } from "../dist/sim/amendMix.js";
 import { plainLog } from "../dist/sim/crossCheck.js";
+import { haltMix } from "../dist/sim/haltMix.js";
 import { randomCommands, randomLog } from "../dist/sim/logText.js";
 
 const DIRS = ["core", "log"];
@@ -111,8 +112,8 @@ const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type 
 const logCount = flag("--logs", 60);
 const work = mkdtempSync(join(tmpdir(), "sequitur-mutants-"));
 const logs = Array.from({ length: logCount }, (_, i) => {
-  // Every third one is about orders that are changed while they are filled (D87).
-  const text = i % 3 === 2 ? plainLog(amendMix(i + 1, 150)) : randomLog(i + 1, randomCommands(i + 1, 150, i % 2 === 0));
+  // Of every four, one is about orders that are changed while they are filled (D87), and one about halts and mass cancels (D88).
+  const text = i % 4 === 2 ? plainLog(amendMix(i + 1, 150)) : i % 4 === 3 ? plainLog(haltMix(i + 1, 150)) : randomLog(i + 1, randomCommands(i + 1, 150, i % 2 === 0));
   const file = join(work, `${i + 1}.ndjson`);
   writeFileSync(file, text);
   return { file, expected: canonicalReplay(text, 1) };

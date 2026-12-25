@@ -9,6 +9,7 @@ import { encodeEventV2, parseEventLine } from "../../src/log/eventLog.js";
 import { QuickRecord } from "../../src/log/quickRecord.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { amendMix } from "../../src/sim/amendMix.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -59,6 +60,10 @@ describe("the short way of recovery", () => {
 
   it("the same where orders are changed while they are filled, by the whole quantity and as in older logs (D87)", () => {
     for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 1000]) expectSame(market(seed, 60, every, true, amendMix), `amendMix, seed ${seed}, every ${every}`);
+  });
+
+  it("the same where the market is halted and orders are cancelled all at once (D88)", () => {
+    for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 1000]) expectSame(market(seed, 60, every, true, haltMix), `haltMix, seed ${seed}, every ${every}`);
   });
 
   it("ends like the long way for a log with a flipped bit, a missing or doubled record, or a changed one with a right checksum (fixed seeds)", () => {

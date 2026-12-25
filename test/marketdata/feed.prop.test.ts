@@ -3,7 +3,9 @@ import { LiveExchange } from "../../src/exchange/liveExchange.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { MarketDataClient } from "../../src/marketdata/client.js";
 import { aggregateL2, FeedPublisher, levelsOf, type FeedMessage } from "../../src/marketdata/feed.js";
+import { L3Client, L3Publisher, toL3Book } from "../../src/marketdata/l3.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { haltMix } from "../../src/sim/haltMix.js";
 import type { Command, Price, Qty, SeqNo } from "../../src/domain/types.js";
 import { checkCommands, commandsArb, showCommand } from "../gen/commands.js";
 import { buy, cancel, marketBuy, sell } from "../support/builders.js";
@@ -93,6 +95,26 @@ describe("client rebuilds the book from the feed only (property)", () => {
         }
       });
     });
+  });
+
+  it("the same for both feeds in markets with auctions, halts and mass cancels, where one event can empty many levels (D88)", () => {
+    let largest = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const ex = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+      const [l2, l3] = [new FeedPublisher(), new L3Publisher()];
+      const [levels, orders] = [new MarketDataClient(), new L3Client()];
+      for (const command of haltMix(seed, 200)) {
+        const before = ex.current().book.snapshot();
+        const { event, outputs } = ex.submit(command);
+        const after = ex.current().book.snapshot();
+        for (const m of l2.publish(event, outputs, aggregateL2(before), aggregateL2(after))) expect(levels.apply(m).ok).toBe(true);
+        for (const m of l3.publish(event, outputs, before, after)) orders.apply(m);
+        expect([levels.book(), orders.book()], `haltMix(${seed}, 200), event ${event.seq}`).toEqual([aggregateL2(after), toL3Book(after)]);
+        const last = outputs.at(-1);
+        if (last?.type === "AllCancelled") largest = Math.max(largest, last.orders);
+      }
+    }
+    expect(largest).toBeGreaterThan(8);
   });
 
   it("every Trade matches a Fill, and feed seq has no gaps", () => {

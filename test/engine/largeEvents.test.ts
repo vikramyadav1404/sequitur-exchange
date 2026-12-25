@@ -32,6 +32,13 @@ const EXPECTED: Record<string, (n: number) => object[]> = {
   ],
   // Order 1 sells from 2n, order 2 buys up to 6n. At every price between them one lot can trade; 4n is the reference price.
   prices: (n) => [{ type: "Uncrossed", price: 4 * n, volume: 1 }, { type: "Fill", makerId: 1, takerId: 2, price: 4 * n, qty: 1, auction: true }, { type: "PhaseChanged", phase: "Closed" }],
+  // The buys have the even numbers and the sells the odd ones, and the lower the number the better the price.
+  cancelEverybody: (n) => [
+    ...Array.from({ length: Math.floor(n / 2) }, (_, i) => ({ type: "Cancelled", orderId: 2 * i + 2, remainingQty: 1 })),
+    ...Array.from({ length: Math.ceil(n / 2) }, (_, i) => ({ type: "Cancelled", orderId: 2 * i + 1, remainingQty: 1 })),
+    { type: "AllCancelled", orders: n },
+  ],
+  cancelMine: (n) => [...Array.from({ length: n }, (_, i) => ({ type: "Cancelled", orderId: 2 * i + 1, remainingQty: 1 })), { type: "AllCancelled", orders: n }],
 };
 
 describe("events with very many outputs", () => {
@@ -48,7 +55,7 @@ describe("events with very many outputs", () => {
     }
   });
 
-  it.each(["sweep", "uncross"])("%s: a market whose log has such an event opens again, as often as you like, and goes on", (name) => {
+  it.each(["sweep", "uncross", "cancelEverybody"])("%s: a market whose log has such an event opens again, as often as you like, and goes on", (name) => {
     const fs = new MemoryFileSystem();
     const list = make(name, N);
     const live = open(fs);
@@ -93,6 +100,8 @@ describe("events with very many outputs", () => {
       selfMatch: "ecabf9687b8e01c16a8896e0578e296c0e5b1fd300aebf0d630c6c9cc9b29221",
       uncross: "5bf4c9fab93ef13d9168b4dcdc55e6761e9ae263013531154fccf31d290288b6",
       prices: "44f4cbb8494563970b4d949b97d60eb45a56263df3b63f6ad7a93d998c7994d3",
+      cancelEverybody: "6d726bc313f7c104be7133fc73a024b4bb07374e5d2ef2ccbd8be42dde58cf93",
+      cancelMine: "558c669fdcb2493bf79bbabf96ae1ae9b434d5aee9c992a00d0d9693bdaaeca7",
     });
   });
 });
