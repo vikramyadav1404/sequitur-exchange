@@ -69,6 +69,12 @@ To find this out, the first start after the update replays the whole log, if a p
 all orders together were for more than 2^53 lots. That can take
 minutes in a market with a long log and many resting orders. It writes a new snapshot then, and later starts are as fast as before.
 
+### Going back to an older version
+
+An older version opens a market of a newer one as long as there is nothing in the log that it does not know. The first event that it can't read stops it: it says that a newer version has written it, and
+changes no file. The amend by the whole quantity (D87) is such an event. So make a copy of the folder before an update, if you may want to go back. The copy is worth as much as it was at that moment: the
+orders that came later are not in it.
+
 ## One program per market
 
 `serve`, `recover` and `simulate --dir` take the lock on `market.lock` before they read anything else, and keep it until they end.
