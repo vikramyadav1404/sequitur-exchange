@@ -10,7 +10,7 @@ export const LEVELS = 5; // price levels that the maker wants on each side
 const LOWEST = LEVELS + 1; // so that every price is above 0
 
 /** Where the house trades. In a cluster its commands go through the leader's desk, and it sees them in the book when they are confirmed. */
-export type Floor = Pick<Market, "phase" | "lastPrice" | "book"> & { submit(who: ParticipantId, body: object): unknown };
+export type Floor = Pick<Market, "phase" | "haltedAt" | "lastPrice" | "book"> & { submit(who: ParticipantId, body: object): unknown };
 
 export class House {
   private readonly rand: Rand;
@@ -30,7 +30,7 @@ export class House {
 
   /** One step: the price may move a tick, the maker puts its orders around it, and sometimes the taker trades. */
   step(): void {
-    if (this.market.phase() !== "Continuous") return; // in an auction the traders are among themselves
+    if (this.market.phase() !== "Continuous" || this.market.haltedAt() > 0) return; // in an auction the traders are among themselves
     this.move();
     this.quote();
     if (this.rand.chance(35)) {

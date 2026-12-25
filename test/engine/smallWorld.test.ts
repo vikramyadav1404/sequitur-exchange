@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { initialState, step, type EngineState } from "../../src/engine/engine.js";
 import { canonicalState } from "../../src/replay/replay.js";
-import { orderId, participantId, price, qty, STP_MODES, type EngineCommand, type Fill, type SeqNo } from "../../src/domain/types.js";
+import { orderId, participantId, price, qty, STP_MODES, type Command, type EngineCommand, type Fill, type SeqNo } from "../../src/domain/types.js";
 import { must } from "../support/builders.js";
 import { readText } from "../support/text.js";
 
@@ -50,7 +50,7 @@ function everything(orders: number, visit: (state: EngineState, book: readonly O
     next = [];
     for (const { key, state, book, limit, sent } of now) {
       visit(state, book);
-      const send = (command: Exclude<EngineCommand, { type: "ConfigSet" | "PhaseChange" }>, side: string, more: number): void => {
+      const send = (command: Command, side: string, more: number): void => {
         const r = run(state, command);
         if (r.outputs[0]?.type === "Rejected") return; // no step in the model
         const owner = new Map(book.map(([id, who]) => [id, who]));

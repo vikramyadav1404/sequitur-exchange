@@ -2,7 +2,7 @@
 // every case, also when something is wrong. With `each` recovery always goes the long way, so both can be compared.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EngineCommand, ParticipantId, SequencedEvent } from "../../src/domain/types.js";
+import { isNewOrder, type EngineCommand, type ParticipantId, type SequencedEvent } from "../../src/domain/types.js";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { crc32 } from "../../src/log/crc32.js";
 import { encodeEventV2, parseEventLine } from "../../src/log/eventLog.js";
@@ -161,7 +161,7 @@ describe("the short way of recovery", () => {
         const upTo = from === "empty" ? 0 : Number(/\d+/.exec(from)?.[0]);
         const { book } = recover(withLog(fs, linesOf(fs).slice(0, upTo).map((l) => `${l}\n`).join("")), DIR, { acceptLoss: true }).state;
         for (const [{ seq, command }, , who] of list) {
-          if ("participant" in command) owner.set(command.orderId, command.participant);
+          if (isNewOrder(command)) owner.set(command.orderId, command.participant);
           else if (who !== undefined && "orderId" in command) expect(who).toBe(state.book.ownerOf(command.orderId));
           // What the snapshot knows is known at once, so nobody has to remember these questions until the end.
           if (seq <= upTo && "orderId" in command && !("participant" in command)) expect(who).toBe(book.ownerOf(command.orderId));

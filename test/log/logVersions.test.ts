@@ -10,7 +10,7 @@ import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { checkCommands, commandsArb, engineCommandsArb } from "../gen/commands.js";
-import { amend, amendWhole, buy, cancel, fokSell, marketSell, must, postBuy, who, withStp } from "../support/builders.js";
+import { amend, amendWhole, buy, cancel, cancelAll, cancelEverybody, fokSell, halt, marketSell, must, operatorCancels, postBuy, resume, who, withStp } from "../support/builders.js";
 import { ref, type EngineCommand } from "../../src/domain/types.js";
 
 const readCheckpoints = (path: string): Checkpoint[] =>
@@ -203,6 +203,76 @@ describe("Amend and stp in the log (D29, D30)", () => {
         "line 6: command: unexpected field(s): stp",
       ]
     `);
+  });
+});
+
+describe("halts and mass cancels in the log (D88)", () => {
+  it("each has a type of its own, and whose orders are cancelled is always in the record", () => {
+    const cmds = [halt, resume, cancelAll("alice"), operatorCancels("alice"), cancelEverybody];
+    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    expect(lines).toMatchInlineSnapshot(`
+      [
+        "{"v":3,"seq":1,"ts":0,"command":{"type":"Halt"},"crc":"d02ba86f"}",
+        "{"v":3,"seq":2,"ts":0,"command":{"type":"Resume"},"crc":"5a758bce"}",
+        "{"v":3,"seq":3,"ts":0,"command":{"type":"CancelAll","participant":"alice"},"crc":"2477a129"}",
+        "{"v":3,"seq":4,"ts":0,"command":{"type":"OperatorCancel","participant":"alice"},"crc":"c0f20bae"}",
+        "{"v":3,"seq":5,"ts":0,"command":{"type":"OperatorCancel","everybody":true},"crc":"2992ca10"}",
+      ]
+    `);
+    const back = parseLog(`${lines.join("\n")}\n`);
+    expect(back.ok && back.value.map((e) => e.command)).toEqual(cmds);
+    const older = cmds.map((c, i) => encodeEventV2({ seq: (i + 1) as never, ts: 0, command: c })); // a v2 record has no checksum, and is still read
+    expect(parseLog(`${older.join("\n")}\n`)).toMatchObject({ ok: true, value: cmds.map((command) => ({ command })) });
+  });
+
+  it("refuses everything that leaves open whose orders they are, and all of them in v1", () => {
+    const commands = [
+      '{"type":"CancelAll"}', '{"type":"CancelAll","everybody":true}', '{"type":"CancelAll","participant":""}', '{"type":"CancelAll","participant":null}', '{"type":"CancelAll","participant":"a","orderId":1}',
+      '{"type":"OperatorCancel"}', '{"type":"OperatorCancel","everybody":"true"}', '{"type":"OperatorCancel","everybody":false}', '{"type":"OperatorCancel","participant":"a","everybody":true}', '{"type":"OperatorCancel","participant":["a"]}', '{"type":"OperatorCancel","side":"Buy"}',
+      '{"type":"Halt","since":1}', '{"type":"Resume","participant":"a","why":"?"}', '{"type":"halt"}',
+    ];
+    const lines = commands.map((c, i) => `{"v":2,"seq":${i + 1},"ts":0,"command":${c}}`);
+    const oldest = ['{"type":"Halt"}', '{"type":"Resume"}', '{"type":"CancelAll","participant":"a"}', '{"type":"OperatorCancel","everybody":true}'].map((c, i) => `{"seq":${lines.length + i + 1},"ts":0,"command":${c}}`);
+    const r = parseLog(`${[...lines, ...oldest].join("\n")}\n`);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatchInlineSnapshot(`
+      [
+        "line 1: command: missing field(s): participant",
+        "line 2: command: unexpected field(s): everybody",
+        "line 3: command: invalid participant: "" (1-32 chars: letters, digits, space, _ . -; no space at the ends)",
+        "line 4: command: participant must be a string",
+        "line 5: command: unexpected field(s): orderId",
+        "line 6: command: OperatorCancel needs a participant, or everybody: true",
+        "line 7: command: everybody must be true when present",
+        "line 8: command: everybody must be true when present",
+        "line 9: command: unexpected field(s): participant",
+        "line 10: command: participant must be a string",
+        "line 11: command: OperatorCancel needs a participant, or everybody: true",
+        "line 12: command: unexpected field(s): since",
+        "line 13: command: unexpected field(s): participant, why",
+        "line 14: command: unknown type "halt"",
+        "line 15: command: unknown type "Halt"",
+        "line 16: command: unknown type "Resume"",
+        "line 17: command: unknown type "CancelAll"",
+        "line 18: command: unknown type "OperatorCancel"",
+      ]
+    `);
+  });
+});
+
+describe("PhaseChange in the log (D42)", () => {
+  it("has exactly the fields that its phase needs", () => {
+    const commands = ['"to":"Closed","seed":1', '"to":"AuctionInput"', '"to":"AuctionInput","referencePrice":100', '"to":"AuctionRandomClose","window":5,"seed":7,"a":1,"b":2', '"to":"Lunch"', '"at":"Closed"'];
+    const r = parseLog(commands.map((c, i) => `{"v":2,"seq":${i + 1},"ts":0,"command":{"type":"PhaseChange",${c}}}\n`).join(""));
+    if (r.ok) throw new Error("it was read");
+    expect(r.error).toEqual([
+      "line 1: command: unexpected field(s): seed",
+      "line 2: command: missing field(s): referencePrice, bandPercent",
+      "line 3: command: missing field(s): bandPercent",
+      "line 4: command: unexpected field(s): a, b",
+      "line 5: command: to must be one of PreOpen, Continuous, AuctionInput, AuctionNoCancel, AuctionRandomClose, Closed",
+      "line 6: command: to must be one of PreOpen, Continuous, AuctionInput, AuctionNoCancel, AuctionRandomClose, Closed",
+    ]);
   });
 });
 

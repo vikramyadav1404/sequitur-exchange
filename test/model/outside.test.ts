@@ -8,7 +8,7 @@ import { limitsFor } from "../../src/risk/riskGate.js";
 import { amendMix } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
-import { LEGACY_PARTICIPANT, type EngineCommand, type OrderId, type Output, type ParticipantId, type Price, type SeqNo, type Side } from "../../src/domain/types.js";
+import { isNewOrder, LEGACY_PARTICIPANT, type EngineCommand, type OrderId, type Output, type ParticipantId, type Price, type SeqNo, type Side } from "../../src/domain/types.js";
 
 const LOGS = Number(process.env["MODEL_LOGS"] ?? 300);
 const EVENTS = 200;
@@ -38,7 +38,8 @@ function reaches(s: EngineState): Map<string, number> {
 
 /** Checks one log and returns how often the interesting things have happened. */
 function watch(commands: readonly EngineCommand[]) {
-  const seen = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0 };
+  const seen = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0 };
+  let haltedSince: number | undefined; // counted here, from the commands alone
   let state = initialState();
   const sent = new Map<OrderId, Sent>();
   commands.forEach((command, i) => {
@@ -46,20 +47,57 @@ function watch(commands: readonly EngineCommand[]) {
     const must = (good: boolean, what: string): void => {
       if (!good) throw new Error(`${what}: ${at}`);
     };
-    const before = { text: canonicalState(state), resting: restingIn(state), reach: reaches(state), auction: state.phase.kind === "ClosingAuction", risk: state.risk };
+    const before = {
+      text: canonicalState(state), resting: restingIn(state), waiting: waitingIn(state), reach: reaches(state), risk: state.risk,
+      auction: state.phase.kind === "ClosingAuction", input: state.phase.kind === "ClosingAuction" && state.phase.stage.kind === "Input",
+    };
     const r = stepInPlace(state, { seq: (i + 1) as SeqNo, ts: 0, command });
     state = r.state;
     const text = canonicalState(state);
     const answered = (type: Output["type"]) => r.outputs.find((o) => o.type === type && "orderId" in o && "orderId" in command && o.orderId === command.orderId);
 
     // A command that is refused changes nothing but the number of the last event.
-    if (r.outputs.length > 0 && r.outputs.every((o) => o.type === "Rejected" || o.type === "PhaseChangeRejected")) {
+    if (r.outputs.length > 0 && r.outputs.every((o) => o.type === "Rejected" || o.type === "PhaseChangeRejected" || o.type === "CancelAllRejected")) {
       seen.refused++;
       must(!changed(before.text, text), "a refused command has changed the state");
     }
 
+    // D88: from a halt to the next resume nothing trades, nobody is let in, and every new order and every amend hears why.
+    const isHalted = haltedSince !== undefined;
+    if (isHalted) seen.halted++;
+    for (const o of r.outputs) must(!isHalted || !["Fill", "Accepted", "Amended", "Reduced"].includes(o.type), `${o.type} in a halted market`);
+    if ("orderId" in command && command.type !== "Cancel") {
+      const reason = r.outputs.flatMap((o) => (o.type === "Rejected" ? [o.reason] : []));
+      must(isHalted ? r.outputs.length === 1 && reason[0] === "market halted" : !reason.includes("market halted"), "refused because of a halt, and there is none, or the other way round");
+    }
+    if (command.type === "Halt") {
+      haltedSince ??= i + 1;
+      must(r.outputs.length === 1 && r.outputs[0]?.type === "Halted" && r.outputs[0].since === haltedSince, "the answer to a halt is wrong");
+    }
+    if (command.type === "Resume") {
+      const last = r.outputs.at(-1);
+      must(last?.type === "Resumed" && last.since === (haltedSince ?? null), "the answer to a resume is wrong");
+      haltedSince = undefined;
+    }
+    // A mass cancel ends every order that it is about and no other one, and it says of each of them what was left, and how many it were.
+    if (command.type === "CancelAll" || command.type === "OperatorCancel") {
+      const isWanted = (who: ParticipantId) => (command.type === "OperatorCancel" && command.everybody === true) || who === command.participant;
+      const open = (list: readonly Seen[], waiting: ReturnType<typeof waitingIn>) => [...list.map((o) => ({ id: o.id, who: o.who, qty: o.qty })), ...waiting.map((o) => ({ id: o.orderId, who: o.participant, qty: o.qty }))];
+      const now = open(restingIn(state), waitingIn(state));
+      const last = r.outputs.at(-1);
+      if (last?.type === "CancelAllRejected") must(command.type === "CancelAll" && before.auction && !before.input, "a participant can't cancel all orders where he could cancel each of them");
+      else if (r.outputs.some((o) => o.type === "PhaseChanged")) must(!now.some((o) => isWanted(o.who)), "an order is still there"); // the auction has closed before it, so the orders are not the ones from before
+      else {
+        const was = open(before.resting, before.waiting);
+        const gone = was.filter((o) => isWanted(o.who));
+        must(JSON.stringify(now) === JSON.stringify(was.filter((o) => !isWanted(o.who))), "an order is still there, or somebody else's is gone");
+        must(JSON.stringify(r.outputs) === JSON.stringify([...gone.map((o) => ({ type: "Cancelled", orderId: o.id, remainingQty: o.qty })), { type: "AllCancelled", orders: gone.length }]), "it does not say exactly what it has cancelled");
+        if (gone.length > 1) seen.cancelledTogether++;
+      }
+    }
+
     const amended = answered("Amended");
-    if (answered("Accepted") !== undefined && "participant" in command) {
+    if (answered("Accepted") !== undefined && isNewOrder(command)) {
       sent.set(command.orderId, { who: command.participant, side: command.side, price: "price" in command ? command.price : undefined, came: command.qty, left: 0, asked: command.qty, traded: 0 });
     }
     // Whoever is let in is not larger than allowed and, in continuous trading, not further from the last trade than the collar.
@@ -155,7 +193,7 @@ function watch(commands: readonly EngineCommand[]) {
       const price = command.type === "Amend" ? command.newPrice : command.type === "NewMarket" ? undefined : command.price;
       const limits = who === undefined ? {} : limitsFor(config, who);
       if (refusal.reason === "risk: order qty above limit") must((all ?? qty) > (limits.maxOrderQty ?? Infinity), "refused as too large, but it is not");
-      must(all === undefined || old === undefined || refusal.reason === "wrong phase" || qty > 0, "refused, although nothing would have been left that could trade");
+      must(all === undefined || old === undefined || ["wrong phase", "market halted"].includes(refusal.reason) || qty > 0, "refused, although nothing would have been left that could trade");
       if (refusal.reason === "risk: price outside collar") {
         must(price !== undefined && Math.abs(price - (before.risk.lastTradePrice as number)) > (config.collarTicks as number), "refused because of the collar, but it is inside");
       }
@@ -175,8 +213,9 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     ["marketMix with amends that name the whole order", (seed: number) => marketMix(seed, EVENTS, 1, true)],
     ["randomCommands with amends that name the whole order", (seed: number) => randomCommands(seed, EVENTS, true)],
     ["amendMix", (seed: number) => amendMix(seed, EVENTS)],
+    ["randomCommands with halts and mass cancels", (seed: number) => randomCommands(seed, EVENTS, true, true)],
   ] as const)("no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s", (name, make) => {
-    const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0 };
+    const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0, halted: 0, cancelledTogether: 0 };
     for (let seed = 1; seed <= LOGS; seed++) {
       try {
         const seen = watch(make(seed));
@@ -188,7 +227,10 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     // The logs have to reach what is checked, or the checks say nothing.
     expect(total.fills / LOGS).toBeGreaterThan(5);
     expect(total.refused / LOGS).toBeGreaterThan(5);
-    expect(total.beyondLimit / LOGS).toBeGreaterThan(name.startsWith("marketMix") ? 1 : 0);
+    const halts = name.includes("halts");
+    if (!halts) expect(total.beyondLimit / LOGS).toBeGreaterThan(name.startsWith("marketMix") ? 1 : 0);
+    expect(total.halted / LOGS).toBeGreaterThan(halts ? 10 : -1);
+    expect(total.cancelledTogether / LOGS).toBeGreaterThan(halts ? 1 : -1);
     if (name.startsWith("marketMix")) expect(total.cameBack / LOGS).toBeGreaterThan(0.1);
   });
 });

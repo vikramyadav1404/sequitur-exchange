@@ -12,6 +12,8 @@
 //     what the number means, in every record. Never both. A version that does not know the new one refuses the log and changes nothing (D59).
 //   PhaseChange (D42): {"type":"PhaseChange","to":"AuctionInput","referencePrice":100,"bandPercent":10},
 //     {"type":"PhaseChange","to":"AuctionRandomClose","seed":7,"window":5}, or just "to" for the other phases.
+//   {"type":"Halt"}, {"type":"Resume"}, {"type":"CancelAll","participant":"P1"} (sent by P1), and from the operator
+//     {"type":"OperatorCancel","participant":"P1"} or {"type":"OperatorCancel","everybody":true}: exactly one of the two (D88).
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
 //     "overrides":[{"participant":"P1","maxOrderQty":3,"maxAbsPosition":5}]}} - every config key optional.
 //   In a v3 record also next to the command, "ts":1000,"ref":"k7Qz","command":{...}: the sender's own number for it (D59).
@@ -105,6 +107,16 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
       command = { type: c.type, to: c.to };
       if (c.to === "AuctionInput") Object.assign(command, { referencePrice: c.referencePrice, bandPercent: c.bandPercent });
       if (c.to === "AuctionRandomClose") Object.assign(command, { seed: c.seed, window: c.window });
+      break;
+    case "Halt":
+    case "Resume":
+      command = { type: c.type };
+      break;
+    case "CancelAll":
+      command = { type: c.type, participant: c.participant };
+      break;
+    case "OperatorCancel":
+      command = { type: c.type, ...(c.everybody === true ? { everybody: true } : { participant: c.participant }) };
       break;
     default:
       return assertNever(c);
@@ -387,6 +399,8 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
   const type = raw["type"];
   if (type === "ConfigSet" && version !== 1) return parseConfigSet(raw);
   if (type === "PhaseChange" && version !== 1) return parsePhaseChange(raw);
+  if ((type === "Halt" || type === "Resume") && version !== 1) return only(raw, ["type"]) ?? ok({ type });
+  if ((type === "CancelAll" || type === "OperatorCancel") && version !== 1) return parseMassCancel(raw, type);
   const who = version === 1 ? [] : ["participant"];
   const allowed: Record<string, readonly string[]> = {
     NewLimit: ["type", "orderId", ...who, "side", "price", "qty"],
@@ -416,8 +430,7 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
 
   let participant: ParticipantId = LEGACY_PARTICIPANT;
   if (version !== 1) {
-    const w = raw["participant"];
-    const pr = typeof w === "string" ? participantId(w) : err(`participant must be a string`);
+    const pr = parseParticipant(raw["participant"]);
     if (!pr.ok) return pr;
     participant = pr.value;
   }
@@ -447,11 +460,8 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
 function parsePhaseChange(raw: Record<string, unknown>): Result<EngineCommand> {
   const to = raw["to"];
   if (typeof to !== "string" || !(PHASE_NAMES as readonly string[]).includes(to)) return err(`to must be one of ${PHASE_NAMES.join(", ")}`);
-  const fields = ["type", "to", ...(to === "AuctionInput" ? ["referencePrice", "bandPercent"] : to === "AuctionRandomClose" ? ["seed", "window"] : [])];
-  const extra = Object.keys(raw).filter((k) => !fields.includes(k));
-  if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
-  const missing = fields.filter((k) => !(k in raw));
-  if (missing.length > 0) return err(`missing field(s): ${missing.join(", ")}`);
+  const wrong = only(raw, ["type", "to", ...(to === "AuctionInput" ? ["referencePrice", "bandPercent"] : to === "AuctionRandomClose" ? ["seed", "window"] : [])]);
+  if (wrong !== undefined) return wrong;
   if (to === "AuctionInput") {
     const p = num(raw["referencePrice"], price);
     if (!p.ok) return p;
@@ -468,6 +478,30 @@ function parsePhaseChange(raw: Record<string, unknown>): Result<EngineCommand> {
   }
   return ok({ type: "PhaseChange", to } as EngineCommand);
 }
+
+/** D88. Whose orders are cancelled is never left open: a CancelAll has a participant, and an OperatorCancel has one or says "everybody". */
+function parseMassCancel(raw: Record<string, unknown>, type: "CancelAll" | "OperatorCancel"): Result<EngineCommand> {
+  if (type === "OperatorCancel" && "everybody" in raw) {
+    const wrong = only(raw, ["type", "everybody"]);
+    if (wrong !== undefined) return wrong;
+    return raw["everybody"] === true ? ok({ type, everybody: true }) : err("everybody must be true when present");
+  }
+  if (type === "OperatorCancel" && !("participant" in raw)) return err("OperatorCancel needs a participant, or everybody: true");
+  const wrong = only(raw, ["type", "participant"]);
+  if (wrong !== undefined) return wrong;
+  const who = parseParticipant(raw["participant"]);
+  return who.ok ? ok({ type, participant: who.value }) : who;
+}
+
+/** An error if `raw` has any other fields than these, or not all of them. */
+function only(raw: Record<string, unknown>, fields: readonly string[]): Result<never> | undefined {
+  const extra = Object.keys(raw).filter((k) => !fields.includes(k));
+  if (extra.length > 0) return err(`unexpected field(s): ${extra.join(", ")}`);
+  const missing = fields.filter((k) => !(k in raw));
+  return missing.length > 0 ? err(`missing field(s): ${missing.join(", ")}`) : undefined;
+}
+
+const parseParticipant = (v: unknown): Result<ParticipantId> => (typeof v === "string" ? participantId(v) : err("participant must be a string"));
 
 function parseConfigSet(raw: Record<string, unknown>): Result<EngineCommand> {
   const extra = Object.keys(raw).filter((k) => k !== "type" && k !== "config");
@@ -513,8 +547,7 @@ function parseConfig(raw: unknown): Result<RiskConfig> {
       if (!isObject(o)) return err(`overrides[${i}] is not an object`);
       const bad = Object.keys(o).filter((k) => !["participant", "maxOrderQty", "maxAbsPosition"].includes(k));
       if (bad.length > 0) return err(`overrides[${i}]: unexpected field(s): ${bad.join(", ")}`);
-      const w = o["participant"];
-      const who = typeof w === "string" ? participantId(w) : err("participant must be a string");
+      const who = parseParticipant(o["participant"]);
       if (!who.ok) return err(`overrides[${i}]: ${who.error}`);
       if (seen.has(who.value)) return err(`overrides[${i}]: participant ${who.value} listed twice`);
       seen.add(who.value);

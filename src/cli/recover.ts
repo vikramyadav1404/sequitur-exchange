@@ -7,6 +7,7 @@
 // It also changes nothing if a newer version has written the log (D59), or if another program has the market open (D64).
 
 import { renderBook } from "../book/render.js";
+import { isHalted } from "../engine/engine.js";
 import { stateHash } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { recover } from "../storage/recovery.js";
@@ -30,3 +31,4 @@ console.log(`replayed:  ${r.replayed} event(s)`);
 console.log(renderBook(r.state.book.snapshot()));
 console.log(`lastSeq:   ${r.state.lastSeq}`);
 console.log(`stateHash: ${stateHash(r.state)}`);
+if (isHalted(r.state)) console.log(`halted:    since event ${r.state.haltedAt}`);

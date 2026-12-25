@@ -91,7 +91,7 @@ const market =
 
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
-  const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, { token: undefined, operator: false }).catch(onError) };
+  const floor: Floor = runner === undefined ? market : { phase: () => market.phase(), haltedAt: () => market.haltedAt(), lastPrice: () => market.lastPrice(), book: () => market.book(), submit: (who, body) => void runner.machine.desk.submit(who, body, { token: undefined, operator: false }).catch(onError) };
   const house = new House(floor, intFlag(args, "seed") ?? 1);
   const isOpen = (): boolean => runner === undefined || runner.member.isReady(); // in a cluster only the leader has a house
   if (isOpen()) house.step(); // fills the book
@@ -200,7 +200,7 @@ function onDamage(what: string): void {
 function operatorLine(): string {
   if (config.operatorKey !== undefined) return "the key in SEQUITUR_OPERATOR_KEY; open the page with #operator=<key> behind the address";
   const link = `http://localhost:${port}/#operator=${operatorKey}`;
-  if (!config.reachable || process.stdout.isTTY) return `${link}   (may change the market phase; keep it to yourself)`;
+  if (!config.reachable || process.stdout.isTTY) return `${link}   (may stop the market and change its phase; keep it to yourself)`;
   const file = joinPath(dir, "operator.link");
   nodeFs.create(file);
   nodeFs.append(file, `${link}\n`);

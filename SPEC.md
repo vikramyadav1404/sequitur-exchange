@@ -316,6 +316,44 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
 | A28 | In the auction an amend by the whole quantity follows the same rules, and nothing trades before the end (D43, D87) | `test/stories/amendWhole.stories.test.ts` > "E4. in the auction the same rules hold, and nothing trades before its end" |
 
+## Halts and mass cancels (D88)
+
+| ID | Rule | Checked by |
+|---|---|---|
+| H1 | In a halted market every new order and every amend is Rejected "market halted", cancels go on, and after it the book is as it was | `test/stories/halt.stories.test.ts` > "H1. no order is taken and none is changed, but everybody can cancel; then the market goes on with the book as it was" |
+| H2 | A second halt and a second resume change nothing, and they say since when | `test/stories/halt.stories.test.ts` > "H2. a second halt and a second resume change nothing, and they say so" |
+| H3 | A halt lies on top of the phase: phase and limits can be changed, and the market stays halted | `test/stories/halt.stories.test.ts` > "H3. it lies on top of the phase: the operator can change the phase and the limits, and the market stays halted" |
+| H4 | In a halted market no auction ends with a trade | `test/stories/halt.stories.test.ts` > "H4. an auction does not end with trades in a halted market; after the halt it does" |
+| H5 | A halt gives nobody a right that the phase does not give him | `test/stories/halt.stories.test.ts` > "H5. a halt gives nobody a right that he does not have: in the last part of an auction there are still no cancels" |
+| H6 | A random close that is due waits for the first event after the halt | `test/stories/halt.stories.test.ts` > "H6. a random close that is due waits for the end of the halt, and the first event after it comes too late for the auction" |
+| H7 | A halt whose own event is the one of the random close comes before the close | `test/stories/halt.stories.test.ts` > "H7. a halt that comes at the moment of the random close comes before it" |
+| H8 | An auction can be given up without a trade: halt, cancel all orders, close | `test/stories/halt.stories.test.ts` > "H8. to give up an auction without a trade: halt, cancel all orders, close" |
+| H9 | In every state of a small market: nothing trades and nothing is taken or changed in a halt, and what is refused changes nothing | `test/engine/haltWorld.test.ts` > "in a halted market nothing trades and nothing is taken or changed, whatever comes; and what is refused changes nothing" |
+| H10 | In every state of a small market: a halt and its end leave everything as it was | `test/engine/haltWorld.test.ts` > "a halt and its end leave everything as it was, and each of them can come twice" |
+| H11 | In every state of a small market: whatever is accepted in a halt has the same answer without it | `test/engine/haltWorld.test.ts` > "a halt takes away and gives nothing: whatever is accepted in it has the same answer without it" |
+| H12 | CancelAll cancels all orders of its sender on both sides, in the order of the book, and nobody else's | `test/stories/halt.stories.test.ts` > "C1. all of one participant: on both sides, best price first and then by age, and nobody else's" |
+| H13 | Of an order that is partly filled the rest is cancelled; trades, positions, the last price and the used id stay | `test/stories/halt.stories.test.ts` > "C2. of an order that is partly filled the rest is cancelled; its trades, the positions and the last price stay" |
+| H14 | A mass cancel always says how many orders it were, also if it is none | `test/stories/halt.stories.test.ts` > "C3. who has no open orders hears that it were none, and so does everybody the second time" |
+| H15 | In the input part of an auction it is also about the at-auction orders that wait | `test/stories/halt.stories.test.ts` > "C4. in the input part of an auction it is also about the orders without a price that wait for the uncross" |
+| H16 | After the input part a participant's CancelAll is refused as a whole; the operator's works in every phase | `test/stories/halt.stories.test.ts` > "C5. after it a participant can cancel nothing any more, not even all at once; the operator can" |
+| H17 | In every state of a small market a mass cancel is the same as one cancel after the other, in one event | `test/engine/haltWorld.test.ts` > "a mass cancel is the same as one cancel after the other, and says the same; where a participant can't cancel one order, he can't cancel all" |
+| H19 | Each command has a record type of its own, and whose orders are cancelled is always in it | `test/log/logVersions.test.ts` > "each has a type of its own, and whose orders are cancelled is always in the record" |
+| H20 | A record that leaves open whose orders are cancelled is refused | `test/log/logVersions.test.ts` > "refuses everything that leaves open whose orders they are, and all of them in v1" |
+| H21 | A halt is in the state hash and in all three forms of a saved state | `test/engine/haltWorld.test.ts` > "whatever is halted stays halted when it is written down and read again, in all three formats" |
+| H23 | Only the operator can halt, resume, or cancel the orders of somebody else; a refused request is in no log | `test/server/halt.test.ts` > "only the operator can halt, resume, or cancel the orders of somebody else, and nothing of a refused request is in the log" |
+| H24 | The operator has to say whose orders, and a name that nobody has is refused | `test/server/halt.test.ts` > "the operator has to say whose orders they are, and a name that is not quite right cancels nothing" |
+| H25 | The same request with the same ref counts once and has the same answer (D59) | `test/server/halt.test.ts` > "is in the log once and has the same answer, whatever has happened since; without a ref, or with another one, it is a new one" |
+| H26 | The refs of the operator are not the ones of the trader whose orders he cancels | `test/server/halt.test.ts` > "the refs of the operator are not the ones of the trader whose orders he cancels, also after a restart" |
+| H27 | After a crash or a stop the market is still halted, and cancelled orders are gone | `test/server/halt.test.ts` > "the market is still halted, the cancelled orders are gone, and the trades and positions are there: after a crash and after a stop" |
+| H28 | A crash after any byte of a mass cancel leaves all of its orders or none, and asking again settles it | `test/server/halt.test.ts` > "a crash while a mass cancel is written, after any number of bytes: all of the orders are gone or none, and asking again settles it" |
+| H29 | Whoever only has the log comes to the same state and the same answers | `test/server/halt.test.ts` > "whoever only has the log comes to the same state, halted or not, and the same answers" |
+| H33 | A trader whose own program sends without a pause can still cancel all of his orders | `test/server/halt.test.ts` > "a trader whose own program sends without a pause can still cancel all of his orders; this has a limit of its own" |
+| H34 | What the operator does has no limit | `test/server/halt.test.ts` > "the operator has no limit, and his commands are not counted as the ones of a trader" |
+| H37 | To put one trader out, his tokens are taken back and then his orders cancelled | `test/server/halt.test.ts` > "to put one trader out: take his tokens back, and then cancel his orders. He comes back when the operator gives him a new one" |
+| H38 | The house does not trade in a halted market | `test/server/halt.test.ts` > "the house does not trade in it either, and starts again after it" |
+| H44 | The page sends whose orders the operator cancels, and leaves out what the server knows itself | `test/web/stop.test.ts` > "a new order without its number and its trader, and everything else as it is: whose orders the operator cancels is never left out" |
+| H47 | For a log or a market that no server runs, `replay` and `recover` say that it is halted | `test/cli/programs.test.ts` > "`replay` and `recover` say that a market is halted, and since when (D88)" |
+
 ## Log rules
 
 | ID | Rule | Checked by |

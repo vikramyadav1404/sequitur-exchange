@@ -27,7 +27,7 @@ import { initialState, stepAndCompare, type EngineState } from "../engine/engine
 import { EMPTY_LOG, GrowingEnd, LogScan, type LogEnd } from "../log/eventLog.js";
 import type { QuickRecord } from "../log/quickRecord.js";
 import { LARGEST_POSITION } from "../risk/riskGate.js";
-import type { OrderId, ParticipantId, RiskConfig, SequencedEvent } from "../domain/types.js";
+import type { OrderId, Output, ParticipantId, RiskConfig, SequencedEvent } from "../domain/types.js";
 import { joinPath, writeWhole, type FileSystem, type OpenFile } from "./fs.js";
 import { canBeUnfinished, goodRecordsBehind } from "./logEnd.js";
 import type { SavedState } from "./largeSnapshot.js";
@@ -51,6 +51,8 @@ export type RecoverOptions = {
    * that was accepted before this record, and maybe of later ones.
    */
   readonly follow?: (ownerOf: (id: OrderId) => ParticipantId | undefined) => RecordReader;
+  /** Gets what the engine answers to every event that it goes through again, which are the ones after the snapshot. Some may come twice. */
+  readonly answered?: (event: SequencedEvent, outputs: readonly Output[]) => void;
 };
 
 export type Recovered = {
@@ -88,7 +90,7 @@ export class DamagedLogError extends Error {}
 export class EngineError extends Error {}
 
 /** The steps are above. On a real disk the caller has to hold the lock of the market (src/server/lock.ts, D64). */
-export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each, follow: reader }: RecoverOptions = {}): Recovered {
+export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each, follow: reader, answered }: RecoverOptions = {}): Recovered {
   const logPath = joinPath(dir, LOG_NAME);
   const snapshots = listSnapshots(fs, dir);
   const why = new Map<string, string>(); // why a snapshot can't be used
@@ -107,7 +109,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
   /** The checksum over all records up to the event of each snapshot. */
   const sums = new Map(snapshots.map((name) => [snapshotSeq(name), EMPTY_LOG.sum]));
   let start = choose(snapshots);
-  const first = follow(fs, logPath, start, { quickly: true, each, reader, sums });
+  const first = follow(fs, logPath, start, { quickly: true, each, reader, sums, answered });
   const { watch } = first;
   const { scan, size, logEnd } = first;
   const good = scan.count;
@@ -129,7 +131,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
     why.set(tried.name, OTHER_LOG);
     const older = snapshots.filter((name) => snapshotSeq(name) <= good && snapshotSeq(name) < tried.state.lastSeq);
     start = choose(older, (s) => s.log === undefined || s.log === sums.get(s.state.lastSeq));
-    last = follow(fs, logPath, start, { reader });
+    last = follow(fs, logPath, start, { reader, answered });
     if (last.logEnd.sum !== logEnd.sum) throw new Error(`${logPath} was changed while it was read: another program is writing to it.`);
   }
   const compared = start?.log !== undefined && last.from === start.name && (start.rules ?? 0) < watch.needed(start.state.lastSeq);
@@ -137,7 +139,7 @@ export function recover(fs: FileSystem, dir: string, { acceptLoss = false, each,
     // The snapshot has the answers that the traders got. Does the engine still give them? (Its book has gone on: read it again.)
     const { name } = start as Start;
     start = choose([name]) ?? fail(`${name} can't be read any more`);
-    last = follow(fs, logPath, { ...start, log: undefined }, { reader });
+    last = follow(fs, logPath, { ...start, log: undefined }, { reader, answered });
   }
   if (last.failure !== undefined) throw last.failure;
   const anew = last.decidedAnew.first[0];
@@ -234,12 +236,13 @@ type FollowOptions = {
   readonly quickly?: boolean;
   readonly each?: RecoverOptions["each"] | undefined;
   readonly reader?: RecoverOptions["follow"] | undefined;
+  readonly answered?: RecoverOptions["answered"] | undefined;
   /** Gets the checksum over all records so far for every event that is a key in it. */
   readonly sums?: Map<number, string>;
 };
 
 /** Go through the log, and let the engine follow: from `start` on if that belongs to this log, or from the first event. */
-function follow(fs: FileSystem, logPath: string, start: Start | undefined, { quickly = false, each, reader, sums }: FollowOptions = {}): Followed {
+function follow(fs: FileSystem, logPath: string, start: Start | undefined, { quickly = false, each, reader, sums, answered }: FollowOptions = {}): Followed {
   // If the snapshot names its log, the engine has to wait until the log has come to its event.
   let state = start?.log === undefined ? initialState() : undefined;
   let from = "empty";
@@ -260,6 +263,7 @@ function follow(fs: FileSystem, logPath: string, start: Start | undefined, { qui
     try {
       const r = stepAndCompare(state, event);
       state = r.state;
+      answered?.(event, r.outputs);
       if (r.decidedAnew && ++decidedAnew.count <= SHOWN) decidedAnew.first.push(event.seq);
     } catch (e) {
       // Read on: if the log is damaged as well, that has to be said first.

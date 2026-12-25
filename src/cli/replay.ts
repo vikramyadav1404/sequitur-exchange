@@ -5,6 +5,7 @@
 //   node dist/cli/replay.js <log> --verify <checkpoints> [--every <n>]   compare hashes, report first mismatch
 
 import { renderBook } from "../book/render.js";
+import { isHalted } from "../engine/engine.js";
 import { PositionProjection, showPosition } from "../projection/positions.js";
 import { CheckpointTracker, firstMismatch, replayFile, stateHash, type Checkpoint } from "../replay/replay.js";
 import { nodeFs } from "../storage/nodeFs.js";
@@ -41,6 +42,7 @@ const checkpoints = tracker?.checkpoints ?? [];
 console.log(renderBook(state.book.snapshot()));
 console.log(`lastSeq:   ${state.lastSeq}`);
 console.log(`stateHash: ${stateHash(state)}`);
+if (isHalted(state)) console.log(`halted:    since event ${state.haltedAt}`);
 const rows = positions.report();
 console.log(`positions: ${rows.length === 0 ? "none" : ""}`);
 for (const r of rows) console.log(`  ${showPosition(r)}`);

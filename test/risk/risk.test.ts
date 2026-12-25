@@ -8,7 +8,7 @@ import { MemoryLogWriter, parseLog } from "../../src/log/eventLog.js";
 import { replayEvents } from "../../src/replay/replay.js";
 import { limitsFor } from "../../src/risk/riskGate.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
-import type { EngineCommand, ParticipantId, RiskConfig } from "../../src/domain/types.js";
+import { isNewOrder, type EngineCommand, type ParticipantId, type RiskConfig } from "../../src/domain/types.js";
 import { checkCommands, engineCommandsArb, showCommand } from "../gen/commands.js";
 import { amend, buy, cancel, iocBuy, marketBuy, sell, who } from "../support/builders.js";
 import { engineStory } from "../support/story.js";
@@ -214,7 +214,7 @@ describe("risk properties", () => {
         const owner = c.type === "Amend" ? ex.current().book.restingOrder(c.orderId)?.participant : undefined;
         const { outputs } = ex.submit(c);
         const first = outputs[0];
-        if (c.type !== "ConfigSet" && c.type !== "PhaseChange" && c.type !== "Cancel" && (first?.type === "Accepted" || first?.type === "Amended")) {
+        if ((isNewOrder(c) || c.type === "Amend") && (first?.type === "Accepted" || first?.type === "Amended")) {
           const participant = c.type === "Amend" ? (owner as ParticipantId) : c.participant;
           const limits = limitsFor(cfg, participant);
           const qty = c.type === "Amend" ? first.type === "Amended" ? first.qty : 0 : c.qty;

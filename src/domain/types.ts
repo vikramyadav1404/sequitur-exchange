@@ -189,11 +189,31 @@ export type PhaseChange =
 export type PhaseName = PhaseChange["to"];
 export const PHASE_NAMES: readonly PhaseName[] = ["PreOpen", "Continuous", "AuctionInput", "AuctionNoCancel", "AuctionRandomClose", "Closed"];
 
+// ---------- Trading halt and mass cancellation (D88) ----------
+
+/** From here on nothing trades, and no order is taken or changed, until `Resume`. The phase stays what it is; a halt lies on top of it. */
+export type Halt = { readonly type: "Halt" };
+/** Ends a halt. The market goes on in the phase in which it is then. */
+export type Resume = { readonly type: "Resume" };
+
+/** A participant cancels all of his open orders: the ones in the book, and at-auction orders that wait for the uncross. */
+export type CancelAll = { readonly type: "CancelAll"; readonly participant: ParticipantId };
+
+/**
+ * The operator cancels all open orders of one participant, or of everybody. Which of the two has to be said: a field that somebody has
+ * forgotten must not cancel the orders of the whole market.
+ */
+export type OperatorCancel = { readonly type: "OperatorCancel" } & (
+  | { readonly participant: ParticipantId; readonly everybody?: never }
+  | { readonly everybody: true; readonly participant?: never }
+);
+
 /** Everything the sequencer can put in the log: order commands and control commands. */
-export type EngineCommand = Command | ConfigSet | PhaseChange;
+export type EngineCommand = Command | CancelAll | ConfigSet | PhaseChange | Halt | Resume | OperatorCancel;
 
 /** Commands that create a new order (everything except Cancel). */
 export type NewOrder = NewLimit | NewMarket | NewIOC | NewFOK;
+export const isNewOrder = (c: EngineCommand): c is NewOrder => "side" in c; // no other command says buy or sell
 
 // ---------- Outputs (what the book emits) ----------
 
@@ -209,6 +229,7 @@ export const RejectReason = {
   RiskPriceCollar: "risk: price outside collar",
   RiskPosition: "risk: position limit",
   WrongPhase: "wrong phase",
+  MarketHalted: "market halted",
   OutsideAuctionLimit: "outside auction price limit",
 } as const;
 export type RejectReason = (typeof RejectReason)[keyof typeof RejectReason];
@@ -262,11 +283,39 @@ export type Reduced = {
 /** The market moved to another phase (D42). */
 export type PhaseChanged = { readonly type: "PhaseChanged"; readonly phase: PhaseName };
 /** A PhaseChange that is not allowed from the current phase; nothing changed. */
-export type PhaseChangeRejected = { readonly type: "PhaseChangeRejected"; readonly from: PhaseName; readonly to: PhaseName };
+export type PhaseChangeRejected = {
+  readonly type: "PhaseChangeRejected";
+  readonly from: PhaseName;
+  readonly to: PhaseName;
+  /** Set when it is only refused because of a halt: the end of this auction would trade (D88). */
+  readonly halted?: true;
+};
 /** The closing auction uncrossed at `price` with `volume` lots (price null and volume 0: nothing could trade) (D43). */
 export type Uncrossed = { readonly type: "Uncrossed"; readonly price: Price | null; readonly volume: number };
 
-export type Output = Accepted | Rejected | Fill | Cancelled | Amended | Reduced | PhaseChanged | PhaseChangeRejected | Uncrossed;
+/** The market is halted (D88). `since` is the event that has halted it: this one, or an earlier one if it was halted already. */
+export type Halted = { readonly type: "Halted"; readonly since: SeqNo };
+/** The market is not halted any more. `since` is the event that had halted it; null if it was not halted. */
+export type Resumed = { readonly type: "Resumed"; readonly since: SeqNo | null };
+/** The end of a mass cancel (D88). Before it there is one `Cancelled` for every order that was open: so many, or none. */
+export type AllCancelled = { readonly type: "AllCancelled"; readonly orders: number };
+/** A participant wanted to cancel all of his orders where the phase allows no cancels. Every one of them is still there. */
+export type CancelAllRejected = { readonly type: "CancelAllRejected"; readonly reason: RejectReason };
+
+export type Output =
+  | Accepted
+  | Rejected
+  | Fill
+  | Cancelled
+  | Amended
+  | Reduced
+  | PhaseChanged
+  | PhaseChangeRejected
+  | Uncrossed
+  | Halted
+  | Resumed
+  | AllCancelled
+  | CancelAllRejected;
 
 // ---------- Sequenced events (what the log stores and the engine consumes) ----------
 

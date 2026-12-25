@@ -3,7 +3,7 @@
 // of the exchange in the tab, and the server's state hashes show that both are the same.
 
 import type { EngineState } from "../../../src/engine/engine.js";
-import { err, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
+import { err, isNewOrder, ok, type EngineCommand, type Result, type SequencedEvent } from "../../../src/domain/types.js";
 import { Membership, type Ask, type TokenStore } from "../../../src/server/membership.js";
 import type { JoinReply, LogReply, OrderReply, Problem, StatusReply } from "../../../src/server/protocol.js";
 import { Replica } from "../../../src/server/replica.js";
@@ -11,6 +11,7 @@ import { decodeState } from "../../../src/server/startState.js";
 import { compose, deliver, type Answer } from "../../../src/server/sender.js";
 import { stateHash } from "../../../src/replay/replay.js";
 import { MarketView, type HistoryEntry, type OnItsWay } from "./session.js";
+import { bodyOf } from "./stop.js";
 
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
 export async function findServer(): Promise<boolean> {
@@ -82,7 +83,7 @@ const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>(
 
 export class RemoteSession extends MarketView {
   readonly shared = true;
-  readonly canChangePhase: boolean;
+  readonly isOperator: boolean;
   connection: Connection = "connecting";
   /** Traders on the server. */
   online = 0;
@@ -114,7 +115,7 @@ export class RemoteSession extends MarketView {
   ) {
     super();
     this.copy = new Replica(undefined, compareWith);
-    this.canChangePhase = operator !== undefined;
+    this.isOperator = operator !== undefined;
   }
 
   current(): EngineState {
@@ -182,9 +183,7 @@ export class RemoteSession extends MarketView {
   /** One ref for the command, however often it is sent (D59). What is sent when, and what an answer means: sender.ts (D60). */
   async send(command: EngineCommand): Promise<Result<HistoryEntry>> {
     if (this.onItsWay !== undefined) return err("Another command is still on its way.");
-    const { orderId, participant, ...rest } = { orderId: undefined, participant: undefined, ...command };
-    const body = participant === undefined && orderId !== undefined ? { ...rest, orderId } : rest; // the server numbers new orders
-    const message = compose(body);
+    const message = compose(bodyOf(command));
     const inLog = new Promise<number>((found) => (this.waitsFor = { ref: message.ref, found }));
     try {
       for (;;) {
@@ -275,7 +274,7 @@ export class RemoteSession extends MarketView {
 
   /** Who sent a command. Cancels and amends do not say it, but only the owner of an order can send them. */
   private sender({ command }: SequencedEvent): string {
-    if ("participant" in command) return command.participant;
+    if (isNewOrder(command) || command.type === "CancelAll") return command.participant;
     return "orderId" in command ? (this.current().book.ownerOf(command.orderId) ?? "") : "operator";
   }
 }

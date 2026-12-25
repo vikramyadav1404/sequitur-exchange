@@ -250,7 +250,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
               trader={trader}
               suggestedReference={view.lastPrice}
               lastSeq={view.lastSeq}
-              mayChange={session.canChangePhase}
+              mayChange={session.isOperator}
               busy={sending}
               onChange={changePhase}
             />

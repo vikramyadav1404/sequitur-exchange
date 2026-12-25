@@ -17,6 +17,7 @@ import {
   type NewOrder,
   type OrderId,
   type Output,
+  type ParticipantId,
   type PhaseChange,
   type Price,
   type Qty,
@@ -35,9 +36,12 @@ export type EngineState = {
    * it is in the state hash. Before, it decides about nothing, and all logs that are older than this rule keep their hashes.
    */
   readonly filledCounts?: boolean;
+  readonly haltedAt: SeqNo; // the event that has halted the market (D88); 0 = it is not halted
 };
 
 export type StepResult = { readonly state: EngineState; readonly outputs: Output[] };
+
+export const NOT_HALTED = 0 as SeqNo;
 
 /** Thrown when an event arrives out of order. This is a system fault (lost or duplicated event), not bad user input. */
 export class SequenceError extends Error {
@@ -52,7 +56,7 @@ export class SequenceError extends Error {
 
 /** `levels` picks the book's price-level structure (D45); results are identical for every choice. */
 export function initialState(levels: LevelStructure = { kind: "sorted" }): EngineState {
-  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase(), filledCounts: false };
+  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase(), filledCounts: false, haltedAt: NOT_HALTED };
 }
 
 /**
@@ -72,16 +76,18 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
   if (event.seq !== expected) throw new SequenceError(expected, event.seq);
   const next = seqNo(event.seq);
   if (!next.ok) throw new Error(next.error); // unreachable: event.seq is a valid SeqNo
-  const m: Mutable = { book: state.book, risk: state.risk, phase: state.phase, outputs: [] };
+  const m: Mutable = { book: state.book, risk: state.risk, phase: state.phase, haltedAt: state.haltedAt, outputs: [] };
+  const cmd = event.command;
 
-  // D42: the random close happens before the first event whose seq reaches closeAt.
-  if (m.phase.kind === "ClosingAuction" && m.phase.stage.kind === "RandomClose" && event.seq >= m.phase.stage.closeAt) {
+  // D42: the random close happens before the first event whose seq reaches closeAt. In a halted market nothing trades, so there it waits
+  // for the first event after the halt; and a halt that comes just then comes before it (D88).
+  const isDue = m.phase.kind === "ClosingAuction" && m.phase.stage.kind === "RandomClose" && event.seq >= m.phase.stage.closeAt;
+  if (isDue && !isHalted(m) && cmd.type !== "Halt") {
     runUncross(m);
     m.phase = { kind: "Closed" };
     m.outputs.push({ type: "PhaseChanged", phase: "Closed" });
   }
 
-  const cmd = event.command;
   switch (cmd.type) {
     case "ConfigSet":
       // D33: a config change produces no outputs; it only changes what later orders are checked against.
@@ -89,6 +95,22 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
       break;
     case "PhaseChange":
       changePhase(m, cmd, event.seq);
+      break;
+    case "Halt":
+      if (!isHalted(m)) m.haltedAt = next.value;
+      m.outputs.push({ type: "Halted", since: m.haltedAt });
+      break;
+    case "Resume":
+      m.outputs.push({ type: "Resumed", since: isHalted(m) ? m.haltedAt : null });
+      m.haltedAt = NOT_HALTED;
+      break;
+    case "CancelAll":
+      // It is what the participant could do order by order, so it needs a phase in which he could.
+      if (allowsCancels(m.phase)) cancelAll(m, (who) => who === cmd.participant);
+      else m.outputs.push({ type: "CancelAllRejected", reason: RejectReason.WrongPhase });
+      break;
+    case "OperatorCancel":
+      cancelAll(m, (who) => cmd.everybody === true || who === cmd.participant);
       break;
     case "Cancel":
     case "Amend":
@@ -103,13 +125,17 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
   }
   // A command that is refused changes nothing, so it does not change this either.
   const filledCounts = state.filledCounts === true || (namesWhole(cmd) && m.outputs.at(-1)?.type !== "Rejected");
-  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase, filledCounts }, outputs: m.outputs };
+  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase, filledCounts, haltedAt: m.haltedAt }, outputs: m.outputs };
 }
 
 /** Is this an amend that names the whole order? Only this version and later ones know it. */
 const namesWhole = (cmd: SequencedEvent["command"]): boolean => cmd.type === "Amend" && cmd.newTotalQty !== undefined;
 
-type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; outputs: Output[] };
+type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; haltedAt: SeqNo; outputs: Output[] };
+
+export const isHalted = (s: { readonly haltedAt: SeqNo }): boolean => s.haltedAt !== NOT_HALTED;
+/** In the last part of an auction nobody can take back an order any more (D42). */
+const allowsCancels = (phase: TradingPhase): boolean => phase.kind !== "ClosingAuction" || phase.stage.kind === "Input";
 
 /**
  * Add outputs one by one (D65). As `push(...outputs)` they would be the arguments of one call, and those lie on the stack: one
@@ -123,8 +149,31 @@ const reject = (m: Mutable, orderId: OrderId, reason: RejectReason): void => {
   m.outputs.push({ type: "Rejected", orderId, reason });
 };
 
+/**
+ * D88: cancel every open order of these participants, all of them in this one event: first the ones in the book, buys and then sells, each
+ * side in its priority order, and then the at-auction orders that wait. Each of them is cancelled as if somebody had cancelled it alone.
+ */
+function cancelAll(m: Mutable, isWanted: (who: ParticipantId) => boolean): void {
+  const before = m.outputs.length;
+  const wanted: OrderId[] = []; // first all of them, because the book must not change while it is walked
+  for (const side of ["Buy", "Sell"] as const) {
+    m.book.eachOrder(side, (_price, o) => {
+      if (isWanted(o.participant)) wanted.push(o.orderId);
+    });
+  }
+  for (const orderId of wanted) emit(m, m.book.apply({ type: "Cancel", orderId }));
+  if (m.phase.kind === "ClosingAuction") {
+    const { atAuction } = m.phase;
+    for (const o of atAuction) if (isWanted(o.participant)) m.outputs.push({ type: "Cancelled", orderId: o.orderId, remainingQty: o.qty as Qty });
+    m.phase = { ...m.phase, atAuction: atAuction.filter((o) => !isWanted(o.participant)) };
+  }
+  m.outputs.push({ type: "AllCancelled", orders: m.outputs.length - before });
+}
+
 function orderCommand(m: Mutable, cmd: NewOrder | Cancel | Amend): void {
   const phase = m.phase;
+  // D88: a halt only takes something away. What the phase refuses anyway stays refused, also a cancel in the last part of an auction.
+  if (isHalted(m) && cmd.type !== "Cancel") return reject(m, cmd.orderId, RejectReason.MarketHalted);
   switch (phase.kind) {
     case "Continuous": {
       if (cmd.type === "Cancel") {
@@ -183,7 +232,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
     case "NewFOK":
       return reject(m, cmd.orderId, RejectReason.WrongPhase);
     case "Cancel": {
-      if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
+      if (!allowsCancels(phase)) return reject(m, cmd.orderId, RejectReason.WrongPhase);
       const at = phase.atAuction.find((o) => o.orderId === cmd.orderId);
       if (at === undefined) {
         emit(m, m.book.apply(cmd)); // a cancel never matches
@@ -230,6 +279,10 @@ function changePhase(m: Mutable, cmd: PhaseChange, seq: number): void {
     return;
   }
   const phase = m.phase;
+  if (isHalted(m) && cmd.to === "Closed" && phase.kind === "ClosingAuction" && uncrossNow(m.book, phase).volume > 0) {
+    m.outputs.push({ type: "PhaseChangeRejected", from, to: cmd.to, halted: true }); // D88: nothing trades in a halted market
+    return;
+  }
   switch (cmd.to) {
     case "PreOpen":
     case "Continuous":
@@ -271,20 +324,22 @@ function auctionQueues(book: OrderBook, atAuction: readonly AtAuctionOrder[]): {
   return { buys: [...market("Buy"), ...fromBook(snap.bids)], sells: [...market("Sell"), ...fromBook(snap.asks)] };
 }
 
-/** What the auction would do right now (for the indicative price on the feed); undefined outside the auction. */
+/** What the auction would do right now. */
+function uncrossNow(book: OrderBook, phase: Extract<TradingPhase, { kind: "ClosingAuction" }>): UncrossResult {
+  const { buys, sells } = auctionQueues(book, phase.atAuction);
+  return uncross(buys, sells, phase.referencePrice);
+}
+
+/** The same for the indicative price on the feed; undefined outside the auction. */
 export function indicative(state: EngineState): UncrossResult | undefined {
-  const p = state.phase;
-  if (p.kind !== "ClosingAuction") return undefined;
-  const { buys, sells } = auctionQueues(state.book, p.atAuction);
-  return uncross(buys, sells, p.referencePrice);
+  return state.phase.kind === "ClosingAuction" ? uncrossNow(state.book, state.phase) : undefined;
 }
 
 /** D43: uncross at one price, fill, cancel what is left of the at-auction orders. */
 function runUncross(m: Mutable): void {
   const phase = m.phase;
   if (phase.kind !== "ClosingAuction") return;
-  const { buys, sells } = auctionQueues(m.book, phase.atAuction);
-  const r = uncross(buys, sells, phase.referencePrice);
+  const r = uncrossNow(m.book, phase);
   const outputs: Output[] = [{ type: "Uncrossed", price: r.price, volume: r.volume }];
   const atAuctionLeft = new Map(phase.atAuction.map((o) => [o.orderId, o.qty]));
   for (const f of r.fills) {

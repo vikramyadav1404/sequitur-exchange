@@ -5,7 +5,7 @@ import { encodeEvent, encodeEventV2, scanLog } from "../../src/log/eventLog.js";
 import { textFile } from "../../src/storage/fs.js";
 import { canBeUnfinished, goodRecords, isUnfinishedWrite, LONGEST_RECORD } from "../../src/storage/logEnd.js";
 import type { EngineCommand, OrderId, ParticipantId, Price, Qty, Ref, SeqNo } from "../../src/domain/types.js";
-import { buy, cancel, sell } from "../support/builders.js";
+import { buy, cancel, cancelAll, cancelEverybody, halt, sell } from "../support/builders.js";
 
 const record = (seq: number, command: EngineCommand = buy(seq, 100, 1)): string => `${encodeEvent({ seq: seq as SeqNo, ts: 0, command })}\n`;
 const zeros = (n: number): string => "\0".repeat(n);
@@ -24,7 +24,7 @@ const bigConfig = (traders: number) =>
 
 describe("a write that a crash has cut short", () => {
   it("can end at any character of a record; the longest record is known", () => {
-    for (const r of [record(1), `${longest}\n`, bigConfig(1), bigConfig(100)]) {
+    for (const r of [record(1), `${longest}\n`, bigConfig(1), bigConfig(100), record(1, halt), record(1, cancelAll("p".repeat(32))), record(1, cancelEverybody)]) {
       for (let n = 1; n < r.length; n++) expect(isUnfinishedWrite(r.slice(0, n), 0), `${n} of ${r.length}`).toBe(true);
     }
     expect(longest.length + 1).toBe(LONGEST_RECORD); // with a larger limit more than one record could be gone

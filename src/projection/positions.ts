@@ -11,7 +11,7 @@
 
 import { Owners } from "../book/owners.js";
 import { commandSide } from "../domain/aggressor.js";
-import type { Output, ParticipantId, SequencedEvent, Side } from "../domain/types.js";
+import { isNewOrder, type Output, type ParticipantId, type SequencedEvent, type Side } from "../domain/types.js";
 
 type Lot = { readonly price: number; qty: number }; // qty > 0; the direction is the position's sign
 
@@ -33,7 +33,7 @@ export class PositionProjection {
   /** Fold in one event and the outputs the engine gave for it. */
   apply(event: SequencedEvent, outputs: readonly Output[]): void {
     const cmd = event.command;
-    if ("participant" in cmd && outputs[0]?.type === "Accepted") this.owners.add(cmd.orderId, cmd.participant);
+    if (isNewOrder(cmd) && outputs[0]?.type === "Accepted") this.owners.add(cmd.orderId, cmd.participant);
     const cmdSide = commandSide(cmd, outputs);
     for (const o of outputs) {
       if (o.type !== "Fill") continue;

@@ -12,6 +12,8 @@
 
 import { randomInt } from "node:crypto";
 import { phaseName } from "../auction/phase.js";
+import { Answers } from "./answers.js";
+import { Budgets, type Rate } from "./limits.js";
 import { DurableExchange } from "../exchange/durableExchange.js";
 import { encodeEvent, LEGACY_PARTICIPANT, parseCommand, parseEventLine, type Durability } from "../log/eventLog.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
@@ -20,7 +22,7 @@ import type { QuickRecord } from "../log/quickRecord.js";
 import type { EngineState } from "../engine/engine.js";
 import { stateHash, type Checkpoint } from "../replay/replay.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { participantId, ref, type EngineCommand, type OrderId, type ParticipantId, type PhaseName, type Ref, type SequencedEvent } from "../domain/types.js";
+import { isNewOrder, participantId, ref, type EngineCommand, type OrderId, type Output, type ParticipantId, type PhaseName, type Ref, type SeqNo, type SequencedEvent } from "../domain/types.js";
 import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
@@ -55,6 +57,8 @@ export const TELL_EVERY_MS = 500;
 /** A trader may send BURST commands at once, and gets PER_SECOND new ones every second. */
 export const BURST = 20;
 export const PER_SECOND = 5;
+/** Cancelling all of his orders is not counted there but here (D88): the one who has to do it may have a program that sends without a pause. */
+export const STOPS: Rate = { burst: 3, perSecond: 0.5 };
 /** A client asks again at least every 25 seconds (src/server/http.ts), so after this time it is gone. */
 const GONE_AFTER_MS = 40_000;
 
@@ -96,16 +100,34 @@ export type Prepared = { readonly known: number } | { readonly command: EngineCo
 export type Ahead = { readonly nextId: number; find(sender: string, ref: string): { readonly seq: number; readonly command: EngineCommand } | undefined };
 
 const NEW_ORDERS: readonly unknown[] = ["NewLimit", "NewMarket", "NewIOC", "NewFOK"];
-const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet"];
+/** Only the operator can send these. */
+const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet", "Halt", "Resume", "OperatorCancel"];
 /** All operators together count as one more sender. No trader can have this name. */
 const OPERATOR = "";
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+
+/**
+ * For which limit of all traders together does this command count (D88)? Whoever wants to cancel all of his orders must get through also when the
+ * market gets too many others, so these have a limit of their own. What the operator does counts for none.
+ */
+export function countsFor(sent: unknown, operator: boolean): "orders" | "stops" | "nothing" {
+  const type = isObject(sent) ? sent["type"] : undefined;
+  if (type === "CancelAll") return "stops";
+  return operator && CONTROL.includes(type) ? "nothing" : "orders";
+}
+
+/** Who has sent a command that is in the log. A cancel and an amend do not say it: that is the owner of the order. */
+function senderOf(command: EngineCommand, ownerOf: (id: OrderId) => ParticipantId | undefined): string {
+  if (command.type === "Cancel" || command.type === "Amend") return ownerOf(command.orderId) ?? OPERATOR;
+  return isNewOrder(command) || command.type === "CancelAll" ? command.participant : OPERATOR; // the participant in an OperatorCancel has not sent it
+}
 /** It said what should be left. If the order was filled while the amend was on its way, that was more than its sender wanted. */
 const OLD_QTY = "newQty is not taken any more: send newTotalQty, the whole order with what it has filled. A page that sends it is an old one, so load it again";
 
-/** Would `body` give this command? A new order has got its orderId and participant from the server. */
+/** Would `body` give this command? A new order has got its orderId and participant from the server, and a CancelAll its participant. */
 function isSame(first: EngineCommand, body: Record<string, unknown>): boolean {
-  const again = parseCommand("participant" in first ? { orderId: first.orderId, participant: first.participant, ...body } : body);
+  const given = isNewOrder(first) ? { orderId: first.orderId, participant: first.participant } : first.type === "CancelAll" ? { participant: first.participant } : {};
+  const again = parseCommand({ ...given, ...body });
   return again.ok && JSON.stringify(again.value) === JSON.stringify(first);
 }
 
@@ -134,8 +156,8 @@ class Commands {
   event({ command, ref, seq }: SequencedEvent): void {
     if ("orderId" in command) this.nextId = Math.max(this.nextId, command.orderId + 1);
     if (ref === undefined) return;
-    if ("orderId" in command && !("participant" in command)) this.open.push({ ref, seq, orderId: command.orderId });
-    else this.add("participant" in command ? command.participant : OPERATOR, ref, seq);
+    if (command.type === "Cancel" || command.type === "Amend") this.open.push({ ref, seq, orderId: command.orderId });
+    else this.add(senderOf(command, () => undefined), ref, seq);
   }
   resolve(ownerOf: (id: OrderId) => ParticipantId | undefined): void {
     for (const { ref, seq, orderId } of this.open.splice(0)) this.add(ownerOf(orderId) ?? OPERATOR, ref, seq);
@@ -165,6 +187,7 @@ export class Market {
   private readonly sleeping = new Set<() => void>();
   private readonly seen = new Map<ParticipantId, number>();
   private readonly budget = new Map<ParticipantId, { left: number; at: number }>();
+  private readonly stops: Budgets;
   /**
    * In lower case: "vikram" and "Vikram" would look like the same trader. The number says when a name without a command in the log
    * was used last; such a name is not there for ever.
@@ -185,6 +208,7 @@ export class Market {
     const hash = new RefHash(randomInt(2 ** 32), randomInt(2 ** 32));
     let history = new History(o.fs, joinPath(o.dir, LOG_NAME));
     let commands = new Commands(hash, () => undefined);
+    const answers = new Answers();
     const follow: RecoverOptions["follow"] = (ownerOf) => {
       history = new History(o.fs, joinPath(o.dir, LOG_NAME));
       commands = new Commands(hash, ownerOf);
@@ -193,10 +217,10 @@ export class Market {
         event: (event, line) => (history.skip(line.length + 1), commands.event(event)),
       };
     };
-    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow });
+    const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow, answered: (event, outputs) => answers.keep(event, outputs) });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
-    const market = new Market(exchange, names, o.clock, history, commands);
+    const market = new Market(exchange, names, o.clock, history, commands, answers);
     if (o.inCluster === true) {
       market.openNames = (used) => Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
       market.reserveKept();
@@ -211,8 +235,10 @@ export class Market {
     private readonly clock: Clock,
     private readonly history: History,
     private readonly commands: Commands,
+    private readonly answers: Answers,
   ) {
     const { book } = exchange.current();
+    this.stops = new Budgets(STOPS, () => clock.now());
     commands.resolve((id) => book.ownerOf(id));
     for (const name of [...book.participants(), ...NOBODYS]) this.taken.set(name.toLowerCase(), Infinity);
   }
@@ -255,10 +281,15 @@ export class Market {
     return { ok: true, value: { participant: name, token: this.names.token(name) } };
   }
 
-  /** Orders are under the name as its owner writes it, and the operator may write it differently. Undefined if nobody has it. */
+  /** The name of a trader. Undefined if nobody has it, or nobody can have it. */
   private nameFor(who: ParticipantId): ParticipantId | undefined {
-    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase()) ?? who;
-    return isNobody(name) || !this.taken.has(name.toLowerCase()) ? undefined : name;
+    const name = this.asWritten(who);
+    return name === undefined || isNobody(name) ? undefined : name;
+  }
+  /** Orders are under the name as its owner writes it, and the operator may write it differently. Undefined if nobody has it. */
+  private asWritten(who: string): ParticipantId | undefined {
+    const name = [...this.exchange.current().book.participants()].find((p) => p.toLowerCase() === who.toLowerCase());
+    return name ?? (this.taken.has(who.toLowerCase()) ? (who as ParticipantId) : undefined);
   }
 
   /** Is the owner of a good token really the one who has the name? If nobody has it, he has it from now on. */
@@ -330,11 +361,11 @@ export class Market {
     const p = this.prepare(who, sent, operator);
     if (!p.ok) return p;
     if ("known" in p.value) return { ok: true, value: p.value.known };
-    const { command, ref: own } = p.value;
+    const { command, ref: own, sender } = p.value;
     const seq = this.write(() => {
-      if ("participant" in command && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) this.names.keep(who);
-      const { event } = this.exchange.submit(command, own);
-      this.took(event);
+      if (sender === who && !isNobody(who) && this.taken.get(who.toLowerCase()) !== Infinity) this.names.keep(who);
+      const { event, outputs } = this.exchange.submit(command, own);
+      this.took(event, outputs);
       return event.seq;
     });
     this.wakeAll();
@@ -350,24 +381,22 @@ export class Market {
     this.write(() =>
       this.exchange.takeAll(() => {
         const last = events.at(-1)?.seq ?? 0;
-        for (const event of events) {
-          this.exchange.take(event);
-          this.took(event, last);
-        }
+        for (const event of events) this.took(event, this.exchange.take(event), last);
       }),
     );
     this.wakeAll();
   }
 
   /** The event is in the log and applied. */
-  private took(event: SequencedEvent, last: number = event.seq): void {
+  private took(event: SequencedEvent, outputs: readonly Output[], last: number = event.seq): void {
     const { command } = event;
     if ("orderId" in command) this.commands.nextId = Math.max(this.commands.nextId, command.orderId + 1);
     const { book } = this.exchange.current();
-    const who = "participant" in command ? command.participant : "orderId" in command ? book.ownerOf(command.orderId) : undefined;
-    if (who !== undefined) this.taken.set(who.toLowerCase(), Infinity); // for good, also after a restart
+    const sender = senderOf(command, (id) => book.ownerOf(id));
+    if (sender !== OPERATOR) this.taken.set(sender.toLowerCase(), Infinity); // for good, also after a restart
     this.history.add(encodeEvent(event));
-    if (event.ref !== undefined) this.commands.add(who ?? OPERATOR, event.ref, event.seq);
+    if (event.ref !== undefined) this.commands.add(sender, event.ref, event.seq);
+    this.answers.keep(event, outputs);
     // Of many events that come together only the newest hash is of use: nobody asks for the others.
     const every = checkEvery(book.idCount());
     if (event.seq % every === 0 && event.seq + every > last) this.check();
@@ -422,11 +451,20 @@ export class Market {
     // command that is in the log.
     if (before !== undefined) return this.isCommand(before, body) ? { ok: true, value: { known: before } } : refuse("used", "this ref belongs to another command");
 
-    if (!this.withinLimit(who)) return refuse("too fast", `at most ${PER_SECOND} commands a second`);
+    if (body["type"] === "CancelAll") {
+      if (!this.stops.take(who)) return refuse("too fast", `at most ${STOPS.burst} times at once, and then one every ${1 / STOPS.perSecond} seconds`);
+    } else if (!isControl && !this.withinLimit(who)) return refuse("too fast", `at most ${PER_SECOND} commands a second`);
     let raw: Record<string, unknown> = body;
     if (NEW_ORDERS.includes(body["type"])) {
       if ("orderId" in body || "participant" in body) return refuse("bad request", "the server gives a new order its orderId and participant");
       raw = { ...body, orderId: ahead?.nextId ?? this.commands.nextId, participant: who };
+    } else if (body["type"] === "CancelAll") {
+      if ("participant" in body && body["participant"] !== who) return refuse("not allowed", "these are not your orders. Only the operator can cancel all orders of somebody else");
+      raw = { ...body, participant: who };
+    } else if (body["type"] === "OperatorCancel" && typeof body["participant"] === "string") {
+      // With a name that is not quite right nothing would be cancelled, and the operator has to know that at once.
+      const name = this.asWritten(body["participant"]);
+      if (name !== body["participant"]) return refuse("bad request", `nobody has the name ${body["participant"]}${name === undefined ? "" : `, but there is ${name}`}`);
     } else if (!isControl && "orderId" in body) {
       const owner = this.exchange.current().book.ownerOf(body["orderId"] as OrderId);
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
@@ -436,7 +474,7 @@ export class Market {
     if (body["type"] === "Amend" && "newQty" in body) return refuse("bad request", OLD_QTY);
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
-    return { ok: true, value: { command: command.value, ref: own?.value, sender, newId: raw !== body } };
+    return { ok: true, value: { command: command.value, ref: own?.value, sender, newId: isNewOrder(command.value) } };
   }
 
   /**
@@ -467,9 +505,7 @@ export class Market {
   private isFrom(seq: number, sender: string, ref: string): boolean {
     const event = parseEventLine(this.history.lines(seq, 1)[0] as string);
     if (!event.ok || event.value.ref !== ref) return false;
-    const { command } = event.value;
-    const by = "participant" in command ? command.participant : "orderId" in command ? this.exchange.current().book.ownerOf(command.orderId) : OPERATOR;
-    return (by ?? OPERATOR) === sender;
+    return senderOf(event.value.command, (id) => this.exchange.current().book.ownerOf(id)) === sender;
   }
 
   /** The number of the next new order. */
@@ -592,6 +628,16 @@ export class Market {
 
   phase(): PhaseName {
     return phaseName(this.exchange.current().phase);
+  }
+
+  /** The event that has halted the market (D88); 0 if it is not halted. */
+  haltedAt(): SeqNo {
+    return this.exchange.current().haltedAt;
+  }
+
+  /** What the engine has answered to a mass cancel, a halt or a resume (D88). Undefined for other events, and if it is not known any more. */
+  answerTo(seq: number): readonly Output[] | undefined {
+    return this.answers.to(seq);
   }
 
   lastPrice(): number | undefined {

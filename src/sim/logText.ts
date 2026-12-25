@@ -23,10 +23,10 @@ const MOST_LOTS = 20;
 /** The highest price from CommandSource is 105, so prices stay below 2^53 with this factor. */
 const PRICE_SCALES = [1, 1, 1, 7, 85_000_000_000_000];
 
-/** `n` commands of every type; the same seed always gives the same list. `whole`: as in src/sim/commands.ts. */
-export function randomCommands(seed: number, n: number, whole = false): EngineCommand[] {
+/** `n` commands of every type; the same seed always gives the same list. `whole` and `stops`: as in src/sim/commands.ts. */
+export function randomCommands(seed: number, n: number, whole = false, stops = false): EngineCommand[] {
   const rand = new Rand(seed);
-  const source = new CommandSource(rand, whole);
+  const source = new CommandSource(rand, whole, stops);
   const ticks = rand.pick(PRICE_SCALES);
   // With the largest factor even the sum of all lots stays exact: totals above 2^53 - 1 are rounded here (D54).
   const lots = rand.pick([1, 1, 1, 3, Math.floor(Number.MAX_SAFE_INTEGER / (MOST_LOTS * Math.max(1, n)))]);
@@ -68,6 +68,11 @@ function scaled(c: EngineCommand, ticks: number, lots: number): EngineCommand {
         },
       };
     }
+    case "CancelAll":
+    case "OperatorCancel":
+    case "Halt":
+    case "Resume":
+      return c;
     case "PhaseChange":
       return c.to === "AuctionInput" ? { ...c, referencePrice: px(c.referencePrice) } : c;
     default:

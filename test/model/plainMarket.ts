@@ -15,7 +15,7 @@ type Limits = { maxOrderQty?: N; maxAbsPosition?: N };
 type Config = Limits & { collarTicks?: N; overrides?: (Limits & { participant: string })[] };
 type Command = {
   type: string; orderId: N; participant: string; side: Side; price?: N; qty: N; postOnly?: boolean; stp?: string;
-  newPrice?: N; newQty?: N; newTotalQty?: N; config: Config;
+  newPrice?: N; newQty?: N; newTotalQty?: N; config: Config; everybody?: boolean;
   to: string; referencePrice: N; bandPercent: N; seed: N; window: N;
 };
 
@@ -49,6 +49,7 @@ export class PlainMarket {
   private range: [N, N] | null = null; // for new limit orders since the end of the input stage
   private closeAt: N | null = null;
   private tellsFilled = false; // D87: since the first order that was amended by its whole quantity
+  private halted: N | null = null; // D88: the event that has halted the market
   private out: Message[] = [];
 
   /** One command as it is in the log. Returns the outputs. */
@@ -56,9 +57,15 @@ export class PlainMarket {
     const c = exact(command) as unknown as Command;
     this.seq++;
     this.out = [];
-    if (this.closeAt !== null && this.seq >= this.closeAt) this.close(); // before the event itself (D42)
+    // Before the event itself (D42). But nothing trades in a halted market, and a halt that comes now is before the close (D88).
+    if (this.closeAt !== null && this.seq >= this.closeAt && this.halted === null && c.type !== "Halt") this.close();
     if (c.type === "ConfigSet") this.config = c.config;
     else if (c.type === "PhaseChange") this.changePhase(c);
+    else if (c.type === "Halt") this.say({ type: "Halted", since: (this.halted ??= this.seq) });
+    else if (c.type === "Resume") {
+      this.say({ type: "Resumed", since: this.halted });
+      this.halted = null;
+    } else if (c.type === "CancelAll" || c.type === "OperatorCancel") this.cancelAll(c);
     else {
       const problem = this.order(c);
       if (problem !== undefined) this.say({ type: "Rejected", orderId: c.orderId, reason: problem });
@@ -95,6 +102,7 @@ export class PlainMarket {
         ? ["ClosingAuction", this.phase.slice("Auction".length), this.reference, this.band, this.range, this.closeAt, this.waiting.map((o) => [o.id, o.who, o.side, o.lots])]
         : [this.phase],
       ...(this.tellsFilled ? { filled: [...this.queue("Buy"), ...this.queue("Sell")].filter((o) => o.filled > 0n).map((o) => [o.id, o.filled]) } : {}),
+      ...(this.halted === null ? {} : { halted: this.halted }),
     };
   }
 
@@ -122,6 +130,7 @@ export class PlainMarket {
   // ---------- orders: returns why it is refused ----------
 
   private order(c: Command): string | undefined {
+    if (this.halted !== null && c.type !== "Cancel") return "market halted"; // D88
     const auction = this.phase.startsWith("Auction");
     if (this.phase === "PreOpen" || this.phase === "Closed") return c.type === "Cancel" ? this.cancel(c) : "wrong phase";
     const all = c.newTotalQty; // D87: the whole order, with what it has filled. The rest of it is what may be left
@@ -209,10 +218,24 @@ export class PlainMarket {
   private cancel(c: Command): string | undefined {
     const o = [...this.resting, ...this.waiting].find((p) => p.id === c.orderId);
     if (o === undefined) return "unknown orderId";
+    this.takeBack(o);
+    return undefined;
+  }
+  private takeBack(o: Order): void {
     this.leave(o);
     this.waiting = this.waiting.filter((p) => p !== o);
     this.say({ type: "Cancelled", orderId: o.id, remainingQty: o.lots });
-    return undefined;
+  }
+
+  /** D88: the buys as they stand in the book, then the sells, then the at-auction orders as they came. A participant can only do it where he can cancel. */
+  private cancelAll(c: Command): void {
+    if (c.type === "CancelAll" && (this.phase === "AuctionNoCancel" || this.phase === "AuctionRandomClose")) {
+      this.say({ type: "CancelAllRejected", reason: "wrong phase" });
+      return;
+    }
+    const open = [...this.queue("Buy"), ...this.queue("Sell"), ...this.waiting].filter((o) => c.everybody === true || o.who === c.participant);
+    for (const o of open) this.takeBack(o);
+    this.say({ type: "AllCancelled", orders: BigInt(open.length) });
   }
 
   // ---------- trading ----------
@@ -289,7 +312,8 @@ export class PlainMarket {
       return;
     }
     if (c.to === "Closed" && this.phase.startsWith("Auction")) {
-      this.close();
+      if (this.halted !== null && this.uncross().volume > 0n) this.say({ type: "PhaseChangeRejected", from: this.phase, to: c.to, halted: true }); // D88
+      else this.close();
       return;
     }
     if (c.to === "AuctionInput") {
@@ -309,8 +333,8 @@ export class PlainMarket {
     this.say({ type: "PhaseChanged", phase: c.to });
   }
 
-  /** D43. */
-  private close(): void {
+  /** D43: the price of the auction, how much trades at it, and all orders by priority. */
+  private uncross(): { price: N; volume: N; buys: Order[]; sells: Order[]; takes: (o: Order, p: N) => boolean } {
     const all = (side: Side) => [...this.waiting.filter((o) => o.side === side), ...this.queue(side)];
     const [buys, sells] = [all("Buy"), all("Sell")];
     const takes = (o: Order, p: N): boolean => o.price === null || (o.side === "Buy" ? o.price >= p : o.price <= p);
@@ -326,7 +350,12 @@ export class PlainMarket {
     const price = best.every((x) => x.surplus > 0n) ? last((y, x) => y > x) // (3) too many buyers everywhere: the highest price
       : best.every((x) => x.surplus < 0n) ? last((y, x) => y < x) //                 too many sellers everywhere: the lowest
         : last((y, x) => distance(y) < distance(x) || (distance(y) === distance(x) && y < x)); // (4) the closest to the reference price
-    const { volume } = at(price);
+    return { price, volume: at(price).volume, buys, sells, takes };
+  }
+
+  /** D43. */
+  private close(): void {
+    const { price, volume, buys, sells, takes } = this.uncross();
     this.say({ type: "Uncrossed", price: volume === 0n ? null : price, volume });
     let left = volume;
     while (left > 0n) {

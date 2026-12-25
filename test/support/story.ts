@@ -52,9 +52,17 @@ export function showOut(o: Output): string {
     case "PhaseChanged":
       return `Phase -> ${o.phase}`;
     case "PhaseChangeRejected":
-      return `PhaseChange ${o.from} -> ${o.to} rejected`;
+      return `PhaseChange ${o.from} -> ${o.to} rejected${o.halted === true ? ": it would trade, and the market is halted" : ""}`;
     case "Uncrossed":
       return o.price === null ? "Uncrossed: nothing can trade" : `Uncrossed at ${o.price}, volume ${o.volume}`;
+    case "Halted":
+      return `Halted since e${o.since}`;
+    case "Resumed":
+      return o.since === null ? "Resumed, but it was not halted" : `Resumed, it was halted since e${o.since}`;
+    case "AllCancelled":
+      return `All cancelled: ${o.orders}`;
+    case "CancelAllRejected":
+      return `Cancel all: rejected (${o.reason})`;
     default:
       return assertNever(o);
   }
@@ -86,6 +94,9 @@ export function showEngineCmd(c: EngineCommand): string {
     const extra = c.to === "AuctionInput" ? ` ref=${c.referencePrice} band=${c.bandPercent}%` : c.to === "AuctionRandomClose" ? ` seed=${c.seed} window=${c.window}` : "";
     return `phase ${c.to}${extra}`;
   }
+  if (c.type === "Halt" || c.type === "Resume") return c.type.toLowerCase();
+  if (c.type === "CancelAll") return `cancel all orders of ${c.participant}`;
+  if (c.type === "OperatorCancel") return `operator cancels all orders of ${c.everybody === true ? "everybody" : c.participant}`;
   return showCmd(c);
 }
 

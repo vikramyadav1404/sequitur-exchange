@@ -37,6 +37,10 @@ const KINDS: readonly (readonly [number, Kind])[] = [
   [2, "phase"],
 ];
 
+type Stop = "Halt" | "Resume" | "CancelAll" | "OperatorCancel";
+const IN_A_HALT: readonly (readonly [number, Stop])[] = [[60, "Resume"], [10, "Halt"], [15, "CancelAll"], [15, "OperatorCancel"]];
+const NOT_IN_A_HALT: readonly (readonly [number, Stop])[] = [[45, "Halt"], [5, "Resume"], [35, "CancelAll"], [15, "OperatorCancel"]];
+
 const PARTICIPANTS = ["P1", "P2", "P3", "P4"] as const;
 const REFERENCE_PRICE = 100;
 
@@ -70,14 +74,20 @@ export class CommandSource {
   private lastId = 0;
   /** Where the market should be by now. Only a guide: a crash can lose a phase change, then some changes are refused. */
   private phase: PhaseName = "Continuous";
+  private halted = false; // the same
 
-  /** `whole`: every second order is amended by its whole quantity (D87), and the others as in older logs. Without it the commands are the same as ever. */
+  /**
+   * `whole`: every second order is amended by its whole quantity (D87), and the others as in older logs. `stops`: now and then the market is
+   * halted for a while, or somebody cancels all orders (D88). Without them the commands are the same as ever.
+   */
   constructor(
     private readonly rand: Rand,
     private readonly whole = false,
+    private readonly stops = false,
   ) {}
 
   next(): EngineCommand {
+    if (this.stops && this.rand.chance(this.halted ? 15 : 5)) return this.stop();
     const kind = this.rand.chance(MOVE_ON[this.phase]) ? "phase" : this.rand.weighted(KINDS);
     const px = () => valid(price(this.rand.int(95, 105)));
     const lots = (max: number) => valid(qty(this.rand.int(1, max)));
@@ -109,6 +119,22 @@ export class CommandSource {
         return { type: "ConfigSet", config: this.config() };
       case "phase":
         return this.phaseChange();
+      default:
+        return assertNever(kind);
+    }
+  }
+
+  private stop(): EngineCommand {
+    const kind = this.rand.weighted(this.halted ? IN_A_HALT : NOT_IN_A_HALT);
+    switch (kind) {
+      case "Halt":
+      case "Resume":
+        this.halted = kind === "Halt";
+        return { type: kind };
+      case "CancelAll":
+        return { type: kind, participant: this.participant() };
+      case "OperatorCancel":
+        return this.rand.chance(30) ? { type: kind, everybody: true } : { type: kind, participant: this.participant() };
       default:
         return assertNever(kind);
     }

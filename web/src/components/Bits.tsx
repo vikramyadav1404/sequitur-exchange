@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Trade } from "../../../src/marketdata/feed.js";
 import type { Output } from "../../../src/domain/types.js";
 import { describeOutput } from "../exchange/session.js";
+import { shortened } from "../exchange/stop.js";
 
 export function Panel({ title, aside, children, className }: { title: string; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -52,14 +53,18 @@ export function TradesTape({ trades, rows = 10, empty = "No trades yet." }: { tr
 }
 
 export function OutputList({ outputs }: { outputs: readonly Output[] }) {
+  const { first, more, last } = shortened(outputs);
+  const line = (o: Output, key: string) => (
+    <li key={key} className={`out-${o.type.toLowerCase()}`}>
+      <span className="out-dot" aria-hidden="true" />
+      {describeOutput(o)}
+    </li>
+  );
   return (
     <ul className="outputs">
-      {outputs.map((o, i) => (
-        <li key={i} className={`out-${o.type.toLowerCase()}`}>
-          <span className="out-dot" aria-hidden="true" />
-          {describeOutput(o)}
-        </li>
-      ))}
+      {first.map((o, i) => line(o, `${i}`))}
+      {more > 0 && <li className="muted">… and {more} more</li>}
+      {last.map((o) => line(o, "last"))}
     </ul>
   );
 }

@@ -370,7 +370,7 @@ replay changes phase at the same seq. A change that the table does not allow is 
   `closeAt = changeSeq + 1 + (mulberry32(seed) mod window)`. Before handling the first event whose
   seq reaches closeAt, the engine uncrosses and moves to Closed; that event is then handled as Closed.
   The engine has no clock (D12), so "time" is the event count; the seed is in the log, so replay is exact.
-  An explicit change to Closed during the auction uncrosses at once.
+  An explicit change to Closed during the auction uncrosses at once. (In a halted market nothing uncrosses: D88.)
 Modelled on HKEX's Closing Auction Session, not an exact copy.
 
 ## D43 - The uncross: one price, maximum volume, fixed tie-breaks
@@ -652,6 +652,7 @@ could make two orders of it. So whoever sends a command can give it a number of 
 command that comes twice is recognised, also after a restart.
 - **The same ref and the same command: nothing happens**, and the answer names the place of the first one in the log. The
   same ref with another command is refused (`used`). Refs of two traders have nothing to do with each other.
+  (What the operator does has refs of its own since D88.)
 - **The ref is looked up before anything can refuse**, also before the limit on commands per second. A trader must not be told
   "refused" about an order that is in the market.
 - **Cancel and Amend can have a ref, too.** The new quantity of an Amend is what is left after it (D29). Sent twice, with a
@@ -1058,6 +1059,7 @@ restart (B31).
 Before, only the commands of one trader were counted. One client could take the memory, the open files or all the places for waiting (B33).
 - **By address, before the token is known**, because the first thing to protect is the server, and names cost nothing. An IPv6 client is a /64.
 - **Every limit has a reason** that is not "to have one": [docs/security.md](docs/security.md) says it next to the number.
+  (D88: what is refused does not count for the limit of all traders together, and the operator's commands have none.)
 - **A place is given back by whoever took it, once**, when the answer is gone or the client is. So no way out of a request can forget it.
 - **Long pieces of the log wait in a line** of their own. They were the one request that is much more work than an order, and it was free.
 - **Connections are 64 fewer than the files that the process may open.** The market needs files, too, and it stops when it can't write (D49).
@@ -1281,3 +1283,94 @@ How others do it:
 | Both fields for everybody, as a choice | one of them is the mistake |
 | Refuse an amend to less than is filled | then the order stays open and goes on filling, though its sender has just asked for less |
 | Lots that self-match prevention took off count as filled, as in OUCH 5.0 | then the whole order is not what is filled and what is left any more, and one more number has to be kept for every order |
+
+## D88 - A trading halt, and one command that cancels all orders (extends D42, D43, D44, D58 and D59)
+Until now the operator had one way to stop the market: the phase `Closed`. In continuous trading that works, but it takes three commands to go on. In an auction it is the opposite of a stop:
+closing an auction uncrosses it, so everything trades. And nobody could cancel more than one order at a time, nor anybody the orders of somebody else, not even the operator.
+
+| Command | Who may send it | What it does | The engine's answer |
+|---|---|---|---|
+| `Halt` | the operator | from here on nothing trades, and no order is taken or changed | `Halted { since }` |
+| `Resume` | the operator | ends the halt | `Resumed { since }`, null if there was none |
+| `CancelAll` | a trader, for himself | cancels all of his open orders | one `Cancelled` for each, then `AllCancelled { orders }` |
+| `OperatorCancel` with a participant | the operator | cancels all open orders of this one | the same |
+| `OperatorCancel` with `everybody: true` | the operator | cancels all open orders of the market | the same |
+
+They are commands like all others: they get a place from the sequencer, are in the log before anybody hears of them, go through the journal of a cluster, count once with a ref, and are in both
+engines. There is no second way into the market.
+
+**A halt is a flag, not a phase.** It lies on top of the phase, which stays what it is, so the market can go on exactly where it was, also in the middle of an auction. As a phase it would have to
+remember the one before it, and the operator could not close the day of a halted market without opening it first. The state has the number of the event that has halted it.
+
+**A halt only takes something away.** What the phase refuses is refused in a halt as well:
+
+| In a halted market | |
+|---|---|
+| New orders and amends of any kind, in every phase | `Rejected "market halted"` |
+| Cancel, `CancelAll` | as the phase says: yes, but not in the last part of an auction (`AuctionNoCancel`, `AuctionRandomClose`) |
+| `OperatorCancel`, `ConfigSet`, `Halt`, `Resume` | yes, in every phase |
+| Changes of the phase | yes, except for one that would trade: `PhaseChangeRejected { ..., halted: true }` |
+
+An amend that asks for less is refused, too. It could be let through, but then there would be a rule for it, and a cancel does the same. A second `Halt` or `Resume` changes nothing and says so with
+`since`: whoever presses a button twice must not read an error.
+
+**Nothing trades in a halted market**, without an exception. So a random close that is due waits, and the first event after the halt brings it about, before anything else. A halt whose own event
+is the one at which the auction would close comes before the close: the button that stops the market must not be what makes it trade. An auction can be closed in a halt if nothing would trade. So there
+is a way to give it up without a moment in which somebody can get in: halt, cancel all orders, close.
+
+**A mass cancel is one event.** It is in the log completely or not at all, so there is no half of it after a crash, and no other order can come between two of its cancels. It cancels what is open at
+its place in the log, and not what its sender saw. Each order is cancelled as if somebody had cancelled it alone: what it has filled stays filled, positions and the last price stay, and its id
+stays used. The order is fixed: the buys as they stand in the book, the sells, and then the at-auction orders that wait, by age. The number at the end is there also if it is 0, so that "there was
+nothing" and "nothing has happened" are not the same. It costs the engine what the same cancels cost one by one, but in one piece, and nobody else is served meanwhile. With the default list of prices
+that is a noticeable moment only if a trader has orders at very many different prices with others between them (D45).
+
+**Orders of a closing auction** are cancelled with the others, limit orders and at-auction orders. In the input part everybody can do it. After it nobody can take back an order (D42), so `CancelAll`
+is refused as a whole there, with `CancelAllRejected "wrong phase"`: otherwise it would be a way around that rule. The operator can, because it is his decision if the auction takes place.
+
+**Whose orders** is always in the command. Without a participant and without `everybody` an `OperatorCancel` is no command, so a field that somebody has forgotten cancels nothing. Over HTTP a trader
+sends `CancelAll` without a name, and the server puts his in, as it does for a new order. The two are different types and not one with a flag: then the type alone says who may send it, and whose refs
+it uses. The server refuses a name that nobody has, and says which one is close to it: in an emergency a wrong letter must not look like "0 orders cancelled".
+
+**These commands have to get through when the market is flooded**, for that is when they are needed.
+- What the operator does has no limit, also not the one for all requests of his address: the program that has to be stopped may run there, too (BUG_DIARY B49).
+- `CancelAll` has limits of its own. A trader whose own program runs wild has used up all of his other commands, so he has 3 of these at once and then one every 2 seconds. And all traders together have 100 at
+  once and then 50 a second, so that they do not wait behind the orders, and many names together still can't write more than a disk can take.
+- The limit for all traders together was meant for what is written to the disk, but it also counted what was refused, and what was in the log already. One program could use it up alone, and the operator
+  with it (BUG_DIARY B47).
+- A request counts as what its sender is when all of it has arrived, not when it begins (BUG_DIARY B48).
+
+**The answer over HTTP** has the engine's outputs for these commands (`answer`), because somebody in a hurry may only have a script and no copy of the market. If it comes twice with the same ref, the answer is
+the same. The server keeps the last ones, and recovery brings back the ones of all events that it goes through again. After an ordinary stop there is a snapshot and the list is gone; that the command
+counts is known for ever. Of 10,000 orders or more only the number is told.
+
+**The state hash** (format v6): `"halted":N` is the last key as long as the market is halted. Without a halt the text is the one of format v5, so no hash and no checkpoint of an older market changes.
+All three forms of a saved state have it. An older version refuses a log with one of the new commands and changes nothing (D59); in a cluster the leader is updated last ([docs/cluster.md](docs/cluster.md)).
+
+**What was left out**
+- *Cancel on disconnect.* A request over HTTP has no connection that means "I am here": the page asks again and again, a phone sleeps, a proxy closes what is idle. It would cancel the orders of people
+  who are there.
+- *A halt for one trader.* What there is does it: take his tokens back (`POST /api/revoke`), so that nothing more comes from him, and then cancel his orders. In this order.
+- *A halt that ends by itself, or begins by itself* when prices jump. The engine has no clock, and when to go on is a decision for a person.
+- *A message on the market-data feeds.* They say what is in the book and what has traded, and never said in which phase the market is. After a mass cancel they have a message for every level or order that is
+  gone, as always.
+
+How others do it:
+
+| | In a halt | A mass cancel |
+|---|---|---|
+| [CME Globex](https://cmegroupclientsite.atlassian.net/wiki/x/2A-AAg), "Pause" | only cancels; no amends, no trades | - |
+| [Cboe Futures](https://www.cboe.com/document/tech-spec/content/technical-specifications/cboe-titanium-cboe-futures-exchange-opening-process-specification/supervisory-halt-re-opening-process), supervisory halt | open orders stay and can be cancelled, new ones are refused | - |
+| [Nasdaq OUCH 5.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH5.0.pdf) | order entry of one firm can be switched off and on | by firm, symbol, side or group; the answer repeats the request, without a number |
+| [FIX 4.4](https://onixs.biz/fix-dictionary/4.4/msgType_r_114.html) | - | one report for every order, and one for the request, which can have the number of orders |
+| [EU 2017/584, Article 18](https://www.legislation.gov.uk/eur/2017/584/chapter/II) | - | a trading venue has to be able to cancel the orders of a member, also at his request if he can't do it himself |
+
+| Rejected | Why |
+|---|---|
+| Use the phase `Closed` | in an auction it trades, and the way back opens the market step by step |
+| A new phase `Halted` that remembers the old one | every phase would exist twice, in both engines, the snapshots and the hash |
+| The server sends one cancel for each order | a crash or an order in between leaves a half of it, and in a cluster the server does not know yet what is on its way |
+| The command lists the orders that are to be cancelled | the list is old when it arrives: an order that has come since then would stay |
+| A halt cancels all orders at once | that can't be taken back, and most halts end with the same orders. Two buttons are two decisions |
+| Let cancels through in a halted `AuctionNoCancel` | then a halt would be a way to change the result of an auction |
+| Uncross at the moment of the resume | the first event after it does it anyway, before it does anything else, and there would be a second way for an auction to end |
+| The number of lots in `AllCancelled` | a sum over many traders can be above 2^53 (D54). Every `Cancelled` has its own |

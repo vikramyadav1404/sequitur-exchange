@@ -46,8 +46,12 @@ function apply<T>(x: T, c: Change): T {
 }
 const same = (seed: number, commands: readonly EngineCommand[], other: readonly EngineCommand[], c: Change): void => {
   const [a, b] = [run(commands).answers, run(other).answers];
-  a.forEach((outputs, i) => expect(b[i], `seed ${seed}, event ${i + 1}: ${JSON.stringify(commands[i])}`).toEqual(apply(outputs, c)));
+  // A mass cancel names the buys before the sells (D88). That is only the order in which it tells of them.
+  const inAnyOrder = (outputs: unknown, i: number) => (/CancelAll|OperatorCancel/.test((commands[i] as EngineCommand).type) ? (outputs as unknown[]).map((o) => JSON.stringify(o)).sort() : outputs);
+  a.forEach((outputs, i) => expect(inAnyOrder(b[i], i), `seed ${seed}, event ${i + 1}: ${JSON.stringify(commands[i])}`).toEqual(inAnyOrder(apply(outputs, c), i)));
 };
+/** The same without the numbers of the events that have halted the market. */
+const withoutPlaces = <T>(x: T): T => JSON.parse(JSON.stringify(x).replace(/"since":\d+/g, '"since":1')) as T;
 
 describe.each([
   ["related markets", (seed: number) => marketMix(seed, EVENTS)],
@@ -95,10 +99,10 @@ describe.each([
       const commands = mix(seed).filter((x) => x.type !== "PhaseChange" || x.to !== "AuctionRandomClose");
       const [plain, mixed] = [run(commands), run(commands.flatMap((x, i) => [x, refused(x, i)]))];
       mixed.answers.forEach((outputs, i) => {
-        if (i % 2 === 0) expect(outputs, `seed ${seed}, event ${i / 2 + 1}`).toEqual(plain.answers[i / 2]);
+        if (i % 2 === 0) expect(withoutPlaces(outputs), `seed ${seed}, event ${i / 2 + 1}`).toEqual(withoutPlaces(plain.answers[i / 2]));
         else expect(outputs.map((o) => o.type)).toEqual(["Rejected"]);
       });
-      const text = (s: EngineState) => canonicalState(s).replace(/"lastSeq":\d+/, "");
+      const text = (s: EngineState) => canonicalState(s).replace(/"lastSeq":\d+/, "").replace(/"halted":\d+/, '"halted"');
       expect(text(mixed.state)).toBe(text(plain.state));
     }
   });

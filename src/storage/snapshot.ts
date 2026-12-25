@@ -15,7 +15,7 @@
 
 import { phaseFromCanonical } from "../auction/phase.js";
 import { OrderBook } from "../book/orderBook.js";
-import type { EngineState } from "../engine/engine.js";
+import { NOT_HALTED, type EngineState } from "../engine/engine.js";
 import { canonicalState, stateHash } from "../replay/replay.js";
 import { riskFromCanonical } from "../risk/riskGate.js";
 import {
@@ -135,6 +135,7 @@ type Canonical = {
   risk: unknown;
   phase: unknown;
   filled?: unknown; // only if `filledCounts`
+  halted?: SeqNo; // only in a halt
 };
 
 /** Read and check a snapshot file. Any problem is an error, never a throw. */
@@ -173,7 +174,7 @@ export function decodeSnapshot(text: string, sumAt: (lastSeq: number) => string 
       }));
     const book = OrderBook.restore({ levels: [...levels("Buy", c.bids), ...levels("Sell", c.asks)], owners, filled });
     const risk = riskFromCanonical(c.risk);
-    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase), filledCounts: c.filled !== undefined };
+    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase), filledCounts: c.filled !== undefined, haltedAt: c.halted ?? NOT_HALTED };
     // The rebuilt state must hash to the same values, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");
     if (f.detailsHash !== undefined && detailsHash(book) !== f.detailsHash) return err("detailsHash does not match owners and filled");

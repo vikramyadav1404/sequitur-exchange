@@ -11,7 +11,7 @@ import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage
 import { amendMix } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { Rand } from "../../src/sim/rand.js";
-import { LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
+import { isNewOrder, LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
 import { amend, buy, cancel, fokBuy, iocSell, marketBuy, must, postBuy, sell, withStp } from "../support/builders.js";
 
 const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
@@ -32,7 +32,7 @@ function numbersIn(commands: readonly EngineCommand[]): Numbers {
 
 /** A command as a v1 record keeps it: no participant, no self-match mode, no post-only. */
 function inV1(c: EngineCommand): EngineCommand {
-  if (!("participant" in c)) return c;
+  if (!isNewOrder(c)) return c;
   const { stp: _stp, ...rest } = c;
   if (rest.type !== "NewLimit") return { ...rest, participant: LEGACY_PARTICIPANT };
   const { postOnly: _postOnly, ...limit } = rest;

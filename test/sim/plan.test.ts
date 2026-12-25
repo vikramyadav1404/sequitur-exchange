@@ -133,7 +133,7 @@ describe("plans", () => {
     for (const p of plans.slice(0, 20)) {
       let last = 0;
       for (const s of p.steps) {
-        if (s.kind !== "submit" || s.command.type === "ConfigSet" || s.command.type === "PhaseChange") continue;
+        if (s.kind !== "submit" || !("orderId" in s.command)) continue;
         const id = s.command.orderId;
         const pointsBack = (id <= last && id > last - 30) || id === 1_000_000;
         if (pointsBack) id === 1_000_000 ? far++ : back++;

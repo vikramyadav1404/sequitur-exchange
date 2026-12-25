@@ -12,6 +12,7 @@ import {
   qty,
   RejectReason,
   type Command,
+  type EngineCommand,
   type Output,
   type ParticipantId,
   type Price,
@@ -74,6 +75,13 @@ export const amendWhole = (id: number, total: number, newPrice?: number): Comman
   ...(newPrice === undefined ? {} : { newPrice: must(price(newPrice)) }),
   newTotalQty: must(qty(total)),
 });
+export const halt: EngineCommand = { type: "Halt" };
+export const resume: EngineCommand = { type: "Resume" };
+/** All orders of `p`, sent by himself or by the operator, and the ones of everybody (D88). */
+export const cancelAll = (p: string): EngineCommand => ({ type: "CancelAll", participant: who(p) });
+export const operatorCancels = (p: string): EngineCommand => ({ type: "OperatorCancel", participant: who(p) });
+export const cancelEverybody: EngineCommand = { type: "OperatorCancel", everybody: true };
+
 /** The same new-order command with an explicit self-match prevention mode. */
 export const withStp = (cmd: Command, stp: StpMode): Command => {
   if (cmd.type === "Cancel" || cmd.type === "Amend") throw new Error("stp only goes on new orders");

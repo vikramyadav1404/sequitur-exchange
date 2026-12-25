@@ -9,6 +9,10 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { DurableExchange } from "../../src/exchange/durableExchange.js";
+import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { nodeFs } from "../../src/storage/nodeFs.js";
+import type { EngineCommand } from "../../src/domain/types.js";
 
 const root = mkdtempSync(join(tmpdir(), "seq-programs-"));
 const running = new Set<ChildProcess>();
@@ -151,6 +155,17 @@ describe("a damaged market", () => {
     expect(files(dir)).toEqual(before);
     for (let i = 0; i < 2; i++) expect(run("simulate", "--out", join(root, "new.ndjson"))).toMatchObject({ code: 0, err: "" }); // any other file is written anew
     expect(["first", "second"].map(() => run("simulate", "--out", join(root, "log.ndjson")).code)).toEqual([0, 2]);
+  });
+
+  it("`replay` and `recover` say that a market is halted, and since when (D88)", () => {
+    const dir = market(12);
+    const both = () => [run("replay", log(dir)), run("recover", dir)].map(({ code, out }) => [code, /^halted: .*$/m.exec(out)?.[0]]);
+    const add = (command: EngineCommand) => DurableExchange.open(nodeFs, dir, new FakeClock(), { durability: { kind: "per-event" } }).submit(command);
+    expect(both()).toEqual([[0, undefined], [0, undefined]]);
+    add({ type: "Halt" });
+    expect(both()).toEqual([[0, "halted:    since event 13"], [0, "halted:    since event 13"]]);
+    add({ type: "Resume" });
+    expect(both()).toEqual([[0, undefined], [0, undefined]]);
   });
 
   it("where there is nothing, `recover` makes nothing", () => {

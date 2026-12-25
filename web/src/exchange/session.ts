@@ -17,6 +17,7 @@ import { systemClock } from "../../../src/sequencer/sequencer.js";
 import type { BookSnapshot } from "../../../src/domain/book.js";
 import {
   err,
+  isNewOrder,
   ok,
   orderId,
   participantId,
@@ -34,6 +35,7 @@ import {
   type SequencedEvent,
   type Side,
 } from "../../../src/domain/types.js";
+import { describeStop, describeStopped, openCounts } from "./stop.js";
 import sampleLogText from "../../../examples/sample.ndjson?raw";
 import sampleCheckpointsText from "../../../examples/sample.checkpoints.ndjson?raw";
 
@@ -107,8 +109,8 @@ export type OnItsWay = {
 export abstract class MarketView {
   /** True if this is one market for everybody on a server, false if it is only in this tab. */
   abstract readonly shared: boolean;
-  /** May this trader move the market to another phase? */
-  abstract readonly canChangePhase: boolean;
+  /** Is this the operator? Only he can change the phase, halt the market and cancel the orders of somebody else. */
+  abstract readonly isOperator: boolean;
   /** The last events. */
   readonly history: HistoryEntry[] = [];
   /** At most one command is on its way at a time. Without a server there never is one. */
@@ -216,6 +218,16 @@ export abstract class MarketView {
     return phaseName(this.phase());
   }
 
+  /** The event that has halted the market (D88); 0 if it is not halted. */
+  haltedAt(): number {
+    return this.current().haltedAt;
+  }
+
+  /** Everybody who has open orders, and how many. */
+  openCounts(): [string, number][] {
+    return openCounts(this.current());
+  }
+
   /** The latest indicative auction message from the public feed, while the closing auction runs. */
   indicative(): Indicative | undefined {
     return this.phase().kind === "ClosingAuction" ? this.client.indicative : undefined;
@@ -255,7 +267,7 @@ export abstract class MarketView {
 /** The exchange in this browser tab: the engine, the sequencer and the log all run here. */
 export class LiveSession extends MarketView {
   readonly shared = false;
-  readonly canChangePhase = true;
+  readonly isOperator = true;
   // The browser has no disk: the log goes to the in-memory file system (D37), with no fsync.
   private readonly fs = (() => {
     const fs = new MemoryFileSystem();
@@ -395,7 +407,7 @@ export function tamper(events: readonly SequencedEvent[], seq: number): Sequence
 // ---------- text for the UI ----------
 
 /** The same without the order id: the server gives a new order its id, so before the answer it is not known. */
-export const describeUnsent = (c: EngineCommand): string => ("participant" in c ? describeCommand(c).replace(` · #${c.orderId}`, "") : describeCommand(c));
+export const describeUnsent = (c: EngineCommand): string => (isNewOrder(c) ? describeCommand(c).replace(` · #${c.orderId}`, "") : describeCommand(c));
 
 export function describeCommand(c: EngineCommand): string {
   switch (c.type) {
@@ -415,6 +427,11 @@ export function describeCommand(c: EngineCommand): string {
       return `Risk config ${JSON.stringify(c.config)}`;
     case "PhaseChange":
       return `Phase → ${c.to}${c.to === "AuctionInput" ? ` (ref ${c.referencePrice}, band ±${c.bandPercent}%)` : c.to === "AuctionRandomClose" ? ` (seed ${c.seed}, window ${c.window})` : ""}`;
+    case "Halt":
+    case "Resume":
+    case "CancelAll":
+    case "OperatorCancel":
+      return describeStop(c);
   }
 }
 
@@ -466,8 +483,13 @@ export function describeOutput(o: Output): string {
     case "PhaseChanged":
       return `Market phase is now ${o.phase}`;
     case "PhaseChangeRejected":
-      return `Phase change ${o.from} → ${o.to} is not allowed`;
+      return `Phase change ${o.from} → ${o.to} is not allowed${o.halted === true ? " in a halted market, because the auction would trade" : ""}`;
     case "Uncrossed":
       return o.price === null ? "Auction uncross: nothing could trade" : `Auction uncrossed at ${o.price}, ${o.volume} lots`;
+    case "Halted":
+    case "Resumed":
+    case "AllCancelled":
+    case "CancelAllRejected":
+      return describeStopped(o);
   }
 }

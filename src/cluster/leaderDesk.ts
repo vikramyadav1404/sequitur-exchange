@@ -47,7 +47,7 @@ export class LeaderDesk {
       return this.when(this.placeOf(known), (yes) => done(yes ? { ok: true, value: known } : UNKNOWN));
     }
     const { command, ref, sender, newId } = p.value;
-    if (newId && !this.keeping.has(who)) {
+    if (sender === who && !this.keeping.has(who)) {
       const line = this.market.lineToKeep(who);
       this.keeping.add(who);
       if (line !== undefined) this.member.propose("note", line);

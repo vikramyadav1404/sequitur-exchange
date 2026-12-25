@@ -3,10 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { canonicalOutput, canonicalReplay } from "../../src/replay/canonical.js";
 import { plainLog } from "../../src/sim/crossCheck.js";
-import { RejectReason, type OrderId, type Output, type Price, type Qty } from "../../src/domain/types.js";
-import { amendWhole, buy, cancel, sell } from "../support/builders.js";
+import { RejectReason, type OrderId, type Output, type Price, type Qty, type SeqNo } from "../../src/domain/types.js";
+import { amendWhole, buy, cancel, cancelAll, cancelEverybody, halt, resume, sell } from "../support/builders.js";
 
-const [id, px, lots] = [(n: number) => n as OrderId, (n: number) => n as Price, (n: number) => n as Qty];
+const [id, px, lots, seq] = [(n: number) => n as OrderId, (n: number) => n as Price, (n: number) => n as Qty, (n: number) => n as SeqNo];
 
 describe("canonical replay text", () => {
   it("one line per event, the hash after every n-th, the state, and how much of the log was valid", () => {
@@ -84,6 +84,47 @@ describe("canonical replay text", () => {
       {"seq":5,"stateHash":"53e16004fc3ac75ad68724cb574d612a3249ab0e74f802618e4722dac4549e61"}
       {"lastSeq":5,"bids":[[99,[[3,5,"P1"]]]],"asks":[],"usedIds":[1,2,3],"risk":{"config":[null,null,null,[]],"positions":[["P1",4],["P2",-4]],"lastTradePrice":100},"phase":["Continuous"],"filled":[]}
       {"events":5,"validBytes":608,"stateHash":"53e16004fc3ac75ad68724cb574d612a3249ab0e74f802618e4722dac4549e61"}
+      "
+    `);
+  });
+
+  it("a halt, its end and a mass cancel have answers of their own, and the state says that the market is halted only as long as it is (D88)", () => {
+    const outputs: Output[] = [
+      { since: seq(7), type: "Halted" },
+      { since: seq(7), type: "Resumed" },
+      { since: null, type: "Resumed" },
+      { orders: 3, type: "AllCancelled" },
+      { reason: RejectReason.WrongPhase, type: "CancelAllRejected" },
+      { halted: true, to: "Closed", from: "AuctionInput", type: "PhaseChangeRejected" },
+    ];
+    expect(outputs.map((o) => JSON.stringify(canonicalOutput(o))).join("\n")).toMatchInlineSnapshot(`
+      "{"type":"Halted","since":7}
+      {"type":"Resumed","since":7}
+      {"type":"Resumed","since":null}
+      {"type":"AllCancelled","orders":3}
+      {"type":"CancelAllRejected","reason":"wrong phase"}
+      {"type":"PhaseChangeRejected","from":"AuctionInput","to":"Closed","halted":true}"
+    `);
+    const log = plainLog([buy(1, 100, 10), sell(2, 101, 4), halt, cancelAll("P1"), resume, cancelEverybody]);
+    const upTo = (n: number) => canonicalReplay(`${log.split("\n").slice(0, n).join("\n")}\n`, 9);
+    expect(upTo(4)).toMatchInlineSnapshot(`
+      "{"seq":1,"outputs":[{"type":"Accepted","orderId":1}]}
+      {"seq":2,"outputs":[{"type":"Accepted","orderId":2}]}
+      {"seq":3,"outputs":[{"type":"Halted","since":3}]}
+      {"seq":4,"outputs":[{"type":"Cancelled","orderId":1,"remainingQty":10},{"type":"AllCancelled","orders":1}]}
+      {"lastSeq":4,"bids":[],"asks":[[101,[[2,4,"P2"]]]],"usedIds":[1,2],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null},"phase":["Continuous"],"halted":3}
+      {"events":4,"validBytes":438,"stateHash":"1a65243e04b966be569c32a516fb6623b2c36eaa30bfc7911dde89dc38e09c6d"}
+      "
+    `);
+    expect(upTo(6)).toMatchInlineSnapshot(`
+      "{"seq":1,"outputs":[{"type":"Accepted","orderId":1}]}
+      {"seq":2,"outputs":[{"type":"Accepted","orderId":2}]}
+      {"seq":3,"outputs":[{"type":"Halted","since":3}]}
+      {"seq":4,"outputs":[{"type":"Cancelled","orderId":1,"remainingQty":10},{"type":"AllCancelled","orders":1}]}
+      {"seq":5,"outputs":[{"type":"Resumed","since":3}]}
+      {"seq":6,"outputs":[{"type":"Cancelled","orderId":2,"remainingQty":4},{"type":"AllCancelled","orders":1}]}
+      {"lastSeq":6,"bids":[],"asks":[],"usedIds":[1,2],"risk":{"config":[null,null,null,[]],"positions":[],"lastTradePrice":null},"phase":["Continuous"]}
+      {"events":6,"validBytes":605,"stateHash":"a039e5861bab0120d855c9dfab3c352b35d9ca526d1c6715527eb36ffadf22b8"}
       "
     `);
   });

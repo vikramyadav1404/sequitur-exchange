@@ -28,9 +28,16 @@ export function canonicalOutput(o: Output): Record<string, unknown> {
     case "PhaseChanged":
       return { type: o.type, phase: o.phase };
     case "PhaseChangeRejected":
-      return { type: o.type, from: o.from, to: o.to };
+      return { type: o.type, from: o.from, to: o.to, ...(o.halted === true ? { halted: true } : {}) };
     case "Uncrossed":
       return { type: o.type, price: o.price, volume: o.volume };
+    case "Halted":
+    case "Resumed":
+      return { type: o.type, since: o.since };
+    case "AllCancelled":
+      return { type: o.type, orders: o.orders };
+    case "CancelAllRejected":
+      return { type: o.type, reason: o.reason };
     default:
       return assertNever(o);
   }
