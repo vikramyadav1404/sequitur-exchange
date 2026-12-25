@@ -724,8 +724,38 @@ code {
 .out-cancelled .out-dot {
   background: var(--ask);
 }
-.out-rejected .out-dot {
+.out-rejected .out-dot,
+.out-cancelallrejected .out-dot,
+.out-phasechangerejected .out-dot {
   background: var(--bad);
+}
+/* A trading halt (D88): everybody has to see it. */
+.halted {
+  padding: 12px 16px;
+  border: 1px solid var(--ask);
+  border-radius: 12px;
+  background: var(--ask-soft);
+}
+.halted p {
+  margin: 0;
+}
+.halt-controls,
+.sure {
+  display: grid;
+  gap: 10px;
+}
+.halt-controls .hint,
+.sure .hint {
+  margin: 0;
+}
+.sure .row-buttons {
+  display: flex;
+  gap: 8px;
+}
+.mine-list + .btn,
+.mine-list + .sure,
+p + .sure {
+  margin-top: 12px;
 }
 .mine-list li {
   display: grid;

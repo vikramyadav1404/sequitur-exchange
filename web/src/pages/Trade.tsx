@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Checkpoint } from "../../../src/replay/replay.js";
-import { STP_MODES, type EngineCommand, type OrderId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
+import { STP_MODES, type EngineCommand, type OrderId, type ParticipantId, type PhaseName, type Side, type StpMode } from "../../../src/domain/types.js";
 import { Hash, Icon, OutputList, Panel, Stat, TradesTape } from "../components/Bits.js";
 import { Ladder, type LevelKey } from "../components/Ladder.js";
 import { PriceChart } from "../components/PriceChart.js";
+import { HaltControls, HaltNotice, SureButton } from "../components/Halt.js";
 import { MarketPhase } from "../components/MarketPhase.js";
 import { OnItsWay } from "../components/OnItsWay.js";
 import { Lots, Positions } from "../components/Positions.js";
@@ -23,6 +24,7 @@ import {
   type PhaseForm,
 } from "../exchange/session.js";
 import { RemoteSession } from "../exchange/remote.js";
+import { orders } from "../exchange/stop.js";
 
 /** After a click no other command can be sent for so long, so a double click is one order. Windows waits half a second for one. */
 const CLICK_MS = 500;
@@ -68,6 +70,8 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
       resting: session.snapshot().bids.concat(session.snapshot().asks).reduce((n, l) => n + l.orders.length, 0),
       phase: session.phase(),
       phaseName: session.phaseName(),
+      haltedAt: session.haltedAt(),
+      open: session.openCounts(),
       indicative: session.indicative(),
       positions: session.positions(),
     };
@@ -102,6 +106,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
   };
 
   const cancel = async (id: OrderId) => setError(await submit(cancelCommand(id)));
+  const cancelMine = async () => setError(await submit({ type: "CancelAll", participant: trader as ParticipantId }));
 
   const sendAmend = async (e: FormEvent) => {
     e.preventDefault();
@@ -121,6 +126,14 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
   };
 
   const inAuction = view.phase.kind === "ClosingAuction";
+  const isHalted = view.haltedAt > 0;
+  const allMine = view.open.find(([who]) => who === trader)?.[1] ?? 0; // also the ones that wait for the uncross
+
+  const stop = session.isOperator && (
+    <Panel title="Stop trading" aside={<span className="muted small">operator</span>}>
+      <HaltControls halted={isHalted} open={view.open} busy={sending} onSend={submit} />
+    </Panel>
+  );
 
   const pickLevel = (l: LevelKey) => {
     setLevel(l);
@@ -130,6 +143,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
   return (
     <div className="page">
       {session.onItsWay && <OnItsWay sent={session.onItsWay} />}
+      {isHalted && <HaltNotice since={view.haltedAt} mayCancel={!["AuctionNoCancel", "AuctionRandomClose"].includes(view.phaseName)} />}
       <div className="stats">
         <Stat label="Last trade" value={view.lastPrice ?? "–"} />
         <Stat label="Best bid" value={view.bestBid ?? "–"} tone="bid" />
@@ -137,11 +151,12 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
         <Stat label="Spread" value={view.bestBid !== undefined && view.bestAsk !== undefined ? view.bestAsk - view.bestBid : "–"} />
         <Stat label="Resting orders" value={view.resting} />
         <Stat label="Events" value={view.lastSeq} />
-        <Stat label="Phase" value={PHASE_SHORT[view.phaseName]} />
+        <Stat label="Phase" value={isHalted ? "Halted" : PHASE_SHORT[view.phaseName]} />
       </div>
 
       <div className="grid-3">
         <div className="col">
+          {session.shared && stop /* whoever operates a server needs it at once, without scrolling */}
           <Panel title="Order book" aside={<span className="muted small">from the public feed</span>}>
             <Ladder book={view.l2} selected={level} onSelect={pickLevel} />
           </Panel>
@@ -246,6 +261,7 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
             <MarketPhase
               phase={view.phase}
               current={view.phaseName}
+              halted={isHalted}
               indicative={view.indicative}
               trader={trader}
               suggestedReference={view.lastPrice}
@@ -255,6 +271,8 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
               onChange={changePhase}
             />
           </Panel>
+
+          {!session.shared && stop}
 
           <Panel title="Your open orders" aside={<span className="muted small">{trader}</span>}>
             {view.mine.length === 0 ? (
@@ -303,6 +321,14 @@ export function Trade({ session, trader, sampleCheckpoints, onLoadAll }: Props) 
                   </li>
                 ))}
               </ul>
+            )}
+            {allMine > 1 && (
+              <SureButton
+                label={`Cancel all my ${orders(allMine)}`}
+                question="All your open orders, also the ones that wait for an auction. This can't be undone."
+                disabled={sending}
+                onYes={cancelMine}
+              />
             )}
           </Panel>
         </div>

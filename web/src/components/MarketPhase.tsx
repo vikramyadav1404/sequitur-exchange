@@ -19,6 +19,7 @@ const HELP: Record<PhaseName, string> = {
 type Props = {
   readonly phase: TradingPhase;
   readonly current: PhaseName;
+  readonly halted: boolean; // then this is how it goes on after the halt (D88)
   readonly indicative: Indicative | undefined;
   readonly trader: string;
   readonly suggestedReference: number | undefined;
@@ -28,7 +29,7 @@ type Props = {
   readonly onChange: (to: PhaseName, form: PhaseForm) => Promise<string | undefined>; // an error message, if it was refused
 };
 
-export function MarketPhase({ phase, current, indicative, trader, suggestedReference, lastSeq, mayChange, busy, onChange }: Props) {
+export function MarketPhase({ phase, current, halted, indicative, trader, suggestedReference, lastSeq, mayChange, busy, onChange }: Props) {
   const [edited, setEdited] = useState<PhaseForm>({ referencePrice: "", bandPercent: "10", seed: "7", window: "5" });
   const [refTouched, setRefTouched] = useState(false);
   // Until the user types a reference price, follow the last trade.
@@ -50,7 +51,10 @@ export function MarketPhase({ phase, current, indicative, trader, suggestedRefer
       <p className="phase-now">
         <span className={`tag phase-${phase.kind}`}>{PHASE_LABELS[current]}</span>
       </p>
-      <p className="hint">{HELP[current]}</p>
+      <p className="hint">
+        {halted && "When the halt ends: "}
+        {HELP[current]}
+      </p>
       {!mayChange && <p className="hint">Only the operator of this server can change the phase.</p>}
 
       {phase.kind === "ClosingAuction" && (
