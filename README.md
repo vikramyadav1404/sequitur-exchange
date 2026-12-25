@@ -40,7 +40,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Feature | What it does | Try it | Decision |
 |---|---|---|---|
 | Order types | limit, market, IOC, fill-or-kill, post-only | `npx vitest run test/stories/fokPostOnly.stories.test.ts` | D27, D28 |
-| Amend | change price and/or remaining qty; same price and less qty keeps the queue place, anything else goes to the back | `npx vitest run test/stories/amendStp.stories.test.ts` | D29 |
+| Amend | change price and/or quantity. The quantity is the whole order, with what it has filled, so lots that fill while the amend is on its way are never traded a second time. Same price and not more left keeps the queue place, anything else goes to the back | `npx vitest run test/stories/amendWhole.stories.test.ts` | D29, D87 |
 | Participants and self-match prevention | every order has a participant; four STP modes (cancel resting, cancel aggressing, cancel both, decrement and cancel) | `npx vitest run test/stories/amendStp.stories.test.ts` | D19, D30, D31 |
 | Pre-trade risk gate | max order qty, max absolute position (open orders counted as if filled), price collar around the last trade, per-participant overrides; set by a logged `ConfigSet` command | `npx vitest run test/risk` | D32-D34 |
 | Trading phases and closing auction | pre-open, continuous, closing auction (input, no-cancel, random close), closed; one uncross price by maximum volume, minimum surplus, market pressure, reference price | `npx vitest run test/auction` | D42-D44 |
@@ -364,6 +364,7 @@ One market for everybody who opens the page. The server is the durable exchange 
 
 1. **Orders** go to `POST /api/orders`. The server checks who sends them and whose order is cancelled or amended, numbers
    new orders, and hands the command to the exchange: log it, fsync, then apply. Everything else is the engine's answer.
+   An amend names the whole order (`newTotalQty`), because it can fill before the request arrives. (D87)
 2. **An order that is sent twice is still one order**, if it has a `ref`: a number that its sender chose. The log keeps it.
    When the same command comes again with it, nothing happens, and the answer names the place of the first one, also after a
    restart. So if an answer gets lost, the page sends the same command again (`src/server/sender.ts`). After ten seconds it
@@ -525,7 +526,7 @@ directly. The live site is built and deployed by `.github/workflows/pages.yml` o
 - **Trade**: the exchange starts from `examples/sample.ndjson`; every order, amend, cancel and phase
   change you make becomes a new event. The ticket offers limit (optionally post-only), market, IOC
   and FOK, and the self-match prevention mode. Your open orders can be amended (new price and/or
-  remaining qty) or cancelled. The order book is rebuilt from the public feed by `MarketDataClient`;
+  whole quantity) or cancelled. The order book is rebuilt from the public feed by `MarketDataClient`;
   the queue at a price is the engine's own snapshot.
 - **Market phase**: move the market through pre-open, continuous, the closing auction (order input,
   no-cancel, random close with a seed) and closed. During the auction the panel shows the band, the

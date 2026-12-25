@@ -33,6 +33,7 @@ describe("the short way", () => {
       { type: "NewLimit", ...order }, { type: "NewIOC", ...order }, { type: "NewFOK", ...order, side: "Sell" }, { type: "NewMarket", orderId, participant, side, qty },
       { type: "NewLimit", ...order, participant: "a b.c_d-e", price: 999_999_999_999_999, qty: 1 }, { type: "NewLimit", ...order, participant: "x".repeat(32) },
       { type: "Cancel", orderId }, { type: "Amend", orderId, newPrice: 5 }, { type: "Amend", orderId, newQty: 6 }, { type: "Amend", orderId, newPrice: 5, newQty: 6 },
+      { type: "Amend", orderId, newTotalQty: 6 }, { type: "Amend", orderId, newPrice: 5, newTotalQty: 6 },
     ]) {
       for (const more of [{}, { ref: "k7Qz_-" }, { ref: "r".repeat(32) }, { ts: 0 }, { seq: 999_999_999_999_999 }]) {
         const line = encodeEvent(event(command, more));
@@ -60,6 +61,7 @@ describe("the short way", () => {
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":" a","side":"Buy","price":1,"qty":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"a ","side":"Buy","price":1,"qty":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"","side":"Buy","price":1,"qty":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimit","orderId":1,"participant":"a","side":"Hold","price":1,"qty":1}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewMarket","orderId":1,"participant":"a","side":"Buy","price":1,"qty":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"NewIOC","orderId":1,"participant":"a","side":"Buy","qty":1}}',
+      '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1,"newTotalQty":0}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1,"newTotalQty":5,"newQty":5}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Amend","orderId":1,"newPrice":5,"newQty":5,"newTotalQty":5}}',
       '{"v":3,"seq":3,"ts":1,"command":{"type":"NewLimits","orderId":1,"participant":"a","side":"Buy","price":1,"qty":1}}', '{"v":4,"seq":3,"ts":1,"command":{"type":"Cancel","orderId":1}}', '{"v":3,"seq":3,"ts":1,"command":{"type":"Cancel","orderId":1},"x":1}',
     ];
     for (const body of wrong) expect([parseEventLine(withCrc(body)).ok, read(withCrc(body))], body).toEqual([false, undefined]);

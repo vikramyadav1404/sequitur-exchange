@@ -69,9 +69,13 @@ let set_qty book (order : resting) qty =
   let _, place = Id_map.find order.id book.places in
   with_queue book order.side (Place_map.add place { order with qty } (queue book order.side))
 
-(** Take lots off an order; it leaves the book when nothing is left. *)
+(** Fill some lots of an order; it leaves the book when nothing is left. *)
 let take book (order : resting) lots =
-  match Qty.sub order.qty lots with None -> remove book order | Some left -> set_qty book order left
+  match Qty.sub order.qty lots with
+  | None -> remove book order
+  | Some left ->
+      let filled = Book_intf.more_filled order.filled (Qty.to_int lots) in
+      set_qty book { order with filled } left
 
 (** The next order that a taker on this side would trade with, if its limit allows it. *)
 let next_maker book side limit =
@@ -89,27 +93,28 @@ type taker = {
 }
 
 (* Match a taker with [left] lots: best price first, oldest first, at the resting order's price. Returns the
-   book, the lots still open ([None]: none, or self-match prevention cancelled the taker) and the outputs so
-   far, newest first. *)
-let rec sweep book taker left outputs =
+   book, the lots still open with what the taker has filled ([None]: nothing is open, or self-match prevention
+   cancelled the taker) and the outputs so far, newest first. *)
+let rec sweep book taker ~filled left outputs =
   match next_maker book taker.side taker.limit with
-  | None -> (book, Some left, outputs)
+  | None -> (book, Some (left, filled), outputs)
   | Some maker when Participant.is_self_match taker.participant maker.participant ->
-      self_match book taker left maker outputs
+      self_match book taker ~filled left maker outputs
   | Some maker -> (
       let qty = Qty.min left maker.qty in
       let fill = Fill { maker = maker.id; taker = taker.id; price = maker.price; qty; auction = false } in
       let book = take book maker qty in
+      let filled = Book_intf.more_filled filled (Qty.to_int qty) in
       match Qty.sub left qty with
       | None -> (book, None, fill :: outputs)
-      | Some left -> sweep book taker left (fill :: outputs))
+      | Some left -> sweep book taker ~filled left (fill :: outputs))
 
 (* The next maker belongs to the taker's own participant: they must not trade. *)
-and self_match book taker left maker outputs =
+and self_match book taker ~filled left maker outputs =
   let maker_cancelled = Cancelled { id = maker.id; remaining = maker.qty; self_match = true } in
   let taker_cancelled = Cancelled { id = taker.id; remaining = left; self_match = true } in
   match taker.stp with
-  | Cancel_resting -> sweep (remove book maker) taker left (maker_cancelled :: outputs)
+  | Cancel_resting -> sweep (remove book maker) taker ~filled left (maker_cancelled :: outputs)
   | Cancel_aggressing -> (book, None, taker_cancelled :: outputs)
   | Cancel_both -> (remove book maker, None, taker_cancelled :: maker_cancelled :: outputs)
   | Decrement_and_cancel -> (
@@ -121,7 +126,7 @@ and self_match book taker left maker outputs =
           (set_qty book maker maker_left, None, taker_cancelled :: reduced :: outputs)
       | None, Some taker_left ->
           let reduced = Reduced { id = taker.id; by = maker.qty; remaining = taker_left } in
-          sweep (remove book maker) taker taker_left (reduced :: maker_cancelled :: outputs))
+          sweep (remove book maker) taker ~filled taker_left (reduced :: maker_cancelled :: outputs))
 
 (** Can a fill-or-kill order trade its whole quantity? Looks at the orders it would meet, best first, without
     changing anything. It stops at the limit, or at an own order that would cut the taker short. *)
@@ -154,13 +159,13 @@ let new_order book ({ id; participant; side; qty; stp; kind } : new_order) =
       | Fok _ when not (can_fill accepted taker qty) ->
           (accepted, [ Accepted id; Cancelled { id; remaining = qty; self_match = false } ])
       | Limit _ | Market | Ioc _ | Fok _ ->
-          let book, left, outputs = sweep accepted taker qty [ Accepted id ] in
+          let book, left, outputs = sweep accepted taker ~filled:0 qty [ Accepted id ] in
           let book, outputs =
             match (left, kind) with
             | None, _ -> (book, outputs)
-            | Some qty, Limit { price; post_only } ->
-                (append book { id; participant; side; price; qty; post_only }, outputs)
-            | Some remaining, (Market | Ioc _ | Fok _) ->
+            | Some (qty, filled), Limit { price; post_only } ->
+                (append book { id; participant; side; price; qty; filled; post_only }, outputs)
+            | Some (remaining, _), (Market | Ioc _ | Fok _) ->
                 (book, Cancelled { id; remaining; self_match = false } :: outputs)
           in
           (book, List.rev outputs))
@@ -173,20 +178,21 @@ let cancel book id =
 let amend book id change =
   match find book id with
   | None -> (book, [ Rejected (id, Unknown_order_id) ])
-  | Some order ->
-      let price, qty = Book_intf.amended order change in
-      let amended = Amended { id; side = order.side; price; qty } in
-      if Book_intf.keeps_place order price qty then (set_qty book order qty, [ amended ])
-      else if order.post_only && Option.is_some (next_maker book order.side (Some price)) then
-        (book, [ Rejected (id, Post_only_would_cross) ])
-      else
-        (* It leaves the queue and arrives again, like a new limit order with the same id. *)
-        let taker =
-          { id; participant = order.participant; side = order.side; limit = Some price; stp = Cancel_resting }
-        in
-        let book, left, outputs = sweep (remove book order) taker qty [ amended ] in
-        let book = match left with None -> book | Some qty -> append book { order with price; qty } in
-        (book, List.rev outputs)
+  | Some order -> (
+      match Book_intf.amended order change with
+      | None -> (remove book order, [ Ended_by_amend { id; remaining = order.qty } ])
+      | Some (price, qty) ->
+          let amended = Book_intf.amended_to order change price qty in
+          if Book_intf.keeps_place order price qty then (set_qty book order qty, [ amended ])
+          else if order.post_only && Option.is_some (next_maker book order.side (Some price)) then
+            (book, [ Rejected (id, Post_only_would_cross) ])
+          else
+            (* It leaves the queue and arrives again, like a new limit order with the same id. *)
+            let { participant; side; filled; _ } : resting = order in
+            let taker = { id; participant; side; limit = Some price; stp = Cancel_resting } in
+            let book, left, outputs = sweep (remove book order) taker ~filled qty [ amended ] in
+            let rest (qty, filled) = append book { order with price; qty; filled } in
+            (Option.fold left ~none:book ~some:rest, List.rev outputs))
 
 let apply book = function
   | New order -> new_order book order
@@ -201,13 +207,15 @@ let auction_rest book (order : resting) =
 let auction_amend book id change =
   match find book id with
   | None -> (book, [ Rejected (id, Unknown_order_id) ])
-  | Some order ->
-      let price, qty = Book_intf.amended order change in
-      let book =
-        if Book_intf.keeps_place order price qty then set_qty book order qty
-        else append (remove book order) { order with price; qty }
-      in
-      (book, [ Amended { id; side = order.side; price; qty } ])
+  | Some order -> (
+      match Book_intf.amended order change with
+      | None -> (remove book order, [ Ended_by_amend { id; remaining = order.qty } ])
+      | Some (price, qty) ->
+          let book =
+            if Book_intf.keeps_place order price qty then set_qty book order qty
+            else append (remove book order) { order with price; qty }
+          in
+          (book, [ Book_intf.amended_to order change price qty ]))
 
 let auction_fill book id lots =
   match find book id with

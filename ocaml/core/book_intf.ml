@@ -36,11 +36,26 @@ module type S = sig
   val auction_fill : t -> Order_id.t -> Qty.t -> t
 end
 
-(** Price and quantity of an order after an amend. *)
-let amended (order : resting) = function
-  | New_price price -> (price, order.qty)
-  | New_qty qty -> (order.price, qty)
-  | New_price_and_qty (price, qty) -> (price, qty)
+(** Price of an order and what is left of it after an amend. [None]: it has filled all that the amend asks for, so it
+    ends (D87). *)
+let amended (order : resting) change =
+  let left = function
+    | Left qty -> Some qty
+    | Whole qty -> Qty.of_int (Qty.to_int qty - order.filled)
+  in
+  match change with
+  | New_price price -> Some (price, order.qty)
+  | New_qty amount -> left amount |> Option.map (fun qty -> (order.price, qty))
+  | New_price_and_qty (price, amount) -> left amount |> Option.map (fun qty -> (price, qty))
+
+(** The answer to an amend that leaves something of the order. *)
+let amended_to (order : resting) change price qty =
+  let filled = Option.map (fun _ -> order.filled) (new_whole change) in
+  Amended { id = order.id; side = order.side; price; qty; filled }
+
+(** What was filled, with some lots more. Older amends (D29) can make one order fill more than there are numbers for in
+    the TypeScript engine; no amend can ask for more than that in all, so the count may stop there. *)
+let more_filled filled lots = min largest_int (filled + lots)
 
 (** Same price and not more lots: the order keeps its place in the queue. *)
 let keeps_place (order : resting) price qty = Price.equal price order.price && Qty.compare qty order.qty <= 0

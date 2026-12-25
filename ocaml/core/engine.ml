@@ -14,9 +14,17 @@ module type S = sig
 end
 
 module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
-  type state = { book : Book.t; last_seq : int; risk : Risk.t; phase : Phase.t }
+  type state = {
+    book : Book.t;
+    last_seq : int;
+    risk : Risk.t;
+    phase : Phase.t;
+    tells_filled : bool;
+        (* An order was amended by its whole quantity (D87). From then on what the orders have filled decides about
+           later events, so it is part of the state's text. *)
+  }
 
-  let initial = { book = Book.empty; last_seq = 0; risk = Risk.initial; phase = Continuous }
+  let initial = { book = Book.empty; last_seq = 0; risk = Risk.initial; phase = Continuous; tells_filled = false }
   let last_seq state = state.last_seq
   let orders state side = Book.orders state.book side
   let risk state = state.risk
@@ -53,17 +61,19 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
     | Cancel _ -> None
     | New { participant; side; qty; kind; _ } ->
         Risk.check state.risk
-          { participant; side; qty; price = limit_price kind }
+          { participant; side; qty; size = qty; price = limit_price kind }
           ~open_qty:(open_qty participant side ~except:None)
     | Amend { id; change } -> (
         match Book.find state.book id with
         | None -> None
-        | Some ({ participant; side; _ } as order) ->
-            let _, qty = Book_intf.amended order change in
-            (* The order's own open lots are replaced, not added. *)
-            Risk.check state.risk
-              { participant; side; qty; price = new_price change }
-              ~open_qty:(open_qty participant side ~except:(Some id)))
+        | Some ({ participant; side; _ } as order) -> (
+            match Book_intf.amended order change with
+            | None -> None (* it is a cancel, and those are never refused because of a limit *)
+            | Some (_, qty) ->
+                (* The order's own open lots are replaced, not added. *)
+                Risk.check state.risk
+                  { participant; side; qty; size = Option.value (new_whole change) ~default:qty; price = new_price change }
+                  ~open_qty:(open_qty participant side ~except:(Some id))))
 
   (** Continuous trading: the risk gate, then the book, then the new positions. *)
   let trade state command id ~taker_side =
@@ -97,7 +107,7 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
           match risk_problem state command with
           | Some reason -> refuse state id reason
           | None ->
-              Book.auction_rest state.book { id; participant; side; price; qty; post_only = false }
+              Book.auction_rest state.book { id; participant; side; price; qty; filled = 0; post_only = false }
               |> with_book state)
     | (Cancel id | Amend { id; _ }) when not may_change -> refuse state id Wrong_phase
     | Cancel id -> (
@@ -108,7 +118,12 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
             let others = List.filter (fun order -> not (is_it order)) auction.at_auction in
             (with_waiting others, [ Cancelled { id; remaining = qty; self_match = false } ]))
     | Amend { id; change } -> (
-        let price_is_fine = match new_price change with None -> true | Some price -> inside price in
+        let ends (order : resting) = Option.is_none (Book_intf.amended order change) in
+        let price_is_fine =
+          match new_price change with
+          | None -> true
+          | Some price -> inside price || Option.fold (Book.find state.book id) ~none:false ~some:ends
+        in
         if not price_is_fine then refuse state id Outside_auction_limit
         else
           match risk_problem state command with
@@ -207,11 +222,17 @@ module Make (Book : Book_intf.S) (Auction : Uncross.S) = struct
       | Set_config config -> ({ state with risk = { state.risk with config } }, [])
       | Change_phase change -> change_phase state change ~seq
     in
-    (state, closing @ outputs)
+    let names_whole =
+      match command with
+      | Order (Amend { change; _ }) -> Option.is_some (new_whole change)
+      | Order (New _ | Cancel _) | Set_config _ | Change_phase _ -> false
+    in
+    let refused = List.exists (function Rejected _ -> true | _ -> false) [@warning "-4"] in
+    ({ state with tells_filled = state.tells_filled || (names_whole && not (refused outputs)) }, closing @ outputs)
 
   let canonical state =
     Canonical.state ~last_seq:state.last_seq ~buys:(orders state Buy) ~sells:(orders state Sell)
-      ~used_ids:(Book.used_ids state.book) ~risk:state.risk ~phase:state.phase
+      ~used_ids:(Book.used_ids state.book) ~risk:state.risk ~phase:state.phase ~tells_filled:state.tells_filled
 end
 
 module Real = Make (Order_book) (Uncross)

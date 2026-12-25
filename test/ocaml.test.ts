@@ -10,6 +10,7 @@ import { readText } from "./support/text.js";
 const SOURCES = [
   "test/stories/book.stories.test.ts",
   "test/stories/amendStp.stories.test.ts",
+  "test/stories/amendWhole.stories.test.ts",
   "test/stories/fokPostOnly.stories.test.ts",
   "test/risk/risk.test.ts",
   "test/risk/riskGate.test.ts",

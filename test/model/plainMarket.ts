@@ -10,12 +10,12 @@ type Side = "Buy" | "Sell";
 export type Json = string | number | bigint | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 type Message = Record<string, Json>;
 
-type Order = { id: N; who: string; side: Side; price: N | null; lots: N; postOnly: boolean };
+type Order = { id: N; who: string; side: Side; price: N | null; lots: N; filled: N; postOnly: boolean };
 type Limits = { maxOrderQty?: N; maxAbsPosition?: N };
 type Config = Limits & { collarTicks?: N; overrides?: (Limits & { participant: string })[] };
 type Command = {
   type: string; orderId: N; participant: string; side: Side; price?: N; qty: N; postOnly?: boolean; stp?: string;
-  newPrice?: N; newQty?: N; config: Config;
+  newPrice?: N; newQty?: N; newTotalQty?: N; config: Config;
   to: string; referencePrice: N; bandPercent: N; seed: N; window: N;
 };
 
@@ -48,6 +48,7 @@ export class PlainMarket {
   private band: [N, N] = [0n, 0n];
   private range: [N, N] | null = null; // for new limit orders since the end of the input stage
   private closeAt: N | null = null;
+  private tellsFilled = false; // D87: since the first order that was amended by its whole quantity
   private out: Message[] = [];
 
   /** One command as it is in the log. Returns the outputs. */
@@ -93,6 +94,7 @@ export class PlainMarket {
       phase: auction
         ? ["ClosingAuction", this.phase.slice("Auction".length), this.reference, this.band, this.range, this.closeAt, this.waiting.map((o) => [o.id, o.who, o.side, o.lots])]
         : [this.phase],
+      ...(this.tellsFilled ? { filled: [...this.queue("Buy"), ...this.queue("Sell")].filter((o) => o.filled > 0n).map((o) => [o.id, o.filled]) } : {}),
     };
   }
 
@@ -122,28 +124,34 @@ export class PlainMarket {
   private order(c: Command): string | undefined {
     const auction = this.phase.startsWith("Auction");
     if (this.phase === "PreOpen" || this.phase === "Closed") return c.type === "Cancel" ? this.cancel(c) : "wrong phase";
+    const all = c.newTotalQty; // D87: the whole order, with what it has filled. The rest of it is what may be left
+    const o = c.type === "Amend" ? this.resting.find((p) => p.id === c.orderId) : undefined;
+    const isDone = o !== undefined && all !== undefined && all <= o.filled;
     // D42: in the auction there is no IOC, no FOK and no post-only order, and after the input stage no cancel and no amend.
     if (auction) {
       if (c.type === "NewIOC" || c.type === "NewFOK" || c.postOnly === true) return "wrong phase";
       if ((c.type === "Cancel" || c.type === "Amend") && this.phase !== "AuctionInput") return "wrong phase";
       const [low, high] = this.range ?? this.band;
       const wanted = c.type === "Amend" ? c.newPrice : c.price;
-      if (wanted !== undefined && (wanted < low || wanted > high)) return "outside auction price limit";
+      if (!isDone && wanted !== undefined && (wanted < low || wanted > high)) return "outside auction price limit";
     }
     if (c.type === "Cancel") return this.cancel(c);
     if (c.type === "Amend") {
-      const o = this.resting.find((p) => p.id === c.orderId);
       if (o === undefined) return "unknown orderId";
-      return this.risk(o.who, o.side, c.newQty ?? o.lots, c.newPrice, o) ?? this.amend(o, c.newPrice ?? (o.price as N), c.newQty ?? o.lots, auction);
+      if (isDone) return this.end(o);
+      const lots = all === undefined ? (c.newQty ?? o.lots) : all - o.filled;
+      const problem = this.risk(o.who, o.side, lots, c.newPrice, o, all) ?? this.amend(o, c.newPrice ?? (o.price as N), lots, auction, all !== undefined);
+      if (problem === undefined && all !== undefined) this.tellsFilled = true;
+      return problem;
     }
     return this.risk(c.participant, c.side, c.qty, c.price, undefined) ?? this.newOrder(c, auction);
   }
 
-  /** D32. `instead`: the order that this one takes the place of, in an amend. */
-  private risk(who: string, side: Side, lots: N, price: N | undefined, instead: Order | undefined): string | undefined {
+  /** D32. `instead`: the order that this one takes the place of, in an amend. `all`: the whole order, if the amend names it (D87). */
+  private risk(who: string, side: Side, lots: N, price: N | undefined, instead: Order | undefined, all = lots): string | undefined {
     const own = this.config.overrides?.find((o) => o.participant === who);
     const most = own?.maxOrderQty ?? this.config.maxOrderQty;
-    if (most !== undefined && lots > most) return "risk: order qty above limit";
+    if (most !== undefined && all > most) return "risk: order qty above limit";
     const collar = this.config.collarTicks;
     if (collar !== undefined && price !== undefined && this.lastTrade !== null && size(price - this.lastTrade) > collar) return "risk: price outside collar";
     const max = own?.maxAbsPosition ?? this.config.maxAbsPosition ?? 2n ** 53n - 1n; // D74
@@ -155,7 +163,7 @@ export class PlainMarket {
 
   private newOrder(c: Command, auction: boolean): string | undefined {
     if (this.used.has(c.orderId)) return "duplicate orderId";
-    const o: Order = { id: c.orderId, who: c.participant, side: c.side, price: c.price ?? null, lots: c.qty, postOnly: c.postOnly === true };
+    const o: Order = { id: c.orderId, who: c.participant, side: c.side, price: c.price ?? null, lots: c.qty, filled: 0n, postOnly: c.postOnly === true };
     if (o.postOnly && this.wouldTrade(o)) return "post-only would cross"; // D28: its id stays free
     this.used.set(o.id, o.who);
     this.say({ type: "Accepted", orderId: o.id });
@@ -175,12 +183,19 @@ export class PlainMarket {
     return undefined;
   }
 
+  /** D87: it has filled all that the amend asks for. */
+  private end(o: Order): undefined {
+    this.leave(o);
+    this.say({ type: "Cancelled", orderId: o.id, remainingQty: o.lots, byAmend: true });
+    this.tellsFilled = true;
+  }
+
   /** D29. */
-  private amend(o: Order, price: N, lots: N, auction: boolean): string | undefined {
+  private amend(o: Order, price: N, lots: N, auction: boolean, tells: boolean): string | undefined {
     const keepsPlace = price === o.price && lots <= o.lots;
     const changed: Order = { ...o, price, lots };
     if (!keepsPlace && !auction && o.postOnly && this.wouldTrade(changed)) return "post-only would cross";
-    this.say({ type: "Amended", orderId: o.id, side: o.side, price, qty: lots });
+    this.say({ type: "Amended", orderId: o.id, side: o.side, price, qty: lots, ...(tells ? { filled: o.filled } : {}) });
     if (keepsPlace) {
       o.lots = lots;
       return undefined;
@@ -259,6 +274,7 @@ export class PlainMarket {
     this.say({ type: "Fill", makerId: maker.id, takerId: taker.id, price, qty: lots, ...(auction ? { auction: true } : {}) });
     for (const o of [maker, taker]) {
       o.lots -= lots;
+      o.filled = min(LARGEST, o.filled + lots); // no quantity is larger than that
       this.positions.set(o.who, (this.positions.get(o.who) ?? 0n) + (o.side === "Buy" ? lots : -lots));
       if (o.lots === 0n) this.leave(o);
     }

@@ -67,6 +67,13 @@ export const amend = (id: number, change: { price?: number; qty?: number }): Com
   ...(change.price === undefined ? {} : { newPrice: must(price(change.price)) }),
   ...(change.qty === undefined ? {} : { newQty: must(qty(change.qty)) }),
 });
+/** Amend: change price and/or the whole quantity of an order, with what it has filled (D87). */
+export const amendWhole = (id: number, total: number, newPrice?: number): Command => ({
+  type: "Amend",
+  orderId: must(orderId(id)),
+  ...(newPrice === undefined ? {} : { newPrice: must(price(newPrice)) }),
+  newTotalQty: must(qty(total)),
+});
 /** The same new-order command with an explicit self-match prevention mode. */
 export const withStp = (cmd: Command, stp: StpMode): Command => {
   if (cmd.type === "Cancel" || cmd.type === "Amend") throw new Error("stp only goes on new orders");

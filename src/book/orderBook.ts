@@ -11,7 +11,7 @@
 // Every node holds a LiveState (src/book/lifecycle.ts, D21): a finished order is never in the book.
 
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
-import { cancel as cancelState, fill as fillState, resize, resting, type LiveState } from "./lifecycle.js";
+import { cancel as cancelState, fill as fillState, filledSoFar, resize, resting, type LiveState } from "./lifecycle.js";
 import { makeLevelIndex, pricesBestFirst, type LevelIndex, type LevelStructure } from "./levelIndex.js";
 import { Owners } from "./owners.js";
 import {
@@ -19,6 +19,7 @@ import {
   crosses,
   DEFAULT_STP,
   isSelfMatch,
+  leftAfter,
   opposite,
   RejectReason,
   type Amend,
@@ -239,20 +240,26 @@ export class OrderBook implements Book {
   private cancel(cmd: Cancel): Output[] {
     const node = this.byId.get(cmd.orderId); // only live orders are in byId
     if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty: this.takeOut(node) }];
+  }
+
+  /** Cancel what is left of an order. Returns how much that was. */
+  private takeOut(node: OrderNode): Qty {
     const done = cancelState(node.state);
     node.level.totalQty -= done.cancelled;
     this.removeNode(node);
-    return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty: done.cancelled as Qty }];
+    return done.cancelled as Qty;
   }
 
-  /** D29: change price and/or remaining qty of a resting order. */
+  /** D29, D87: change price and/or quantity of a resting order. */
   private amend(cmd: Amend): Output[] {
     const node = this.byId.get(cmd.orderId); // only live orders are in byId
     if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
     const oldQty = node.state.remaining;
     const price = cmd.newPrice ?? node.price;
-    const qty: number = cmd.newQty ?? oldQty;
-    const amended: Output = { type: "Amended", orderId: node.orderId, side: node.side, price, qty: qty as Qty };
+    const qty = leftAfter(cmd, oldQty, filledSoFar(node.state));
+    if (qty <= 0) return this.endByAmend(node);
+    const amended = amendedTo(cmd, node, price, qty);
 
     if (price === node.price && qty <= oldQty) {
       // Same price, same or smaller qty: change in place, keep the queue place.
@@ -276,6 +283,11 @@ export class OrderBook implements Book {
     return outputs;
   }
 
+  /** D87: the order has filled all that an amend asks for. More would be more than its sender wants, so the rest is cancelled. */
+  private endByAmend(node: OrderNode): Output[] {
+    return [{ type: "Cancelled", orderId: node.orderId, remainingQty: this.takeOut(node), byAmend: true }];
+  }
+
   // ---------- closing auction (D43): orders rest without matching; the engine uncrosses ----------
 
   /** Burn an id for an order that does not rest in the book (an at-auction order). False if already used. */
@@ -297,13 +309,15 @@ export class OrderBook implements Book {
     return [{ type: "Accepted", orderId: cmd.orderId }];
   }
 
-  /** Amend during the auction: same rules as D29 for the queue place, but never matches. */
+  /** Amend during the auction: same rules as D29 and D87 for the quantity and the queue place, but never matches. */
   auctionAmend(cmd: Amend): Output[] {
     const node = this.byId.get(cmd.orderId);
     if (node === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
     const oldQty = node.state.remaining;
     const price = cmd.newPrice ?? node.price;
-    const qty: number = cmd.newQty ?? oldQty;
+    const qty = leftAfter(cmd, oldQty, filledSoFar(node.state));
+    if (qty <= 0) return this.endByAmend(node);
+    const amended = amendedTo(cmd, node, price, qty);
     if (price === node.price && qty <= oldQty) {
       node.level.totalQty -= oldQty - qty;
       node.state = resize(node.state, qty);
@@ -313,7 +327,7 @@ export class OrderBook implements Book {
       this.removeNode(node);
       this.addResting(orderId, participant, side, price, resize(state, qty), postOnly);
     }
-    return [{ type: "Amended", orderId: cmd.orderId, side: node.side, price, qty: qty as Qty }];
+    return [amended];
   }
 
   /** Take `qty` lots off a resting order in an uncross (it must be resting and have that much). */
@@ -379,7 +393,7 @@ export class OrderBook implements Book {
   /** Visit every resting order of one side: best price first, oldest order first. `filled` is what it had traded before. */
   eachOrder(side: Side, visit: (price: Price, order: RestingOrder, filled: number) => void): void {
     this.sideBook(side).levels.walk((price, level) => {
-      for (let n = level.head; n !== null; n = n.next) visit(price, asResting(n), n.state.kind === "Resting" ? 0 : n.state.filled);
+      for (let n = level.head; n !== null; n = n.next) visit(price, asResting(n), filledSoFar(n.state));
       return true;
     });
   }
@@ -464,6 +478,12 @@ export class OrderBook implements Book {
     return n === undefined ? undefined : { side: n.side, price: n.price, qty: n.state.remaining, participant: n.participant };
   }
 
+  /** What a resting order has filled so far; 0 also if there is no such order. O(1). */
+  filledOf(id: OrderId): number {
+    const n = this.byId.get(id);
+    return n === undefined ? 0 : filledSoFar(n.state);
+  }
+
   /**
    * Rebuild a book from saved parts (a snapshot, D40): resting orders level by level in FIFO order,
    * every used id with its participant, and how much each resting order had filled already.
@@ -520,8 +540,7 @@ export class OrderBook implements Book {
         const l = sb.levels.get(p) as Level;
         const forward: { orderId: OrderId; remaining: number; kind: LiveState["kind"]; filled: number }[] = [];
         for (let n = l.head; n !== null; n = n.next) {
-          const filled = n.state.kind === "Resting" ? 0 : n.state.filled;
-          forward.push({ orderId: n.orderId, remaining: n.state.remaining, kind: n.state.kind, filled });
+          forward.push({ orderId: n.orderId, remaining: n.state.remaining, kind: n.state.kind, filled: filledSoFar(n.state) });
         }
         const backward: OrderId[] = [];
         for (let n = l.tail; n !== null; n = n.prev) backward.push(n.orderId);
@@ -568,6 +587,15 @@ function canFillCompletely(makers: SideBook, t: Taker, qty: number): boolean {
   });
   return enough;
 }
+
+const amendedTo = (cmd: Amend, n: OrderNode, price: Price, qty: number): Output => ({
+  type: "Amended",
+  orderId: n.orderId,
+  side: n.side,
+  price,
+  qty: qty as Qty,
+  ...(cmd.newTotalQty === undefined ? {} : { filled: filledSoFar(n.state) }), // what older logs give stays as it was
+});
 
 const asResting = (n: OrderNode): RestingOrder => ({
   orderId: n.orderId,

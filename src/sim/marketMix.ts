@@ -30,8 +30,11 @@ const KINDS: readonly (readonly [number, Kind])[] = [
   [3, "phase"],
 ];
 
-/** `count` commands; the same seed always gives the same ones. `lots` multiplies every quantity and every limit on lots. */
-export function marketMix(seed: number, count: number, lots = 1): EngineCommand[] {
+/**
+ * `count` commands; the same seed always gives the same ones. `lots` multiplies every quantity and every limit on lots. `whole`: as in
+ * src/sim/commands.ts.
+ */
+export function marketMix(seed: number, count: number, lots = 1, whole = false): EngineCommand[] {
   const rand = new Rand(seed);
   const wide = rand.pick([2, 10, 40]);
   const most = rand.pick([4, 20, 300]);
@@ -72,7 +75,12 @@ export function marketMix(seed: number, count: number, lots = 1): EngineCommand[
         return { type: "Cancel", orderId: earlier() };
       case "amend": {
         const what = rand.pick(["price", "qty", "both"] as const);
-        return { type: "Amend", orderId: earlier(), ...(what === "qty" ? {} : { newPrice: px() }), ...(what === "price" ? {} : { newQty: q() }) };
+        const id = earlier();
+        const change = { type: "Amend" as const, orderId: id, ...(what === "qty" ? {} : { newPrice: px() }) };
+        if (what === "price") return change;
+        const n = q();
+        if (!whole || id % 2 !== 0) return { ...change, newQty: n };
+        return { ...change, newTotalQty: id % 4 === 0 ? n : valid(qty(Math.ceil(n / lots / 4) * lots)) }; // small ones: some orders have filled that much already
       }
       case "config":
         return { type: "ConfigSet", config: config() };

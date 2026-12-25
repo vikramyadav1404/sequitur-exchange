@@ -7,7 +7,9 @@
 //   new orders from a v1 record get the participant LEGACY_PARTICIPANT.
 // Optional fields (written only when set, so older v2 lines keep their exact bytes):
 //   NewLimit "postOnly":true (D28); "stp" on any new order (D30). NewFOK has the same fields as NewIOC (D27).
-//   Amend (D29): {"type":"Amend","orderId":1,"newPrice":101,"newQty":3} with at least one of the two.
+//   Amend: {"type":"Amend","orderId":1,"newPrice":101,"newTotalQty":10} with at least one of the two. The quantity is the whole order, with
+//     what it has filled (D87). Older logs have "newQty":3 in its place, which is what should be left (D29). So the name of the field says
+//     what the number means, in every record. Never both. A version that does not know the new one refuses the log and changes nothing (D59).
 //   PhaseChange (D42): {"type":"PhaseChange","to":"AuctionInput","referencePrice":100,"bandPercent":10},
 //     {"type":"PhaseChange","to":"AuctionRandomClose","seed":7,"window":5}, or just "to" for the other phases.
 //   ConfigSet (D33): {"type":"ConfigSet","config":{"collarTicks":5,"maxOrderQty":10,"maxAbsPosition":20,
@@ -93,6 +95,7 @@ function encodeBody(e: SequencedEvent, v: 2 | 3): string {
     case "Amend":
       command = { type: c.type, orderId: c.orderId };
       if (c.newPrice !== undefined) command["newPrice"] = c.newPrice;
+      if (c.newTotalQty !== undefined) command["newTotalQty"] = c.newTotalQty;
       if (c.newQty !== undefined) command["newQty"] = c.newQty;
       break;
     case "ConfigSet":
@@ -396,7 +399,7 @@ export function parseCommand(raw: unknown, version: 1 | 2 = 2): Result<EngineCom
   const optional: Record<string, readonly string[]> =
     version === 1
       ? {}
-      : { NewLimit: ["postOnly", "stp"], NewIOC: ["stp"], NewMarket: ["stp"], NewFOK: ["stp"], Amend: ["newPrice", "newQty"] };
+      : { NewLimit: ["postOnly", "stp"], NewIOC: ["stp"], NewMarket: ["stp"], NewFOK: ["stp"], Amend: ["newPrice", "newTotalQty", "newQty"] };
   // Object.hasOwn, not `in`: `in` also matches inherited names like "toString" (BUG_DIARY B1).
   if (typeof type !== "string" || !Object.hasOwn(allowed, type)) return err(`unknown type ${JSON.stringify(type)}`);
   const fields = allowed[type] as readonly string[];
@@ -525,19 +528,19 @@ function parseConfig(raw: unknown): Result<RiskConfig> {
 }
 
 function parseAmend(raw: Record<string, unknown>, id: OrderId): Result<Command> {
-  if (!("newPrice" in raw) && !("newQty" in raw)) return err("Amend needs newPrice or newQty");
-  let change: { newPrice?: Price; newQty?: Qty } = {};
+  const field = "newTotalQty" in raw ? "newTotalQty" : "newQty";
+  if (field === "newTotalQty" && "newQty" in raw) return err("Amend has newTotalQty or newQty, not both");
+  if (!("newPrice" in raw) && !(field in raw)) return err("Amend needs newPrice or newTotalQty");
+  let change: { newPrice?: Price } = {};
   if ("newPrice" in raw) {
     const p = num(raw["newPrice"], price);
     if (!p.ok) return p;
     change = { newPrice: p.value };
   }
-  if ("newQty" in raw) {
-    const q = num(raw["newQty"], qty);
-    if (!q.ok) return q;
-    change = { ...change, newQty: q.value };
-  }
-  return ok({ type: "Amend", orderId: id, ...change });
+  if (!(field in raw)) return ok({ type: "Amend", orderId: id, ...change });
+  const q = num(raw[field], qty);
+  if (!q.ok) return q;
+  return ok({ type: "Amend", orderId: id, ...change, ...(field === "newTotalQty" ? { newTotalQty: q.value } : { newQty: q.value }) });
 }
 
 function num<T>(v: unknown, make: (n: number) => Result<T>): Result<T> {

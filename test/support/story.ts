@@ -28,7 +28,7 @@ export function showCmd(c: Command): string {
     case "Cancel":
       return `cancel #${c.orderId}`;
     case "Amend":
-      return `amend #${c.orderId}${c.newPrice === undefined ? "" : ` price=${c.newPrice}`}${c.newQty === undefined ? "" : ` qty=${c.newQty}`}`;
+      return `amend #${c.orderId}${c.newPrice === undefined ? "" : ` price=${c.newPrice}`}${c.newTotalQty === undefined ? "" : ` whole=${c.newTotalQty}`}${c.newQty === undefined ? "" : ` qty=${c.newQty}`}`;
     default:
       return assertNever(c);
   }
@@ -44,9 +44,9 @@ export function showOut(o: Output): string {
     case "Fill":
       return o.auction === true ? `Fill (auction) sell #${o.makerId} / buy #${o.takerId} ${o.qty}@${o.price}` : `Fill #${o.makerId} <- #${o.takerId} ${o.qty}@${o.price}`;
     case "Cancelled":
-      return `Cancelled #${o.orderId} (${o.remainingQty} left)${o.selfMatch === true ? " [self-match]" : ""}`;
+      return `Cancelled #${o.orderId} (${o.remainingQty} left)${o.selfMatch === true ? " [self-match]" : ""}${o.byAmend === true ? " [by its amend]" : ""}`;
     case "Amended":
-      return `Amended #${o.orderId} -> ${o.qty}@${o.price}`;
+      return `Amended #${o.orderId} -> ${o.qty}@${o.price}${o.filled === undefined ? "" : `, ${o.filled} filled before`}`;
     case "Reduced":
       return `Reduced #${o.orderId} by ${o.by} (${o.remainingQty} left) [self-match]`;
     case "PhaseChanged":

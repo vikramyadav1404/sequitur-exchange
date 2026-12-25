@@ -37,6 +37,16 @@ describe("resize (amend, DecrementAndCancel)", () => {
     expect(resize(a, 1, 4)).toEqual({ kind: "PartiallyFilled", remaining: 1, filled: 6 });
   });
 
+  it("what is filled is counted up to the largest number and no further (D87)", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const a = resize(resting(5), 9, max - 3);
+    expect(a).toEqual({ kind: "PartiallyFilled", remaining: 9, filled: max - 3 });
+    expect(fill(a, 3)).toEqual({ kind: "PartiallyFilled", remaining: 6, filled: max });
+    expect(fill(a, 4)).toEqual({ kind: "PartiallyFilled", remaining: 5, filled: max });
+    expect(fill(a, 9)).toEqual({ kind: "Filled", filled: max });
+    expect(resize(a, 1, 5)).toEqual({ kind: "PartiallyFilled", remaining: 1, filled: max });
+  });
+
   it("a live order can't be resized to 0 or less", () => {
     expect(() => resize(resting(5), 0)).toThrow("resize to 0: a live order needs qty > 0");
     expect(() => resize(resting(5), -1)).toThrow("resize to -1");

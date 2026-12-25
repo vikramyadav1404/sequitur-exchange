@@ -33,6 +33,14 @@ let set_qty book id qty =
 let take book (order : resting) lots =
   match Qty.sub order.qty lots with None -> remove book order.id | Some left -> set_qty book order.id left
 
+(** The same if they were traded: then the order counts them. *)
+let fill book (order : resting) lots =
+  let count (o : resting) =
+    if has_id order.id o then { o with filled = Book_intf.more_filled o.filled (Qty.to_int lots) } else o
+  in
+  let book = take book order lots in
+  { book with resting = List.map count book.resting }
+
 let reserve_id book id participant =
   match owner book id with
   | Some _ -> None
@@ -61,7 +69,7 @@ let rec match_orders book ~id ~participant ~side ~limit ~stp left =
             (book, left, outputs @ later)
       in
       if not own then
-        after_both_lost_lots (take book maker lots)
+        after_both_lost_lots (fill book maker lots)
           [ Fill { maker = maker.id; taker = id; price = maker.price; qty = lots; auction = false } ]
       else begin
         match stp with
@@ -83,8 +91,8 @@ let rec match_orders book ~id ~participant ~side ~limit ~stp left =
 let filled outputs =
   let lots = function
     | Fill { qty; _ } -> Qty.to_int qty
-    | Accepted _ | Rejected _ | Cancelled _ | Amended _ | Reduced _ | Phase_changed _ | Phase_change_rejected _
-    | Uncrossed _ ->
+    | Accepted _ | Rejected _ | Cancelled _ | Ended_by_amend _ | Amended _ | Reduced _ | Phase_changed _
+    | Phase_change_rejected _ | Uncrossed _ ->
         0
   in
   List.fold_left (fun sum output -> sum + lots output) 0 outputs
@@ -104,7 +112,7 @@ let new_order book ({ id; participant; side; qty; stp; kind } : new_order) =
       | Fok _, _ when filled outputs < Qty.to_int qty -> (accepted, [ rest_is_cancelled qty ])
       | _, None -> (after, outputs)
       | Limit { price; post_only }, Some qty ->
-          (append after { id; participant; side; price; qty; post_only }, outputs)
+          (append after { id; participant; side; price; qty; filled = filled outputs; post_only }, outputs)
       | (Market | Ioc _ | Fok _), Some left -> (after, outputs @ [ rest_is_cancelled left ])
     in
     (book, Accepted id :: outputs)
@@ -117,19 +125,21 @@ let cancel book id =
 let amend book id change =
   match find book id with
   | None -> (book, [ Rejected (id, Unknown_order_id) ])
-  | Some order ->
-      let price, qty = Book_intf.amended order change in
-      let amended = Amended { id; side = order.side; price; qty } in
-      if Book_intf.keeps_place order price qty then (set_qty book id qty, [ amended ])
-      else if order.post_only && Option.is_some (best_opposite book order.side (Some price)) then
-        (book, [ Rejected (id, Post_only_would_cross) ])
-      else
-        let book, left, outputs =
-          match_orders (remove book id) ~id ~participant:order.participant ~side:order.side ~limit:(Some price)
-            ~stp:Cancel_resting qty
-        in
-        let book = match left with None -> book | Some qty -> append book { order with price; qty } in
-        (book, amended :: outputs)
+  | Some order -> (
+      match Book_intf.amended order change with
+      | None -> (remove book id, [ Ended_by_amend { id; remaining = order.qty } ])
+      | Some (price, qty) ->
+          let amended = Book_intf.amended_to order change price qty in
+          if Book_intf.keeps_place order price qty then (set_qty book id qty, [ amended ])
+          else if order.post_only && Option.is_some (best_opposite book order.side (Some price)) then
+            (book, [ Rejected (id, Post_only_would_cross) ])
+          else
+            let book, left, outputs =
+              match_orders (remove book id) ~id ~participant:order.participant ~side:order.side ~limit:(Some price)
+                ~stp:Cancel_resting qty
+            in
+            let rest qty = append book { order with price; qty; filled = Book_intf.more_filled order.filled (filled outputs) } in
+            (Option.fold left ~none:book ~some:rest, amended :: outputs))
 
 let apply book = function
   | New order -> new_order book order
@@ -144,15 +154,17 @@ let auction_rest book (order : resting) =
 let auction_amend book id change =
   match find book id with
   | None -> (book, [ Rejected (id, Unknown_order_id) ])
-  | Some order ->
-      let price, qty = Book_intf.amended order change in
-      let book =
-        if Book_intf.keeps_place order price qty then set_qty book id qty
-        else append (remove book id) { order with price; qty }
-      in
-      (book, [ Amended { id; side = order.side; price; qty } ])
+  | Some order -> (
+      match Book_intf.amended order change with
+      | None -> (remove book id, [ Ended_by_amend { id; remaining = order.qty } ])
+      | Some (price, qty) ->
+          let book =
+            if Book_intf.keeps_place order price qty then set_qty book id qty
+            else append (remove book id) { order with price; qty }
+          in
+          (book, [ Book_intf.amended_to order change price qty ]))
 
 let auction_fill book id lots =
   match find book id with
   | None -> invalid_arg "auction fill of an order that is not resting"
-  | Some order -> take book order lots
+  | Some order -> fill book order lots

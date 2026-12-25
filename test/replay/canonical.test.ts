@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { canonicalOutput, canonicalReplay } from "../../src/replay/canonical.js";
 import { plainLog } from "../../src/sim/crossCheck.js";
 import { RejectReason, type OrderId, type Output, type Price, type Qty } from "../../src/domain/types.js";
-import { buy, cancel, sell } from "../support/builders.js";
+import { amendWhole, buy, cancel, sell } from "../support/builders.js";
 
 const [id, px, lots] = [(n: number) => n as OrderId, (n: number) => n as Price, (n: number) => n as Qty];
 
@@ -50,6 +50,41 @@ describe("canonical replay text", () => {
       {"type":"PhaseChangeRejected","from":"Continuous","to":"PreOpen"}
       {"type":"Uncrossed","price":3,"volume":5}
       {"type":"Uncrossed","price":null,"volume":0}"
+    `);
+  });
+
+  it("an amend that names the whole order says what was filled before it, one that ends its order says that, and then the state has it, too (D87)", () => {
+    const outputs: Output[] = [
+      { filled: 0, qty: lots(4), price: px(3), side: "Buy", orderId: id(1), type: "Amended" },
+      { filled: 6, qty: lots(4), price: px(3), side: "Buy", orderId: id(1), type: "Amended" },
+      { byAmend: true, remainingQty: lots(2), orderId: id(1), type: "Cancelled" },
+    ];
+    expect(outputs.map((o) => JSON.stringify(canonicalOutput(o))).join("\n")).toMatchInlineSnapshot(`
+      "{"type":"Amended","orderId":1,"side":"Buy","price":3,"qty":4,"filled":0}
+      {"type":"Amended","orderId":1,"side":"Buy","price":3,"qty":4,"filled":6}
+      {"type":"Cancelled","orderId":1,"remainingQty":2,"byAmend":true}"
+    `);
+    const log = plainLog([buy(1, 100, 10), sell(2, 100, 4), buy(3, 99, 5), amendWhole(1, 8), amendWhole(1, 4)]);
+    expect(canonicalReplay(log.split("\n").slice(0, 4).join("\n") + "\n", 4)).toMatchInlineSnapshot(`
+      "{"seq":1,"outputs":[{"type":"Accepted","orderId":1}]}
+      {"seq":2,"outputs":[{"type":"Accepted","orderId":2},{"type":"Fill","makerId":1,"takerId":2,"price":100,"qty":4}]}
+      {"seq":3,"outputs":[{"type":"Accepted","orderId":3}]}
+      {"seq":4,"outputs":[{"type":"Amended","orderId":1,"side":"Buy","price":100,"qty":4,"filled":4}]}
+      {"seq":4,"stateHash":"1e5d44a499463dedb743ff2ad32ce7f430fb66d7fbf9aa7a68ea1b808c552269"}
+      {"lastSeq":4,"bids":[[100,[[1,4,"P1"]]],[99,[[3,5,"P1"]]]],"asks":[],"usedIds":[1,2,3],"risk":{"config":[null,null,null,[]],"positions":[["P1",4],["P2",-4]],"lastTradePrice":100},"phase":["Continuous"],"filled":[[1,4]]}
+      {"events":4,"validBytes":510,"stateHash":"1e5d44a499463dedb743ff2ad32ce7f430fb66d7fbf9aa7a68ea1b808c552269"}
+      "
+    `);
+    expect(canonicalReplay(log, 5)).toMatchInlineSnapshot(`
+      "{"seq":1,"outputs":[{"type":"Accepted","orderId":1}]}
+      {"seq":2,"outputs":[{"type":"Accepted","orderId":2},{"type":"Fill","makerId":1,"takerId":2,"price":100,"qty":4}]}
+      {"seq":3,"outputs":[{"type":"Accepted","orderId":3}]}
+      {"seq":4,"outputs":[{"type":"Amended","orderId":1,"side":"Buy","price":100,"qty":4,"filled":4}]}
+      {"seq":5,"outputs":[{"type":"Cancelled","orderId":1,"remainingQty":4,"byAmend":true}]}
+      {"seq":5,"stateHash":"53e16004fc3ac75ad68724cb574d612a3249ab0e74f802618e4722dac4549e61"}
+      {"lastSeq":5,"bids":[[99,[[3,5,"P1"]]]],"asks":[],"usedIds":[1,2,3],"risk":{"config":[null,null,null,[]],"positions":[["P1",4],["P2",-4]],"lastTradePrice":100},"phase":["Continuous"],"filled":[]}
+      {"events":5,"validBytes":608,"stateHash":"53e16004fc3ac75ad68724cb574d612a3249ab0e74f802618e4722dac4549e61"}
+      "
     `);
   });
 });

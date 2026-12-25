@@ -5,8 +5,8 @@
 //    "owners":[[id,participant],...],"filled":[[id,lots],...],"detailsHash":"<sha256 of [owners,filled]>",
 //    "log":"<checksum over the log's records 1 to lastSeq>"}
 // `state` is exactly canonicalState() (the text the state hash is computed from), so a snapshot whose
-// hash does not match its state is detected and ignored. `owners` and `filled` are not in the state
-// hash, but they matter: the risk gate books a maker's fill on the owner of its id. So they have a hash
+// hash does not match its state is detected and ignored. `owners` is not in the state hash, and `filled` only from some event on (D87),
+// but they matter: the risk gate books a maker's fill on the owner of its id. So they have a hash
 // of their own (D50). `log` says which log the snapshot belongs to: if somebody puts another log next to it, for
 // example one from a backup, it must not be used (D63). Older snapshots do not have these two fields. They are still read, but
 // without `log` recovery first makes sure that the log gives the same state.
@@ -134,6 +134,7 @@ type Canonical = {
   usedIds: number[];
   risk: unknown;
   phase: unknown;
+  filled?: unknown; // only if `filledCounts`
 };
 
 /** Read and check a snapshot file. Any problem is an error, never a throw. */
@@ -172,7 +173,7 @@ export function decodeSnapshot(text: string, sumAt: (lastSeq: number) => string 
       }));
     const book = OrderBook.restore({ levels: [...levels("Buy", c.bids), ...levels("Sell", c.asks)], owners, filled });
     const risk = riskFromCanonical(c.risk);
-    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase) };
+    const state: EngineState = { book, lastSeq: c.lastSeq as SeqNo, risk, phase: phaseFromCanonical(c.phase), filledCounts: c.filled !== undefined };
     // The rebuilt state must hash to the same values, or the snapshot is not trusted.
     if (stateHash(state) !== f.hash) return err("restored state hashes differently");
     if (f.detailsHash !== undefined && detailsHash(book) !== f.detailsHash) return err("detailsHash does not match owners and filled");

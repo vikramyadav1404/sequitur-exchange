@@ -55,9 +55,11 @@ let output o =
     | Cancelled c ->
         ( "Cancelled",
           [ ("orderId", id c.id); ("remainingQty", qty c.remaining) ] @ flag "selfMatch" c.self_match )
+    | Ended_by_amend c -> ("Cancelled", [ ("orderId", id c.id); ("remainingQty", qty c.remaining); ("byAmend", True) ])
     | Amended a ->
+        let filled = match a.filled with None -> [] | Some lots -> [ ("filled", Int lots) ] in
         ( "Amended",
-          [ ("orderId", id a.id); ("side", side a.side); ("price", price a.price); ("qty", qty a.qty) ] )
+          [ ("orderId", id a.id); ("side", side a.side); ("price", price a.price); ("qty", qty a.qty) ] @ filled )
     | Reduced r -> ("Reduced", [ ("orderId", id r.id); ("by", qty r.by); ("remainingQty", qty r.remaining) ])
     | Phase_changed phase -> ("PhaseChanged", [ ("phase", String (phase_name phase)) ])
     | Phase_change_rejected { from; target } ->
@@ -123,14 +125,16 @@ let phase (p : Phase.t) =
           List (List.map waiting at_auction);
         ]
 
-let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase =
+let state ~last_seq ~buys ~sells ~used_ids ~risk:risk_state ~phase:current_phase ~tells_filled =
+  let filled (o : resting) = if o.filled > 0 then Some (List [ id o.id; Int o.filled ]) else None in
   print
     (Object
-       [
-         ("lastSeq", Int last_seq);
-         ("bids", List (levels buys));
-         ("asks", List (levels sells));
-         ("usedIds", List (List.map id used_ids));
-         ("risk", risk risk_state);
-         ("phase", phase current_phase);
-       ])
+       ([
+          ("lastSeq", Int last_seq);
+          ("bids", List (levels buys));
+          ("asks", List (levels sells));
+          ("usedIds", List (List.map id used_ids));
+          ("risk", risk risk_state);
+          ("phase", phase current_phase);
+        ]
+       @ if tells_filled then [ ("filled", List (List.filter_map filled (buys @ sells))) ] else []))

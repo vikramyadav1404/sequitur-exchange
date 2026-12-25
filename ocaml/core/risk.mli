@@ -17,7 +17,13 @@ val initial : t
 val limits_for : risk_config -> Participant.t -> limits
 
 (** What the gate has to know about a new order or an amend. [price] is [None] if there is no price to check. *)
-type request = { participant : Participant.t; side : Side.t; qty : Qty.t; price : Price.t option }
+type request = {
+  participant : Participant.t;
+  side : Side.t;
+  qty : Qty.t;  (** what would be open *)
+  size : Qty.t;  (** what the largest quantity of an order is about: the whole order, if an amend names it (D87) *)
+  price : Price.t option;
+}
 
 (** The reason to refuse it, or [None]. [open_qty ()] is what this participant has open on this side already;
     it is only asked for when the position limit is not far away. Whoever has no limit has the one of [largest_int]

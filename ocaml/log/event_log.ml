@@ -111,15 +111,23 @@ let new_order version fields ~required ~optional =
   Ok (fun kind -> Order (New { id; participant; side; qty; stp; kind }))
 
 let amend fields =
-  let* () = check_names fields ~required:[ "type"; "orderId" ] ~optional:[ "newPrice"; "newQty" ] in
+  let* () = check_names fields ~required:[ "type"; "orderId" ] ~optional:[ "newPrice"; "newTotalQty"; "newQty" ] in
   let* id = get fields "orderId" as_id in
   let* price = get_optional fields "newPrice" as_price in
-  let* qty = get_optional fields "newQty" as_qty in
-  match (price, qty) with
-  | None, None -> Error "an Amend needs newPrice or newQty"
+  let* whole = get_optional fields "newTotalQty" as_qty in
+  let* left = get_optional fields "newQty" as_qty in
+  let* amount =
+    match (whole, left) with
+    | Some _, Some _ -> Error "an Amend has newTotalQty or newQty, not both"
+    | Some qty, None -> Ok (Some (Whole qty))
+    | None, Some qty -> Ok (Some (Left qty))
+    | None, None -> Ok None
+  in
+  match (price, amount) with
+  | None, None -> Error "an Amend needs newPrice or newTotalQty"
   | Some price, None -> Ok (Order (Amend { id; change = New_price price }))
-  | None, Some qty -> Ok (Order (Amend { id; change = New_qty qty }))
-  | Some price, Some qty -> Ok (Order (Amend { id; change = New_price_and_qty (price, qty) }))
+  | None, Some amount -> Ok (Order (Amend { id; change = New_qty amount }))
+  | Some price, Some amount -> Ok (Order (Amend { id; change = New_price_and_qty (price, amount) }))
 
 let limits fields =
   let* max_order_qty = get_optional fields "maxOrderQty" as_qty in

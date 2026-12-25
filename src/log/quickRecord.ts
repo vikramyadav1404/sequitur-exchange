@@ -18,6 +18,7 @@ const SELL = codes('","side":"Sell"');
 const PRICE = codes(',"price":');
 const QTY = codes(',"qty":');
 const NEW_PRICE = codes(',"newPrice":');
+const NEW_TOTAL_QTY = codes(',"newTotalQty":');
 const NEW_QTY = codes(',"newQty":');
 const CRC = codes('},"crc":"');
 const TYPES = ["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend"] as const;
@@ -38,7 +39,7 @@ export class QuickRecord {
   seq = 0;
   ts = 0;
   orderId = 0;
-  /** `qty`, or `newQty` of a change; 0 if there is none. */
+  /** `qty`, or `newTotalQty` or `newQty` of a change; 0 if there is none. */
   qty = 0;
   /** `price` or `newPrice`; 0 if there is none. */
   price = 0;
@@ -53,6 +54,7 @@ export class QuickRecord {
   to = 0;
   private type = 0;
   private isBuy = false;
+  private isWhole = false; // `qty` is `newTotalQty`
 
   private at = 0; // the next byte
   private number = 0; // the last number
@@ -87,7 +89,8 @@ export class QuickRecord {
         if (!this.digits(bytes)) return 0;
         this.price = this.number;
       }
-      if (this.is(bytes, NEW_QTY)) {
+      this.isWhole = this.is(bytes, NEW_TOTAL_QTY);
+      if (this.isWhole || this.is(bytes, NEW_QTY)) {
         if (!this.digits(bytes)) return 0;
         this.qty = this.number;
       }
@@ -137,7 +140,7 @@ export class QuickRecord {
     const orderId = this.orderId as OrderId;
     const [price, qty] = [this.price as Price, this.qty as Qty];
     if (this.type === CANCEL) return { type: "Cancel", orderId };
-    if (this.type === AMEND) return { type: "Amend", orderId, ...(price === 0 ? {} : { newPrice: price }), ...(qty === 0 ? {} : { newQty: qty }) };
+    if (this.type === AMEND) return { type: "Amend", orderId, ...(price === 0 ? {} : { newPrice: price }), ...(qty === 0 ? {} : this.isWhole ? { newTotalQty: qty } : { newQty: qty }) };
     const participant = this.name(bytes);
     const side: Side = this.isBuy ? "Buy" : "Sell";
     if (this.type === MARKET) return { type: "NewMarket", orderId, participant, side, qty };

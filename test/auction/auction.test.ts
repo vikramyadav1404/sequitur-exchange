@@ -500,6 +500,7 @@ describe("snapshot helper lists are sorted by id", () => {
     b.apply({ type: "NewLimit", orderId: 2 as OrderId, participant: who("P2"), side: "Buy", price: 101 as Price, qty: 2 as Qty });
     expect(b.restingOrder(1 as OrderId)).toEqual({ side: "Sell", price: 101, qty: 3, participant: "P1" });
     expect(b.restingOrder(2 as OrderId)).toBeUndefined();
+    expect([1, 2, 9].map((id) => b.filledOf(id as OrderId))).toEqual([2, 0, 0]); // the second one is finished, and there is no ninth
   });
 });
 

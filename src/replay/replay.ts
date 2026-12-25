@@ -1,12 +1,14 @@
 // DETERMINISTIC REPLAY + STATE HASHING.
 //
-// State hash (contract, hash format v4 - D44): SHA-256 (hex) of the canonical JSON
+// State hash (contract, hash format v5 - D44, D87): SHA-256 (hex) of the canonical JSON
 //   {"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],
 //    "risk":{"config":[collar,maxOrderQty,maxAbsPosition,[[participant,maxOrderQty,maxAbsPosition],...]],
 //            "positions":[[participant,lots],...],"lastTradePrice":price|null},
 //    "phase":["Continuous"] | ["PreOpen"] | ["Closed"] |
 //            ["ClosingAuction",stage,referencePrice,[bandLo,bandHi],[lo,hi]|null,closeAt|null,[[id,participant,side,qty],...]]}
 //   A resting post-only order is [id,qty,participant,"postOnly"] (D29; only when set).
+//   From the first amend on that names a whole order (newTotalQty, D87) there is one more key at the end, "filled":[[id,lots],...]: what
+//   the resting orders have filled, only those that have, in the order of the book, first the bids. Without such an amend this is format v4.
 // - bids best -> worst, asks best -> worst, orders in FIFO order inside a level
 // - usedIds sorted ascending (they decide future duplicate rejects, so they are state)
 // Only arrays and fixed key order are used, so the same state always gives the same bytes.
@@ -58,7 +60,17 @@ function canonicalPieces(state: EngineState, take: (piece: string) => void): voi
   take('],"usedIds":[');
   before = "";
   state.book.eachId(add);
-  next(`],"risk":${JSON.stringify(canonicalRisk(state.risk))},"phase":${JSON.stringify(canonicalPhase(state.phase))}}`);
+  next(`],"risk":${JSON.stringify(canonicalRisk(state.risk))},"phase":${JSON.stringify(canonicalPhase(state.phase))}`);
+  if (state.filledCounts === true) {
+    take(',"filled":[');
+    for (const side of ["Buy", "Sell"] as const) {
+      state.book.eachOrder(side, (_price, o, filled) => {
+        if (filled > 0) add([o.orderId, filled]);
+      });
+    }
+    next("]");
+  }
+  take("}");
 }
 
 /** All of it as one string. For small states. */

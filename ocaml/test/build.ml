@@ -34,12 +34,20 @@ let market_buy = order Buy Market
 let market_sell = order Sell Market
 let cancel id = Order (Cancel (Order_id.of_int_exn id))
 
-let amend ?price ?qty id =
+(** [whole] is the whole order, with what it has filled; [qty] is what should be left, as in older logs. *)
+let amend ?price ?qty ?whole id =
+  let amount =
+    match (whole, qty) with
+    | Some lots, None -> Some (Whole (Qty.of_int_exn lots))
+    | None, Some lots -> Some (Left (Qty.of_int_exn lots))
+    | None, None -> None
+    | Some _, Some _ -> invalid_arg "amend: two quantities"
+  in
   let change =
-    match (Option.map Price.of_int_exn price, Option.map Qty.of_int_exn qty) with
+    match (Option.map Price.of_int_exn price, amount) with
     | Some price, None -> New_price price
-    | None, Some qty -> New_qty qty
-    | Some price, Some qty -> New_price_and_qty (price, qty)
+    | None, Some amount -> New_qty amount
+    | Some price, Some amount -> New_price_and_qty (price, amount)
     | None, None -> invalid_arg "amend: nothing to change"
   in
   Order (Amend { id = Order_id.of_int_exn id; change })

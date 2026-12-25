@@ -85,14 +85,22 @@ type new_order = {
   kind : order_kind;
 }
 
-(** An amend changes at least one of the two; [Qty] is the new remaining quantity. *)
-type change = New_price of Price.t | New_qty of Qty.t | New_price_and_qty of Price.t * Qty.t
+(** What the quantity of an amend is about. *)
+type amount =
+  | Whole of Qty.t  (** the whole order, with what it has filled (D87) *)
+  | Left of Qty.t  (** what should be left of it; only older logs have this (D29) *)
+
+(** An amend changes at least one of the two. *)
+type change = New_price of Price.t | New_qty of amount | New_price_and_qty of Price.t * amount
 
 (** [None]: a market order trades at any price. *)
 val limit_price : order_kind -> Price.t option
 
 (** [None]: the amend keeps the price. *)
 val new_price : change -> Price.t option
+
+(** The whole quantity of the order, if the amend names it. *)
+val new_whole : change -> Qty.t option
 
 (** The commands an order book handles. *)
 type order_command =
@@ -144,7 +152,10 @@ type output =
   | Fill of { maker : Order_id.t; taker : Order_id.t; price : Price.t; qty : Qty.t; auction : bool }
       (** In an auction nobody is the aggressor: [maker] is the sell order, [taker] the buy order. *)
   | Cancelled of { id : Order_id.t; remaining : Qty.t; self_match : bool }
-  | Amended of { id : Order_id.t; side : Side.t; price : Price.t; qty : Qty.t }
+  | Ended_by_amend of { id : Order_id.t; remaining : Qty.t }
+      (** Cancelled, because it had filled all that an amend asks for (D87). *)
+  | Amended of { id : Order_id.t; side : Side.t; price : Price.t; qty : Qty.t; filled : int option }
+      (** [qty] is what is left. [filled]: what it had filled before, if the amend names the whole order. *)
   | Reduced of { id : Order_id.t; by : Qty.t; remaining : Qty.t }
       (** Self-match prevention took lots off an order that stays alive. *)
   | Phase_changed of phase_name
@@ -159,6 +170,7 @@ type resting = {
   side : Side.t;
   price : Price.t;
   qty : Qty.t;  (** what is left of it *)
+  filled : int;  (** what it has traded so far; this counts up to [largest_int] and no further (D87) *)
   post_only : bool;
 }
 

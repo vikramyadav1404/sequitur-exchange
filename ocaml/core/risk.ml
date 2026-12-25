@@ -25,13 +25,13 @@ let limits_for config participant =
     max_abs_position = pick own.max_abs_position config.default_limits.max_abs_position;
   }
 
-type request = { participant : Participant.t; side : Side.t; qty : Qty.t; price : Price.t option }
+type request = { participant : Participant.t; side : Side.t; qty : Qty.t; size : Qty.t; price : Price.t option }
 
 let position risk participant = Participant_map.find_opt participant risk.positions |> Option.value ~default:0
 
-let check risk { participant; side; qty; price } ~open_qty =
+let check risk { participant; side; qty; size; price } ~open_qty =
   let limits = limits_for risk.config participant in
-  let too_big = match limits.max_order_qty with Some limit -> Qty.compare qty limit > 0 | None -> false in
+  let too_big = match limits.max_order_qty with Some limit -> Qty.compare size limit > 0 | None -> false in
   let outside_collar =
     match (risk.config.collar_ticks, price, risk.last_trade_price) with
     | Some collar, Some price, Some last -> abs (Price.to_int price - Price.to_int last) > collar
@@ -57,7 +57,9 @@ let check risk { participant; side; qty; price } ~open_qty =
 let after_sending risk command =
   let lots =
     match command with
-    | New { qty; _ } | Amend { change = New_qty qty | New_price_and_qty (_, qty); _ } -> Qty.to_int qty
+    | New { qty; _ }
+    | Amend { change = New_qty (Whole qty | Left qty) | New_price_and_qty (_, (Whole qty | Left qty)); _ } ->
+        Qty.to_int qty
     | Amend { change = New_price _; _ } | Cancel _ -> 0
   in
   { risk with sent = min (1 lsl 60) (risk.sent + lots) }
@@ -74,8 +76,8 @@ let after_fills risk outputs ~(taker_side : Side.t) ~owner =
         let bought = match taker_side with Buy -> Qty.to_int qty | Sell -> -Qty.to_int qty in
         let positions = move (move risk.positions (owner taker) bought) (owner maker) (-bought) in
         { risk with positions; last_trade_price = Some price }
-    | Accepted _ | Rejected _ | Cancelled _ | Amended _ | Reduced _ | Phase_changed _ | Phase_change_rejected _
-    | Uncrossed _ ->
+    | Accepted _ | Rejected _ | Cancelled _ | Ended_by_amend _ | Amended _ | Reduced _ | Phase_changed _
+    | Phase_change_rejected _ | Uncrossed _ ->
         risk
   in
   List.fold_left after risk outputs

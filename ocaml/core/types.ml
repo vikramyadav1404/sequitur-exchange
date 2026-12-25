@@ -80,10 +80,15 @@ type new_order = {
   kind : order_kind;
 }
 
-type change = New_price of Price.t | New_qty of Qty.t | New_price_and_qty of Price.t * Qty.t
+type amount = Whole of Qty.t | Left of Qty.t
+type change = New_price of Price.t | New_qty of amount | New_price_and_qty of Price.t * amount
 
 let limit_price = function Limit { price; _ } | Ioc { price } | Fok { price } -> Some price | Market -> None
 let new_price = function New_price price | New_price_and_qty (price, _) -> Some price | New_qty _ -> None
+
+let new_whole = function
+  | New_qty (Whole qty) | New_price_and_qty (_, Whole qty) -> Some qty
+  | New_price _ | New_qty (Left _) | New_price_and_qty (_, Left _) -> None
 
 type order_command =
   | New of new_order
@@ -126,7 +131,8 @@ type output =
   | Rejected of Order_id.t * reject_reason
   | Fill of { maker : Order_id.t; taker : Order_id.t; price : Price.t; qty : Qty.t; auction : bool }
   | Cancelled of { id : Order_id.t; remaining : Qty.t; self_match : bool }
-  | Amended of { id : Order_id.t; side : Side.t; price : Price.t; qty : Qty.t }
+  | Ended_by_amend of { id : Order_id.t; remaining : Qty.t }
+  | Amended of { id : Order_id.t; side : Side.t; price : Price.t; qty : Qty.t; filled : int option }
   | Reduced of { id : Order_id.t; by : Qty.t; remaining : Qty.t }
   | Phase_changed of phase_name
   | Phase_change_rejected of { from : phase_name; target : phase_name }
@@ -138,6 +144,7 @@ type resting = {
   side : Side.t;
   price : Price.t;
   qty : Qty.t;
+  filled : int;
   post_only : bool;
 }
 

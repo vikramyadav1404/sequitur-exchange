@@ -5,9 +5,9 @@
 // that are finished only the numbers are there, as ranges, and not whose they were: the page never needs that, and it would be most of
 // the text. JSON:
 //   {"v":1,"after":N,"crc":"<of event N>","hash":"<state hash>","ids":[gap,count,gap,count,...],"names":[...],
-//    "Buy":[[price,id,qty,owner,filled,postOnly],...],"Sell":[...],"risk":...,"phase":...}
+//    "Buy":[[price,id,qty,owner,filled,postOnly],...],"Sell":[...],"risk":...,"phase":...,"filledCounts":true}
 // `ids`: so many numbers are not used, then so many are, and so on, from 1 on. `owner` is a place in `names`. Orders come best price first and
-// oldest first. `risk` and `phase` are as in the state hash.
+// oldest first. `risk` and `phase` are as in the state hash. `filledCounts` is only there if `filled` is in the state hash (D87).
 
 import { canonicalPhase, phaseFromCanonical } from "../auction/phase.js";
 import { OrderBook } from "../book/orderBook.js";
@@ -29,6 +29,7 @@ export type StateReply = {
   readonly Sell: readonly Order[];
   readonly risk: unknown;
   readonly phase: unknown;
+  readonly filledCounts?: true;
 };
 
 /** Stands for the owner of an order that is finished. No trader can have this name. */
@@ -56,7 +57,7 @@ export function encodeState(state: EngineState, crc: string, hash: string): Stat
     return list;
   };
   const [Buy, Sell] = [orders("Buy"), orders("Sell")];
-  return { v: 1, after: state.lastSeq, crc, hash, ids, names, Buy, Sell, risk: canonicalRisk(state.risk), phase: canonicalPhase(state.phase) };
+  return { v: 1, after: state.lastSeq, crc, hash, ids, names, Buy, Sell, risk: canonicalRisk(state.risk), phase: canonicalPhase(state.phase), ...(state.filledCounts === true ? { filledCounts: true } : {}) };
 }
 
 /** Build the state, and compute its hash. An error if it is not the one that the server says, or if this is no such text. */
@@ -88,7 +89,7 @@ export function decodeState(raw: unknown): Result<{ readonly state: EngineState;
     for (const side of SIDES) {
       for (const [price, orderId, qty, owner, filled, postOnly] of r[side]) book.restoreOrder(side, price, { orderId, qty, participant: r.names[owner] as ParticipantId, postOnly: postOnly === 1 }, filled);
     }
-    const state: EngineState = { book, lastSeq: r.after as SeqNo, risk: riskFromCanonical(r.risk), phase };
+    const state: EngineState = { book, lastSeq: r.after as SeqNo, risk: riskFromCanonical(r.risk), phase, filledCounts: r.filledCounts === true };
     if (stateHash(state) !== r.hash) return err("the server's state does not have the hash that the server says");
     return ok({ state, cursor: { after: r.after, crc: r.crc } });
   } catch (e) {

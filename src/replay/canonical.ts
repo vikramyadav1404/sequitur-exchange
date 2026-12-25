@@ -20,9 +20,9 @@ export function canonicalOutput(o: Output): Record<string, unknown> {
     case "Fill":
       return { type: o.type, makerId: o.makerId, takerId: o.takerId, price: o.price, qty: o.qty, ...(o.auction === true ? { auction: true } : {}) };
     case "Cancelled":
-      return { type: o.type, orderId: o.orderId, remainingQty: o.remainingQty, ...(o.selfMatch === true ? { selfMatch: true } : {}) };
+      return { type: o.type, orderId: o.orderId, remainingQty: o.remainingQty, ...(o.selfMatch === true ? { selfMatch: true } : {}), ...(o.byAmend === true ? { byAmend: true } : {}) };
     case "Amended":
-      return { type: o.type, orderId: o.orderId, side: o.side, price: o.price, qty: o.qty };
+      return { type: o.type, orderId: o.orderId, side: o.side, price: o.price, qty: o.qty, ...(o.filled === undefined ? {} : { filled: o.filled }) };
     case "Reduced":
       return { type: o.type, orderId: o.orderId, by: o.by, remainingQty: o.remainingQty };
     case "PhaseChanged":

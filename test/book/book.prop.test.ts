@@ -7,7 +7,7 @@ import { ReferenceBook } from "../../src/reference/referenceBook.js";
 import { renderBook } from "../../src/book/render.js";
 import { checkCommands, commandsArb, showCommand } from "../gen/commands.js";
 import { Ledger } from "../support/invariants.js";
-import { amend, buy, sell, withStp } from "../support/builders.js";
+import { amend, amendWhole, buy, sell, withStp } from "../support/builders.js";
 import type { Command } from "../../src/domain/types.js";
 
 describe("real book vs reference book (differential)", () => {
@@ -26,6 +26,8 @@ describe("real book vs reference book (differential)", () => {
         if (JSON.stringify(sa) !== JSON.stringify(sb)) {
           throw new Error(`snapshots differ at step ${i + 1}: ${showCommand(cmd)}\nreal:\n${renderBook(sa)}\nreference:\n${renderBook(sb)}`);
         }
+        const [fa, fb] = [real.filledList(), ref.filledList()].map((list) => JSON.stringify([...list].sort(([x], [y]) => x - y)));
+        if (fa !== fb) throw new Error(`what the orders have filled differs at step ${i + 1}: ${showCommand(cmd)}\nreal:      ${fa}\nreference: ${fb}`);
       });
     });
   });
@@ -55,6 +57,8 @@ describe("real book invariants", () => {
       [sell(1, 100, 2, "alice"), sell(2, 100, 3, "bob"), withStp(buy(3, 101, 5, "alice"), "DecrementAndCancel")], // taker reduced
       [buy(1, 100, 5), buy(2, 100, 5), amend(1, { qty: 2 }), amend(2, { qty: 9 }), amend(1, { price: 101 })], // amend in place and to the tail
       [sell(1, 101, 2), buy(2, 99, 5), amend(2, { price: 101 })], // amend that trades, then rests as PartiallyFilled
+      [buy(1, 100, 10), sell(2, 100, 4), amendWhole(1, 8), sell(3, 101, 2), amendWhole(1, 9, 101), sell(4, 101, 9)], // the whole order, before and after it trades as a taker
+      [buy(1, 100, 10), sell(2, 100, 4), buy(3, 100, 1), amendWhole(1, 4), sell(5, 100, 9)], // an amend that ends its order
     ];
     for (const cmds of sequences) {
       const book = new OrderBook();

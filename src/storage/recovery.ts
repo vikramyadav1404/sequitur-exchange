@@ -351,7 +351,7 @@ export class RulesWatch {
 
   see({ seq, command }: SequencedEvent): void {
     if (seq > 1 && command.type === "ConfigSet" && limitsPosition(command.config)) this.limitSince = Math.min(this.limitSince, seq);
-    this.lotsOf(seq, "qty" in command ? command.qty : "newQty" in command ? (command.newQty ?? 0) : 0);
+    this.lotsOf(seq, "qty" in command ? command.qty : command.type === "Amend" ? (command.newTotalQty ?? command.newQty ?? 0) : 0);
   }
 
   /** The same for an event that is no ConfigSet: only its lots count. */

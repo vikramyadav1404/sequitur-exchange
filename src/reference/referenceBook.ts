@@ -40,6 +40,7 @@ type Resting = {
   readonly side: Side;
   readonly price: Price;
   remaining: number; // > 0 while the order is in the array
+  filled: number; // all that it has traded so far
   readonly arrival: number; // smaller = arrived earlier
   readonly postOnly: true | undefined;
 };
@@ -95,7 +96,7 @@ export class ReferenceBook implements Book {
       return outputs;
     }
 
-    const { remaining } = this.match(taker, cmd.qty, outputs);
+    const { remaining, filled } = this.match(taker, cmd.qty, outputs);
     if (remaining > 0) {
       if (cmd.type === "NewLimit") {
         this.resting.push({
@@ -104,6 +105,7 @@ export class ReferenceBook implements Book {
           side: cmd.side,
           price: cmd.price,
           remaining,
+          filled,
           arrival: this.nextArrival++,
           postOnly: cmd.postOnly,
         });
@@ -170,18 +172,37 @@ export class ReferenceBook implements Book {
       remaining -= fillQty;
       filled += fillQty;
       maker.remaining -= fillQty;
+      maker.filled += fillQty;
       if (maker.remaining === 0) this.resting = this.resting.filter((o) => o !== maker);
     }
     return { remaining, filled };
+  }
+
+  /** D87: if the amend names the whole order, and that much is filled already, then the rest of the order is cancelled. */
+  private wantsNoMore(cmd: Amend, order: Resting): Output[] | undefined {
+    if (cmd.newTotalQty === undefined || cmd.newTotalQty > order.filled) return undefined;
+    this.resting = this.resting.filter((o) => o !== order);
+    return [{ type: "Cancelled", orderId: order.orderId, remainingQty: order.remaining as Qty, byAmend: true }];
+  }
+
+  /** The new quantity that should rest, and the answer. A whole order is what it has filled and what rests (D87). */
+  private changed(cmd: Amend, order: Resting, price: Price): { qty: number; amended: Output } {
+    if (cmd.newTotalQty === undefined) {
+      const qty = cmd.newQty ?? order.remaining;
+      return { qty, amended: { type: "Amended", orderId: order.orderId, side: order.side, price, qty: qty as Qty } };
+    }
+    const qty = cmd.newTotalQty - order.filled;
+    return { qty, amended: { type: "Amended", orderId: order.orderId, side: order.side, price, qty: qty as Qty, filled: order.filled } };
   }
 
   /** D29: same price and no more qty -> change in place; otherwise remove it and let it arrive again. */
   private amend(cmd: Amend): Output[] {
     const order = this.resting.find((o) => o.orderId === cmd.orderId);
     if (order === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const end = this.wantsNoMore(cmd, order);
+    if (end !== undefined) return end;
     const price = cmd.newPrice ?? order.price;
-    const qty = cmd.newQty ?? order.remaining;
-    const amended: Output = { type: "Amended", orderId: order.orderId, side: order.side, price, qty: qty as Qty };
+    const { qty, amended } = this.changed(cmd, order, price);
     if (price === order.price && qty <= order.remaining) {
       order.remaining = qty;
       return [amended];
@@ -195,9 +216,9 @@ export class ReferenceBook implements Book {
     this.resting = this.resting.filter((o) => o !== order);
     const outputs: Output[] = [amended];
     const t: Taker = { orderId: order.orderId, participant: order.participant, side: order.side, limit: price, stp: DEFAULT_STP };
-    const { remaining } = this.match(t, qty, outputs);
+    const { remaining, filled } = this.match(t, qty, outputs);
     if (remaining > 0) {
-      this.resting.push({ ...order, price, remaining, arrival: this.nextArrival++ });
+      this.resting.push({ ...order, price, remaining, filled: order.filled + filled, arrival: this.nextArrival++ });
     }
     return outputs;
   }
@@ -212,27 +233,30 @@ export class ReferenceBook implements Book {
 
   auctionRest(cmd: NewLimit): Output[] {
     if (!this.reserveId(cmd.orderId)) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.DuplicateOrderId }];
-    this.resting.push({ orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, price: cmd.price, remaining: cmd.qty, arrival: this.nextArrival++, postOnly: undefined });
+    this.resting.push({ orderId: cmd.orderId, participant: cmd.participant, side: cmd.side, price: cmd.price, remaining: cmd.qty, filled: 0, arrival: this.nextArrival++, postOnly: undefined });
     return [{ type: "Accepted", orderId: cmd.orderId }];
   }
 
   auctionAmend(cmd: Amend): Output[] {
     const order = this.resting.find((o) => o.orderId === cmd.orderId);
     if (order === undefined) return [{ type: "Rejected", orderId: cmd.orderId, reason: RejectReason.UnknownOrderId }];
+    const end = this.wantsNoMore(cmd, order);
+    if (end !== undefined) return end;
     const price = cmd.newPrice ?? order.price;
-    const qty = cmd.newQty ?? order.remaining;
+    const { qty, amended } = this.changed(cmd, order, price);
     if (price === order.price && qty <= order.remaining) order.remaining = qty;
     else {
       this.resting = this.resting.filter((o) => o !== order);
       this.resting.push({ ...order, price, remaining: qty, arrival: this.nextArrival++ });
     }
-    return [{ type: "Amended", orderId: cmd.orderId, side: order.side, price, qty: qty as Qty }];
+    return [amended];
   }
 
   auctionFill(id: OrderId, qty: number): void {
     const order = this.resting.find((o) => o.orderId === id);
     if (order === undefined) throw new Error(`auction fill of #${id}, which is not resting`);
     order.remaining -= qty;
+    order.filled += qty;
     if (order.remaining === 0) this.resting = this.resting.filter((o) => o !== order);
   }
 
@@ -254,6 +278,11 @@ export class ReferenceBook implements Book {
 
   snapshot(): BookSnapshot {
     return { bids: this.levels("Buy"), asks: this.levels("Sell") };
+  }
+
+  /** What every resting order has filled, if it has: the same list as in the real book. */
+  filledList(): [OrderId, number][] {
+    return this.resting.filter((o) => o.filled > 0).map((o): [OrderId, number] => [o.orderId, o.filled]).sort(([a], [b]) => a - b);
   }
 
   private levels(side: Side): LevelSnapshot[] {

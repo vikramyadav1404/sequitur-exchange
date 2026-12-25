@@ -2,7 +2,8 @@
 //
 // It sits in front of the order book, inside the engine step: the book never sees an order the gate
 // rejects, and the book has no risk logic. Checks, for new orders and amends:
-//   1. max order qty      - per participant (default limit, or an override for that participant)
+//   1. max order qty      - per participant (default limit, or an override for that participant); an amend that names the whole order
+//                           is measured by that, so an order can't get beyond the limit in several steps (D87)
 //   2. price collar       - a priced order must be within `collarTicks` of the last trade price
 //                           (no check before the first trade; market orders have no price to check)
 //   3. max abs position   - for a buy order:  position + open buy qty + this qty <= max
@@ -14,6 +15,7 @@
 
 import type { OrderBook } from "../book/orderBook.js";
 import {
+  leftAfter,
   RejectReason,
   type Amend,
   type NewOrder,
@@ -52,7 +54,8 @@ const NOBODY_WAITS: Waiting = () => [];
 type Request = {
   readonly participant: ParticipantId;
   readonly side: Side;
-  readonly qty: number;
+  readonly qty: number; // what would be open
+  readonly size: number; // what the max order qty is about
   readonly price: Price | undefined; // undefined: a market order, or an amend that keeps its price
   readonly except: number | undefined; // an amended order: its own open lots are replaced, not added
 };
@@ -60,10 +63,18 @@ type Request = {
 /** Undefined for an amend of an order that is not resting: the book refuses it as unknown. */
 function requestOf(cmd: NewOrder | Amend, book: OrderBook): Request | undefined {
   if (cmd.type !== "Amend") {
-    return { participant: cmd.participant, side: cmd.side, qty: cmd.qty, price: cmd.type === "NewMarket" ? undefined : cmd.price, except: undefined };
+    return { participant: cmd.participant, side: cmd.side, qty: cmd.qty, size: cmd.qty, price: cmd.type === "NewMarket" ? undefined : cmd.price, except: undefined };
   }
   const o = book.restingOrder(cmd.orderId);
-  return o && { participant: o.participant, side: o.side, qty: cmd.newQty ?? o.qty, price: cmd.newPrice, except: cmd.orderId };
+  if (o === undefined) return undefined;
+  const qty = leftAfter(cmd, o.qty, book.filledOf(cmd.orderId));
+  return { participant: o.participant, side: o.side, qty, size: cmd.newTotalQty ?? qty, price: cmd.newPrice, except: cmd.orderId };
+}
+
+/** Has the order filled all that this amend asks for? Then the amend is a cancel, and those are never refused because of a limit (D32, D87). */
+export function endsOrder(cmd: Amend, book: OrderBook): boolean {
+  const r = requestOf(cmd, book);
+  return r !== undefined && r.qty <= 0;
 }
 
 /**
@@ -93,9 +104,9 @@ function isFar(max: number, risk: RiskState, r: Request, book: OrderBook, waitin
 /** Returns the reject reason, or undefined if the order may go to the book. */
 export function checkOrder(risk: RiskState, cmd: NewOrder | Amend, book: OrderBook, waiting = NOBODY_WAITS): RejectReason | undefined {
   const r = requestOf(cmd, book);
-  if (r === undefined) return undefined;
+  if (r === undefined || r.qty <= 0) return undefined; // unknown, or nothing would be left that could trade
   const limits = limitsFor(risk.config, r.participant);
-  if (limits.maxOrderQty !== undefined && r.qty > limits.maxOrderQty) return RejectReason.RiskMaxOrderQty;
+  if (limits.maxOrderQty !== undefined && r.size > limits.maxOrderQty) return RejectReason.RiskMaxOrderQty;
 
   const collar = risk.config.collarTicks;
   if (collar !== undefined && r.price !== undefined && risk.lastTradePrice !== undefined) {

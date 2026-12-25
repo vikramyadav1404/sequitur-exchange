@@ -7,7 +7,7 @@ import { bandFor, closeAtFor, initialPhase, phaseName, transitionAllowed, type A
 import { uncross, type AuctionOrder, type UncrossResult } from "../auction/uncross.js";
 import type { LevelStructure } from "../book/levelIndex.js";
 import { OrderBook } from "../book/orderBook.js";
-import { afterOutputs, checkOrder, copyOf, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
+import { afterOutputs, checkOrder, copyOf, endsOrder, hasNoLimit, initialRisk, wasRefusedBefore, type RiskState, type Waiting } from "../risk/riskGate.js";
 import {
   assertNever,
   RejectReason,
@@ -30,6 +30,11 @@ export type EngineState = {
   readonly lastSeq: SeqNo; // 0 = nothing processed yet
   readonly risk: RiskState; // pre-trade risk config, positions and last trade price (D32); positions change in place like the book (D79)
   readonly phase: TradingPhase; // D42; never mutated (replaced)
+  /**
+   * Has an order been amended by its whole quantity (D87)? Then what the orders have filled decides about later events, so from there on
+   * it is in the state hash. Before, it decides about nothing, and all logs that are older than this rule keep their hashes.
+   */
+  readonly filledCounts?: boolean;
 };
 
 export type StepResult = { readonly state: EngineState; readonly outputs: Output[] };
@@ -47,7 +52,7 @@ export class SequenceError extends Error {
 
 /** `levels` picks the book's price-level structure (D45); results are identical for every choice. */
 export function initialState(levels: LevelStructure = { kind: "sorted" }): EngineState {
-  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase() };
+  return { book: new OrderBook(levels), lastSeq: 0 as SeqNo, risk: initialRisk(), phase: initialPhase(), filledCounts: false };
 }
 
 /**
@@ -96,8 +101,13 @@ export function stepInPlace(state: EngineState, event: SequencedEvent): StepResu
     default:
       return assertNever(cmd);
   }
-  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase }, outputs: m.outputs };
+  // A command that is refused changes nothing, so it does not change this either.
+  const filledCounts = state.filledCounts === true || (namesWhole(cmd) && m.outputs.at(-1)?.type !== "Rejected");
+  return { state: { book: m.book, lastSeq: next.value, risk: m.risk, phase: m.phase, filledCounts }, outputs: m.outputs };
 }
+
+/** Is this an amend that names the whole order? Only this version and later ones know it. */
+const namesWhole = (cmd: SequencedEvent["command"]): boolean => cmd.type === "Amend" && cmd.newTotalQty !== undefined;
 
 type Mutable = { book: OrderBook; risk: RiskState; phase: TradingPhase; outputs: Output[] };
 
@@ -153,7 +163,7 @@ const waitingIn = (phase: TradingPhase): Waiting => (who, side) =>
  */
 export function stepAndCompare(state: EngineState, event: SequencedEvent): StepResult & { readonly decidedAnew: boolean } {
   const { command } = event;
-  if (!("orderId" in command) || command.type === "Cancel") return { ...stepInPlace(state, event), decidedAnew: false };
+  if (!("orderId" in command) || command.type === "Cancel" || namesWhole(command)) return { ...stepInPlace(state, event), decidedAnew: false };
   const acceptedNow = wasRefusedBefore(state.risk, command, state.book, waitingIn(state.phase));
   const unlimited = hasNoLimit(state.risk, command, state.book);
   const r = stepInPlace(state, event);
@@ -185,7 +195,7 @@ function auctionCommand(m: Mutable, phase: Extract<TradingPhase, { kind: "Closin
     }
     case "Amend": {
       if (!input) return reject(m, cmd.orderId, RejectReason.WrongPhase);
-      if (cmd.newPrice !== undefined && (cmd.newPrice < lo || cmd.newPrice > hi)) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
+      if (cmd.newPrice !== undefined && (cmd.newPrice < lo || cmd.newPrice > hi) && !endsOrder(cmd, m.book)) return reject(m, cmd.orderId, RejectReason.OutsideAuctionLimit);
       const reason = checkOrder(m.risk, cmd, m.book, waiting);
       if (reason !== undefined) return reject(m, cmd.orderId, reason);
       emit(m, m.book.auctionAmend(cmd)); // at-auction orders are not in the book: "unknown orderId"

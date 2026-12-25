@@ -32,10 +32,12 @@ let show_new (o : new_order) =
   in
   sprintf "%s%s #%d %d%s%s%s" before (lower o.side) (id o.id) (qty o.qty) at who stp
 
+let show_amount = function Whole q -> sprintf " whole=%d" (qty q) | Left q -> sprintf " qty=%d" (qty q)
+
 let show_change = function
   | New_price p -> sprintf " price=%d" (price p)
-  | New_qty q -> sprintf " qty=%d" (qty q)
-  | New_price_and_qty (p, q) -> sprintf " price=%d qty=%d" (price p) (qty q)
+  | New_qty amount -> show_amount amount
+  | New_price_and_qty (p, amount) -> sprintf " price=%d%s" (price p) (show_amount amount)
 
 let show_config (config : risk_config) =
   let field name = Option.map (sprintf "\"%s\":%d" name) in
@@ -78,7 +80,10 @@ let show_output = function
       sprintf "Fill #%d <- #%d %d@%d" (id maker) (id taker) (qty q) (price p)
   | Cancelled { id = i; remaining; self_match } ->
       sprintf "Cancelled #%d (%d left)%s" (id i) (qty remaining) (if self_match then " [self-match]" else "")
-  | Amended { id = i; side = _; price = p; qty = q } -> sprintf "Amended #%d -> %d@%d" (id i) (qty q) (price p)
+  | Ended_by_amend { id = i; remaining } -> sprintf "Cancelled #%d (%d left) [by its amend]" (id i) (qty remaining)
+  | Amended { id = i; side = _; price = p; qty = q; filled } ->
+      let before = Option.fold filled ~none:"" ~some:(sprintf ", %d filled before") in
+      sprintf "Amended #%d -> %d@%d%s" (id i) (qty q) (price p) before
   | Reduced { id = i; by; remaining } ->
       sprintf "Reduced #%d by %d (%d left) [self-match]" (id i) (qty by) (qty remaining)
   | Phase_changed name -> sprintf "Phase -> %s" (Canonical.phase_name name)

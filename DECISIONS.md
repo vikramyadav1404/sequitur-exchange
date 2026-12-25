@@ -209,7 +209,8 @@ any other value, and the field in v1 records or on other commands.
 `Amend { orderId, newPrice?, newQty? }` changes a resting order (at least one field).
 - `newQty` is the new **remaining** qty and must be > 0 (to remove an order, Cancel it). Defining it as
   "remaining" avoids a race with fills: the sender says what should be left, not a total that may
-  already be partly filled.
+  already be partly filled. (It is the other way round. D87 has another field in its place, and only
+  older logs still have this one.)
 - Same price and `newQty <= remaining`: changed in place, **keeps its queue place** (nobody behind it
   is hurt). A price change or a qty increase: it **loses priority** and arrives again at the tail of
   its (new) level - otherwise a trader could jump the queue by growing an old order.
@@ -654,7 +655,8 @@ command that comes twice is recognised, also after a restart.
 - **The ref is looked up before anything can refuse**, also before the limit on commands per second. A trader must not be told
   "refused" about an order that is in the market.
 - **Cancel and Amend can have a ref, too.** The new quantity of an Amend is what is left after it (D29). Sent twice, with a
-  partial fill in between, it would bring lots back that are already traded.
+  partial fill in between, it would bring lots back that are already traded. (With D87 it does not. The ref is still needed: an old amend that
+  comes again after a newer one would undo that.)
 - **A number for every command, not a counter for every trader.** With a counter the server would only have to remember the
   highest number of each trader. But a trader can have two windows open, and both would count on from the same number.
 - **Refs are kept as long as the log**, because they are in it. The memory for them grows with the log, like the rest of
@@ -1223,3 +1225,59 @@ The machines decide together what is confirmed, so nobody else may take part. TL
 - **A machine that differs is not repaired.** It stops, because nobody knows why it differs.
 - **A damaged journal is never cut** where something was complete: the machine may have promised it. Cutting there is how other systems have lost confirmed data
   (Alagappan and others, 2018). Only a write that a crash has cut short is dropped, and nobody was told of that.
+
+## D87 - An amend names the whole order (changes D29, extends D23, D32 and D44)
+D29 said that the quantity of an amend is what should be left, and that this "avoids a race with fills". It is the other way round. An order can fill after its sender
+has looked at it and before his amend arrives. He then has these fills and gets the quantity that he asked for on top of them (BUG_DIARY B46).
+
+An order for 10. Its sender wants 8 in the end, and while his amend is on its way 5 are filled:
+
+| The amend says | Left after it | In the end he has |
+|---|---|---|
+| 8 should be left (D29) | 8 | 13, more than he has ever asked for |
+| the whole order is 8 | 3 | 8, also if the amend comes first, or between two fills |
+
+- **`newTotalQty` is the whole order**: what it has filled and what is left of it. So what is left after the amend is `newTotalQty` minus what is filled when it arrives. For every open
+  order the whole is what is filled and what is left, as `OrderQty = CumQty + LeavesQty` in FIX. The answer says both: `Amended { ..., qty, filled }`.
+- **As much as is filled, or less.** A trade stands. But its sender does not want more, so the rest is cancelled: `Cancelled { ..., byAmend: true }`. It is a cancel, and those are never refused
+  because of a limit (D32). So neither the risk gate nor the band of the auction is asked, and a new price does not matter. Only the phase can refuse it: where no amend is accepted, this one
+  is not, either.
+- **A finished order stays finished**: `Rejected "unknown orderId"`, also if the amend asks for more than the order had.
+- **The place in the queue** is decided as in D29, by what is left: with the same price and not more left than before the order keeps it.
+- **An amend with only a new price** is what it was before. The order stays as large as it is.
+- **The largest quantity of an order** (D32) is about the whole order, else one could get beyond it in steps: 9 of 10 filled, and then 10 more. The position limit is about what is left.
+- **Self-match prevention** can take lots off an order (`DecrementAndCancel`, D30). They are not filled, so the order itself gets smaller. An amend that is on its way at that moment
+  can bring them back, up to the quantity that it names. Never more.
+- **The same amend twice** changes nothing the second time, whatever has been filled between them.
+
+**Old logs mean what they always meant.** Which of the two a number is, is said by the name of its field, in every record. `newQty` stays what it was in both engines and in the reader of the log.
+No log is changed, no record gets another meaning, and all saved hashes and checkpoints stay as they are. But nobody can send it any more: the server refuses it and says
+what to send instead. (A request whose ref is in the log already is answered as before, whatever field it has.) An older version refuses a log with the new field and changes nothing (D59).
+
+**The state hash** (format v5). What the orders have filled now decides about later events. Two states that differ only in that could go on differently, so it has to be in the hash:
+`"filled":[[id,lots],...]` at the end. It gets there with the first amend by a whole quantity that is not refused. Before that it decides about nothing, so the text is the one of format v4, and no
+file with checkpoints has to be renamed (D23). Snapshots have had these numbers from the beginning.
+
+**What is filled is counted up to 2^53 - 1** and no further. Only amends of older logs can bring an order there, again and again. No amend can ask for more than that, so nothing depends on it.
+
+**The page** asks for the whole quantity and says how much of it is filled. It sends only what is different from what the form showed when it was opened. It used to compare with the order as
+it was by then: whoever changed only the price sent the old quantity as well, if something had been filled in the meantime.
+
+How others do it:
+
+| | The quantity of a change | As much as is filled, or less | A finished order |
+|---|---|---|---|
+| [FIX](https://www.onixs.biz/fix-dictionary/4.4/msgtype_g_71.html) | the whole order, with what is executed | [the order ends](https://www.onixs.biz/fix-dictionary/5.0.sp2.ep299/msgtype_8_8.html) | opened again only if both sides have agreed on that |
+| [Nasdaq OUCH 5.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH5.0.pdf) | the whole order, with what is executed and what self-match prevention took off | not said | the change is ignored |
+| [CME iLink](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457574507/iLink+Order+Cancel-Replace+and+In-Flight+Mitigation) | the whole order with "in-flight mitigation", and [what should be open](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457607622) without it | [the order ends](https://cmegroupclientsite.atlassian.net/wiki/x/AYA3HQ) | [refused](https://www.cmegroup.com/tools-information/webhelp/acp-ebs-oe/Content/082.html) |
+
+| Rejected | Why |
+|---|---|
+| The page works out what should be left | when the amend arrives, the page can't know what is filled by then |
+| The amend also says what its sender believes to be filled, and is refused if that is wrong | nothing goes wrong, but it is refused exactly when the market is quick, and he has to try again while his order fills |
+| "2 more", "2 less" | sent twice it counts twice |
+| Another meaning for `newQty` | every old log would silently get another history |
+| A switch in the log: "from here on the quantity is the whole order" | then a record can't be read without all the ones before it |
+| Both fields for everybody, as a choice | one of them is the mistake |
+| Refuse an amend to less than is filled | then the order stays open and goes on filling, though its sender has just asked for less |
+| Lots that self-match prevention took off count as filled, as in OUCH 5.0 | then the whole order is not what is filled and what is left any more, and one more number has to be kept for every order |

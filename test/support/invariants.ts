@@ -30,15 +30,25 @@ export class Ledger {
   private readonly neverRests = new Set<OrderId>(); // market + IOC ids
   private readonly creator = new Map<OrderId, ParticipantId>(); // participant of the command that created the order
   private readonly postOnlyIds = new Set<OrderId>(); // accepted post-only orders
+  /**
+   * How large each order is as a whole, as its sender knows it: the quantity that it was sent with, or the one that the last amend named (D87).
+   * An older amend (D29) names what should be left, so that is added to what was filled. DecrementAndCancel makes the order itself smaller.
+   */
+  private readonly whole = new Map<OrderId, number>();
 
   record(cmd: Command, outputs: readonly Output[], before: BookSnapshot): void {
     this.step++;
     if (cmd.type !== "Cancel" && cmd.type !== "Amend" && outputs[0]?.type === "Accepted") {
       this.submitted.set(cmd.orderId, cmd.qty);
+      this.whole.set(cmd.orderId, cmd.qty);
       this.arrival.set(cmd.orderId, this.step);
       this.creator.set(cmd.orderId, cmd.participant);
       if (cmd.type === "NewLimit" && cmd.postOnly === true) this.postOnlyIds.add(cmd.orderId);
       if (cmd.type !== "NewLimit") this.neverRests.add(cmd.orderId);
+    }
+    if (cmd.type === "Amend" && outputs[0]?.type === "Amended") {
+      const now = cmd.newTotalQty ?? (cmd.newQty === undefined ? undefined : (this.filled.get(cmd.orderId) ?? 0) + cmd.newQty);
+      if (now !== undefined) this.whole.set(cmd.orderId, now);
     }
     for (const o of outputs) {
       if (o.type === "Fill") {
@@ -48,6 +58,7 @@ export class Ledger {
         add(this.cancelled, o.orderId, o.remainingQty);
       } else if (o.type === "Reduced") {
         add(this.reduced, o.orderId, o.by);
+        add(this.whole, o.orderId, -o.by);
       } else if (o.type === "Amended") {
         const was = places(before).get(o.orderId);
         add(this.amendDelta, o.orderId, o.qty - (was?.qty ?? 0));
@@ -77,6 +88,17 @@ export class Ledger {
       }
     }
     const amended = outputs[0]?.type === "Amended" ? outputs[0] : undefined;
+    // --- an amend by the whole quantity: what is left is the rest of it, and if there is no rest, the order ends (D87) ---
+    if (cmd.type === "Amend" && cmd.newTotalQty !== undefined && places(before).has(cmd.orderId)) {
+      const taken = fills.reduce((sum, f) => sum + (f.takerId === cmd.orderId ? f.qty : 0), 0);
+      const filled = (this.filled.get(cmd.orderId) ?? 0) - taken; // before this amend
+      const ended = outputs[0]?.type === "Cancelled" && outputs[0].byAmend === true;
+      if (ended !== cmd.newTotalQty <= filled) problems.push(`amend of #${cmd.orderId} to ${cmd.newTotalQty} in all, with ${filled} filled, ${ended ? "ended" : "did not end"} the order`);
+      if (ended && (outputs.length !== 1 || places(after).has(cmd.orderId))) problems.push(`#${cmd.orderId} was ended by its amend, but something else happened as well`);
+      if (amended !== undefined && (amended.filled !== filled || amended.filled + amended.qty !== cmd.newTotalQty)) {
+        problems.push(`amend of #${cmd.orderId} to ${cmd.newTotalQty} in all says ${amended.filled} filled and ${amended.qty} left, but ${filled} were filled`);
+      }
+    }
     if (cmd.type === "Amend" && amended !== undefined) {
       const was = places(before).get(cmd.orderId);
       const now = places(after).get(cmd.orderId);
@@ -140,6 +162,14 @@ export class Ledger {
       if (total !== f + r + c + d) {
         problems.push(`qty not conserved for #${id}: submitted ${sub} + amended ${total - sub} != filled ${f} + resting ${r} + cancelled ${c} + reduced ${d}`);
       }
+    }
+
+    // --- the whole order = filled + left, and nobody ever gets more than the whole order (D87) ---
+    for (const [id, whole] of this.whole) {
+      const filled = this.filled.get(id) ?? 0;
+      const left = resting.get(id);
+      if (left !== undefined && filled + left !== whole) problems.push(`#${id} is ${whole} lots as a whole, but ${filled} are filled and ${left} left`);
+      if (filled > whole) problems.push(`#${id} has traded ${filled} lots, more than the ${whole} that its sender wants`);
     }
 
     // --- internal structure ---

@@ -71,7 +71,11 @@ export class CommandSource {
   /** Where the market should be by now. Only a guide: a crash can lose a phase change, then some changes are refused. */
   private phase: PhaseName = "Continuous";
 
-  constructor(private readonly rand: Rand) {}
+  /** `whole`: every second order is amended by its whole quantity (D87), and the others as in older logs. Without it the commands are the same as ever. */
+  constructor(
+    private readonly rand: Rand,
+    private readonly whole = false,
+  ) {}
 
   next(): EngineCommand {
     const kind = this.rand.chance(MOVE_ON[this.phase]) ? "phase" : this.rand.weighted(KINDS);
@@ -94,12 +98,12 @@ export class CommandSource {
         return { type: "Cancel", orderId: this.earlierId() };
       case "amend": {
         const what = this.rand.pick(["price", "qty", "both"] as const);
-        return {
-          type: "Amend",
-          orderId: this.earlierId(),
-          ...(what === "qty" ? {} : { newPrice: px() }),
-          ...(what === "price" ? {} : { newQty: lots(10) }),
-        };
+        const id = this.earlierId();
+        const change = { type: "Amend" as const, orderId: id, ...(what === "qty" ? {} : { newPrice: px() }) };
+        if (what === "price") return change;
+        const n = lots(10);
+        if (!this.whole || id % 2 !== 0) return { ...change, newQty: n };
+        return { ...change, newTotalQty: id % 4 === 0 ? n : valid(qty(Math.ceil(n / 4))) }; // small ones: some orders have filled that much already
       }
       case "config":
         return { type: "ConfigSet", config: this.config() };

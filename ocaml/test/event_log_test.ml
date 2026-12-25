@@ -62,6 +62,10 @@ let%expect_test "every command" =
       {|{"type":"NewFOK","orderId":1,"participant":"P1","side":"Sell","price":100,"qty":5}|};
       {|{"type":"Amend","orderId":1,"newPrice":101}|};
       {|{"type":"Amend","orderId":1,"newPrice":101,"newQty":2}|};
+      {|{"type":"Amend","orderId":1,"newPrice":101,"newTotalQty":10}|};
+      {|{"type":"Amend","orderId":1,"newTotalQty":10}|};
+      {|{"type":"Amend","orderId":1,"newTotalQty":10,"newQty":2}|};
+      {|{"type":"Amend","orderId":1,"newTotalQty":0}|};
       {|{"type":"Amend","orderId":1}|};
       {|{"type":"ConfigSet","config":{"collarTicks":5,"overrides":[{"participant":"bob","maxOrderQty":3}]}}|};
       {|{"type":"ConfigSet","config":{"overrides":[{"participant":"bob"},{"participant":"bob"}]}}|};
@@ -84,7 +88,11 @@ let%expect_test "every command" =
     1: fok sell #1 5@100 [P1]
     1: amend #1 price=101
     1: amend #1 price=101 qty=2
-    refused: an Amend needs newPrice or newQty
+    1: amend #1 price=101 whole=10
+    1: amend #1 whole=10
+    refused: an Amend has newTotalQty or newQty, not both
+    refused: wrong value for newTotalQty
+    refused: an Amend needs newPrice or newTotalQty
     1: config {"collarTicks":5,"overrides":[{"participant":"bob","maxOrderQty":3}]}
     refused: a participant is listed twice
     1: phase AuctionInput ref=100 band=1%

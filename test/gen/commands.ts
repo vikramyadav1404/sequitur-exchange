@@ -18,6 +18,7 @@ type Op =
   | { readonly k: "fok"; readonly w: number; readonly s: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "postOnly"; readonly w: number; readonly side: Side; readonly px: number; readonly q: number }
   | { readonly k: "amend"; readonly pick: number; readonly px: number | null; readonly q: number | null } // amend an earlier id
+  | { readonly k: "amendWhole"; readonly pick: number; readonly px: number | null; readonly q: number } // by the whole quantity (D87)
   | { readonly k: "amendUnknown"; readonly q: number }
   | { readonly k: "cancel"; readonly pick: number } // cancel one of the earlier ids
   | { readonly k: "cancelUnknown" } // cancel an id that was never used
@@ -62,6 +63,8 @@ const opArb = (opts: GenOptions): fc.Arbitrary<Op> => {
     weighted.push(
       { weight: 3, arbitrary: fc.record({ k: fc.constant("amend" as const), pick }).chain((a) => change.map((c) => ({ ...a, ...c }))) },
       { weight: 1, arbitrary: fc.record({ k: fc.constant("amendUnknown" as const), q }) },
+      // Up to twice the largest order: some name less than what is filled, and some much more than there was.
+      { weight: 4, arbitrary: fc.record({ k: fc.constant("amendWhole" as const), pick, px: fc.option(px, { nil: null }), q: fc.integer({ min: 1, max: 20 }) }) },
     );
   }
   return fc.oneof(...weighted);
@@ -106,6 +109,10 @@ export function toCommands(ops: readonly Op[], participants = 2): Command[] {
           ...(op.px === null ? {} : { newPrice: must(price(op.px)) }),
           ...(op.q === null ? {} : { newQty: must(qty(op.q)) }),
         };
+      }
+      case "amendWhole": {
+        const target = issued.length === 0 ? UNKNOWN : (issued[op.pick % issued.length] as number);
+        return { type: "Amend", orderId: id(target), ...(op.px === null ? {} : { newPrice: must(price(op.px)) }), newTotalQty: must(qty(op.q)) };
       }
       case "amendUnknown":
         return { type: "Amend", orderId: id(UNKNOWN), newQty: must(qty(op.q)) };
@@ -171,7 +178,7 @@ function showBase(c: Command): string {
     case "Cancel":
       return `cancel(#${c.orderId})`;
     case "Amend":
-      return `amend(#${c.orderId}, price=${c.newPrice ?? "-"}, qty=${c.newQty ?? "-"})`;
+      return `amend(#${c.orderId}, price=${c.newPrice ?? "-"}, ${c.newTotalQty === undefined ? `qty=${c.newQty ?? "-"}` : `whole=${c.newTotalQty}`})`;
   }
 }
 

@@ -7,7 +7,8 @@ import { createEmptyLog, FileLogWriter, MemoryLogWriter, parseLog } from "../../
 import { canonicalState, CheckpointTracker, firstMismatch, replay, replayEvents, stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { checkCommands, commandsArb } from "../gen/commands.js";
-import { buy, sell } from "../support/builders.js";
+import { amend, amendWhole, buy, sell } from "../support/builders.js";
+import type { Command } from "../../src/domain/types.js";
 
 const dir = mkdtempSync(join(tmpdir(), "seq-replay-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -52,6 +53,24 @@ describe("state hash", () => {
     const live = new LiveExchange(new FakeClock(), new MemoryLogWriter());
     for (const c of [buy(1, 100, 5), buy(2, 100, 1), sell(3, 101, 2), sell(4, 100, 2)]) live.submit(c);
     expect(canonicalState(live.current())).toMatchInlineSnapshot(`"{"lastSeq":4,"bids":[[100,[[1,3,"P1"],[2,1,"P1"]]]],"asks":[[101,[[3,2,"P2"]]]],"usedIds":[1,2,3,4],"risk":{"config":[null,null,null,[]],"positions":[["P1",2],["P2",-2]],"lastTradePrice":100},"phase":["Continuous"]}"`);
+  });
+
+  it("has what the orders have filled from the first amend by a whole quantity on, and not before, so older logs keep their hashes (D87)", () => {
+    const market = (...more: Command[]) => {
+      const live = new LiveExchange(new FakeClock(), new MemoryLogWriter());
+      for (const c of [sell(1, 101, 9), sell(2, 102, 5), buy(3, 101, 4), buy(4, 99, 5), buy(5, 100, 5), sell(6, 100, 2), ...more]) live.submit(c);
+      return live.current();
+    };
+    const book = `"bids":[[100,[[5,3,"P1"]]],[99,[[4,5,"P1"]]]],"asks":[[101,[[1,5,"P2"]]],[102,[[2,5,"P2"]]]],"usedIds":[1,2,3,4,5,6],"risk":{"config":[null,null,null,[]],"positions":[["P1",6],["P2",-6]],"lastTradePrice":100},"phase":["Continuous"]`;
+    // Orders 1 and 5 are partly filled. An older amend, a new price, and an amend by a whole quantity that is refused do not bring that into the text.
+    expect(canonicalState(market())).toBe(`{"lastSeq":6,${book}}`);
+    expect(canonicalState(market(amend(4, { qty: 5 }), amend(5, { price: 100 })))).toBe(`{"lastSeq":8,${book}}`);
+    expect(canonicalState(market(amendWhole(6, 9)))).toBe(`{"lastSeq":7,${book}}`);
+    // One that is accepted does, for all orders, in the order of the book; and it stays so.
+    expect(canonicalState(market(amendWhole(4, 5)))).toBe(`{"lastSeq":7,${book},"filled":[[5,2],[1,4]]}`);
+    expect(canonicalState(market(amendWhole(4, 5), amend(4, { qty: 5 })))).toBe(`{"lastSeq":8,${book},"filled":[[5,2],[1,4]]}`);
+    // An amend that ends its order is no refusal.
+    expect(canonicalState(market(amendWhole(5, 1), amendWhole(1, 4)))).toContain(`"phase":["Continuous"],"filled":[]}`);
   });
 
   it("changes when anything in the state changes", () => {

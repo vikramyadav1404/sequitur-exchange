@@ -88,12 +88,15 @@ the replay property test (and the purity scan) would fail.
 
 ## 3. Replay and hashing
 
-- Canonical state (hash format v4, D44):
+- Canonical state (hash format v5, D87):
   `{"lastSeq":N,"bids":[[price,[[id,qty,participant],...]],...],"asks":[...],"usedIds":[...],"risk":{...},"phase":[...]}`
   - arrays only, fixed key order, bids/asks best -> worst, orders FIFO, used ids sorted, a resting
-  post-only order marked. The exact form is the contract comment at the top of `src/replay/replay.ts`.
+  post-only order marked. From the first amend on that names a whole order there is also `"filled":[[id,lots],...]`:
+  then what an order has filled decides about later events. Without such an amend the text is the one of format v4.
+  The exact form is the contract comment at the top of `src/replay/replay.ts`.
   Each time state was added (participant v2 D23, risk v3 D34, phase v4 D44) the old checkpoint file
-  was kept as `examples/sample.checkpoints.vN.ndjson` and the current one regenerated with the CLI.
+  was kept as `examples/sample.checkpoints.vN.ndjson` and the current one regenerated with the CLI. Format v5
+  changed no hash of an older log, so there was nothing to keep.
 - What is not state, so not hashed: the log format version, the durability policy, the price-level
   structure (sorted array or tick ladder), timestamps.
 - `stateHash = SHA-256(canonical)` (hex), via `node:crypto`.
@@ -141,7 +144,8 @@ the replay property test (and the purity scan) would fail.
 The book itself knows nothing about risk or phases (a test checks `src/book` and `src/reference`
 never mention the risk gate). Order-level rules live in the book: FOK checks before changing
 anything (D27); post-only rejects instead of crossing (D28); amend keeps the queue place only for
-the same price and less quantity (D29); self-match prevention by participant, four modes (D30).
+the same price and not more left (D29), and its quantity is the whole order with what it has filled
+(D87); self-match prevention by participant, four modes (D30).
 
 ## 6. Closing auction
 

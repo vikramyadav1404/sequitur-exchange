@@ -138,17 +138,18 @@ export type NewFOK = {
 };
 
 /**
- * Change a resting limit order (D29). At least one of the two fields is present.
- * `newQty` is the new REMAINING qty (> 0). Price unchanged and qty not increased: keeps its queue place.
- * Anything else: it leaves its place and arrives again at the tail of its (new) price level,
- * trading first as a taker if the new price crosses. The order keeps its orderId.
+ * Change a resting limit order. A new price, a new quantity, or both.
+ * `newTotalQty` is the WHOLE order: what it has filled already and what is left of it (D87). A fill that comes before the amend leaves
+ * less, so the order never trades more than its sender has asked for. If it has filled that much already, the rest is cancelled.
+ * `newQty` is what should be LEFT (D29). Only older logs have it. It means there what it always meant, but nobody can send it any more.
+ * Price unchanged and not more left than before: it keeps its queue place. Anything else: it leaves its place and arrives again at the
+ * tail of its (new) price level, trading first as a taker if the new price crosses. The order keeps its orderId.
  */
 export type Amend = {
   readonly type: "Amend";
   readonly orderId: OrderId;
   readonly newPrice?: Price;
-  readonly newQty?: Qty;
-};
+} & ({ readonly newTotalQty?: Qty; readonly newQty?: never } | { readonly newQty?: Qty; readonly newTotalQty?: never });
 
 /** Commands the order book handles. */
 export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel | Amend;
@@ -157,7 +158,7 @@ export type Command = NewLimit | NewMarket | NewIOC | NewFOK | Cancel | Amend;
 
 /** Limits that apply to one participant. Absent = no limit. */
 export type RiskLimits = {
-  readonly maxOrderQty?: number; // > 0: largest qty one new order (or amend) may have
+  readonly maxOrderQty?: number; // > 0: largest qty one new order (or amend) may have; for `newTotalQty` it is the whole order
   readonly maxAbsPosition?: number; // > 0: |position| may never exceed this, counting open orders as if they filled
 };
 
@@ -235,6 +236,8 @@ export type Cancelled = {
   readonly remainingQty: Qty;
   /** Set when self-match prevention cancelled it (D30). */
   readonly selfMatch?: true;
+  /** Set when an amend ended the order, because it had filled all that the amend asks for (D87). */
+  readonly byAmend?: true;
 };
 
 /** A successful Amend: the order's side, new price and new remaining qty, before any matching (D29). */
@@ -244,6 +247,8 @@ export type Amended = {
   readonly side: Side;
   readonly price: Price;
   readonly qty: Qty;
+  /** Only if the amend names the whole order (D87): what it has filled before. The whole order is `filled` and `qty` together. */
+  readonly filled?: number;
 };
 
 /** DecrementAndCancel self-match prevention took `by` lots off an order that stays alive (D30). */
@@ -276,6 +281,13 @@ export type SequencedEvent = {
 // ---------- Small pure helpers ----------
 
 export const opposite = (side: Side): Side => (side === "Buy" ? "Sell" : "Buy");
+
+/**
+ * What is left of an order after an amend, if it has `left` lots now and `filled` before. Not above 0: it has filled all that the amend
+ * asks for, so it ends (D87).
+ */
+export const leftAfter = (cmd: Amend, left: number, filled: number): number =>
+  cmd.newTotalQty === undefined ? (cmd.newQty ?? left) : cmd.newTotalQty - filled;
 
 /**
  * Can a taker on `takerSide` with limit `limit` trade against a maker at `makerPrice`?

@@ -10,7 +10,7 @@ import { firstMismatch, replay, type Checkpoint } from "../../src/replay/replay.
 import { FakeClock, Sequencer } from "../../src/sequencer/sequencer.js";
 import { MemoryLogWriter } from "../../src/log/eventLog.js";
 import { checkCommands, commandsArb, engineCommandsArb } from "../gen/commands.js";
-import { amend, buy, cancel, fokSell, marketSell, must, postBuy, who, withStp } from "../support/builders.js";
+import { amend, amendWhole, buy, cancel, fokSell, marketSell, must, postBuy, who, withStp } from "../support/builders.js";
 import { ref, type EngineCommand } from "../../src/domain/types.js";
 
 const readCheckpoints = (path: string): Checkpoint[] =>
@@ -153,6 +153,33 @@ describe("Amend and stp in the log (D29, D30)", () => {
     expect(back.ok && back.value.map((e) => e.command)).toEqual(cmds);
   });
 
+  it("an Amend that names the whole order has a field of its own, so every record says itself what its number means (D87)", () => {
+    const cmds = [amendWhole(1, 10), amendWhole(1, 10, 101), amend(1, { qty: 10 })];
+    const lines = cmds.map((c, i) => encodeEvent({ seq: (i + 1) as never, ts: 0, command: c }));
+    expect(lines).toMatchInlineSnapshot(`
+      [
+        "{"v":3,"seq":1,"ts":0,"command":{"type":"Amend","orderId":1,"newTotalQty":10},"crc":"9ce2c163"}",
+        "{"v":3,"seq":2,"ts":0,"command":{"type":"Amend","orderId":1,"newPrice":101,"newTotalQty":10},"crc":"8c03c52e"}",
+        "{"v":3,"seq":3,"ts":0,"command":{"type":"Amend","orderId":1,"newQty":10},"crc":"b3f8ff9f"}",
+      ]
+    `);
+    const back = parseLog(`${lines.join("\n")}\n`);
+    expect(back.ok && back.value.map((e) => e.command)).toEqual(cmds);
+    const wrong = ['"newTotalQty":10,"newQty":10', '"newTotalQty":0', '"newTotalQty":"10"', '"newTotalQty":1.5', '"newtotalqty":10'].map((fields, i) => `{"v":2,"seq":${i + 1},"ts":0,"command":{"type":"Amend","orderId":1,${fields}}}`);
+    expect(parseLog(`${wrong.join("\n")}\n`)).toMatchInlineSnapshot(`
+      {
+        "error": [
+          "line 1: command: Amend has newTotalQty or newQty, not both",
+          "line 2: command: invalid qty: 0 (must be a positive integer)",
+          "line 3: command: expected a number, got "10"",
+          "line 4: command: invalid qty: 1.5 (must be a positive integer)",
+          "line 5: command: unexpected field(s): newtotalqty",
+        ],
+        "ok": false,
+      }
+    `);
+  });
+
   it("rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes", () => {
     const r = parseLog(
       [
@@ -168,7 +195,7 @@ describe("Amend and stp in the log (D29, D30)", () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatchInlineSnapshot(`
       [
-        "line 1: command: Amend needs newPrice or newQty",
+        "line 1: command: Amend needs newPrice or newTotalQty",
         "line 2: command: invalid qty: 0 (must be a positive integer)",
         "line 3: command: expected a number, got "5"",
         "line 4: command: unknown type "Amend"",

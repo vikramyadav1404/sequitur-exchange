@@ -28,7 +28,12 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | M18 | Amend: more qty loses priority (tail of the same level) (D29) | `test/stories/amendStp.stories.test.ts` > "A2. qty increase loses priority: the order moves to the tail of its level" |
 | M19 | Amend: a new price moves the order to the tail of the new level (D29) | `test/stories/amendStp.stories.test.ts` > "A3. a price change moves the order to the tail of the new level" |
 | M20 | Amend: an amended order that now crosses trades as a taker first (D29) | `test/stories/amendStp.stories.test.ts` > "A4. an amend that crosses trades first as a taker, then rests the rest at the new price" |
-| M21 | Amend: newQty is the new remaining qty (D29) | `test/stories/amendStp.stories.test.ts` > "A7. newQty is the new REMAINING qty, also after a partial fill" |
+| M21 | Amend in older logs: newQty is the new remaining qty (D29, D87) | `test/stories/amendStp.stories.test.ts` > "A7. newQty is the new REMAINING qty, also after a partial fill" |
+| M30 | Amend: newTotalQty is the whole order; what is left is the rest of it, whatever has been filled by then (D87) | `test/stories/amendWhole.stories.test.ts` > "W1. the fill comes first: of 8 lots in all, 5 are filled, so 3 are left" |
+| M32 | Amend: if so much is filled already, the trades stand and the rest is cancelled (D87) | `test/stories/amendWhole.stories.test.ts` > "W6. fewer lots than are filled already: a trade can't be taken back, but the rest is cancelled" |
+| M33 | Amend: a finished order stays finished (D87) | `test/stories/amendWhole.stories.test.ts` > "W8. an order that is filled stays finished, also if the amend asks for more" |
+| M34 | Amend: the same one twice changes nothing the second time (D87) | `test/stories/amendWhole.stories.test.ts` > "W10. the same amend twice: the second one changes nothing, whatever has been filled between them" |
+| M36 | Lots that DecrementAndCancel takes off are not filled: the order itself gets smaller (D30, D87) | `test/stories/amendWhole.stories.test.ts` > "W13. lots that DecrementAndCancel takes away make the order itself smaller; they are not filled" |
 | M22 | Amend: unknown, filled or cancelled ids are Rejected "unknown orderId" (D29) | `test/stories/amendStp.stories.test.ts` > "A6. amend of an unknown, filled or cancelled id is rejected" |
 | M23 | Amend: a post-only order stays post-only (an amend that would cross is rejected) (D29) | `test/stories/amendStp.stories.test.ts` > "A8. a post-only order stays post-only: an amend that would cross is rejected, one that doesn't is fine" |
 | M24 | STP CancelResting (default): own resting order cancelled, taker walks on (D30) | `test/stories/amendStp.stories.test.ts` > "T1. CancelResting (default): the own resting order is cancelled and the taker keeps walking" |
@@ -72,6 +77,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | V13 | an amend that loses priority rests at the tail of its level | `test/book/book.prop.test.ts` > "hold after every command" |
 | V14 | a resting order is PartiallyFilled exactly when it has traded, else Resting | `test/book/book.prop.test.ts` > "hold after every command" |
 | V15 | level index: its best level is the first one walked and its size counts every level | `test/book/ladder.prop.test.ts` > "identical outputs and snapshots after every command; invariants hold on the ladder book" |
+| V16 | an amend by the whole quantity: what is left is the rest of it, and if there is no rest, the order ends (D87) | `test/book/book.prop.test.ts` > "hold after every command" |
+| V17 | the whole order = filled + left, and nobody ever gets more than the whole order (D87) | `test/book/book.prop.test.ts` > "hold after every command" |
 
 ## Price-level structure rules (D45)
 
@@ -104,6 +111,8 @@ or if an invariant in `test/support/invariants.ts` is missing from this file.
 | K14 | An amended order counts with its new lots in place of the old ones (D32, D70) | `test/risk/riskGate.test.ts` > "an amended order counts with its new lots and not with its old ones; one that asks for less can still be too much" |
 | K15 | The position limit is exact for every limit up to 2^53 - 1 (D70) | `test/risk/riskGate.test.ts` > "is exact at the largest limit, where the open lots alone are more than a number can hold" |
 | K16 | Whoever has no position limit has the largest one, 2^53 - 1, so every position is exact (D74) | `test/risk/riskGate.test.ts` > "R10. without a limit nobody gets beyond 2^53 - 1 lots, so every position stays exact" |
+| K17 | The largest quantity of an order is about the whole order, so nobody gets beyond it in steps; the position limit is about what is left (D32, D87) | `test/stories/amendWhole.stories.test.ts` > "E1. the largest quantity of an order is about the whole order, so nobody gets beyond it in steps" |
+| K18 | An amend that ends its order is a cancel: no limit, collar or band can refuse it (D32, D87) | `test/stories/amendWhole.stories.test.ts` > "E3. if nothing would be left, no limit is asked: neither the quantity, nor the collar, nor the position" |
 
 ## Projection rules (positions and PnL, rebuilt from the log)
 
@@ -296,6 +305,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | A25 | An at-auction order needs an id that was never used (D8, D43) | `test/auction/rules.test.ts` > "B8. an at-auction order with an id that was used before is refused, also if that order is gone" |
 | A26 | Uncross tie with buyers over at one price and sellers over at another -> the price closest to the reference (D43) | `test/auction/uncross.test.ts` > "U11. tie on volume and surplus, buyers over at one price and sellers over at the other -> closest to the reference" |
 | A27 | The price is right also when demand or supply is above 2^53 - 1 lots, where numbers are rounded (D43, D54) | `test/auction/uncross.test.ts` > "U12. the price is the one with the most lots also when the totals are above 2^53 - 1, where numbers are rounded" |
+| A28 | In the auction an amend by the whole quantity follows the same rules, and nothing trades before the end (D43, D87) | `test/stories/amendWhole.stories.test.ts` > "E4. in the auction the same rules hold, and nothing trades before its end" |
 
 ## Log rules
 
@@ -310,10 +320,11 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | G7 | The sequencer assigns 1, 2, 3, ... and timestamps from the injected clock | `test/log/eventLog.prop.test.ts` > "assigns 1, 2, 3, ... and timestamps from the injected clock" |
 | G8 | The reader never throws on a bad line (non-objects, wrong types, inherited names like "toString") (B1) | `test/log/eventLog.prop.test.ts` > "reports bad shapes, bad types and several fields at once (mutation-testing gaps)" |
 | G9 | postOnly is written only when true; NewFOK exists only in v2 (D27, D28) | `test/log/logVersions.test.ts` > "rejects postOnly other than true, and FOK or postOnly in a v1 record" |
-| G10 | Amend has newPrice and/or newQty; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
+| G10 | Amend has a new price, a quantity, or both; stp is written only when set (D29, D30) | `test/log/logVersions.test.ts` > "rejects an Amend with no change, bad values, Amend in v1, and unknown stp modes" |
 | G11 | ConfigSet writes only set keys in a fixed order; bad configs are rejected with line numbers (D33) | `test/log/logVersions.test.ts` > "rejects bad configs with line numbers" |
 | G12 | A v3 record can have a ref, the sender's own number: 1-32 letters, digits, _ or -, written only when there is one (D59) | `test/log/logVersions.test.ts` > "is refused if it is not a valid one, and in v1 and v2" |
 | G13 | Refs change nothing that a replay gives (property) (D59) | `test/log/logVersions.test.ts` > "does not change anything that a replay gives: every ref on every command, or none (property)" |
+| G14 | The quantity of an Amend is newTotalQty, the whole order, or in older logs newQty, what should be left; never both (D87) | `test/log/logVersions.test.ts` > "an Amend that names the whole order has a field of its own, so every record says itself what its number means (D87)" |
 
 ## Engine and replay rules
 
@@ -344,6 +355,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | R23 | A long history of amends and cancels leaves nothing behind but the used ids | `test/engine/borders.test.ts` > "an order that is amended thousands of times is still one order, with its last price and quantity" |
 | R24 | A market that is closed and opened again at any time gives the same answers and states, with and without its newest snapshot (D41) | `test/storage/restarts.test.ts` > "change no answer and no state, whenever they come and whatever the newest snapshot is" |
 | R25 | `step` changes nothing of the old state, `stepInPlace` changes book and positions in place, and both give the same (D79) | `test/engine/inPlace.test.ts` > "`step` leaves the old state as it was, also its positions, and gives the same new one (random commands)" |
+| R26 | What the orders have filled is in the state hash from the first amend by a whole quantity on; before that the hash is the one of format v4 (D44, D87) | `test/replay/replay.prop.test.ts` > "has what the orders have filled from the first amend by a whole quantity on, and not before, so older logs keep their hashes (D87)" |
 
 ## Feed rules
 
