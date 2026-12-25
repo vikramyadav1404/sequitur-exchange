@@ -14,7 +14,7 @@ const posix = process.platform !== "win32"; // Windows has no modes, no ulimit a
 const root = mkdtempSync(join(tmpdir(), "seq-safely-"));
 const program = join(root, "dist/cli/serve.js");
 const running = new Set<ChildProcess>();
-const { SEQUITUR_OPERATOR_KEY: _key, PORT: _port, ...env } = process.env;
+const { SEQUITUR_OPERATOR_KEY: _key, SEQUITUR_METRICS_KEY: _metrics, PORT: _port, ...env } = process.env;
 
 beforeAll(() => {
   const r = spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.build.json", "--outDir", join(root, "dist")], { encoding: "utf8" });
@@ -83,6 +83,8 @@ describe("the settings", () => {
       [["--port", "http"], {}, "the port must be a number"],
       [[], { PORT: "99999" }, "the port must be a number"],
       [[], { SEQUITUR_OPERATOR_KEY: "hunter2-hunter2" }, "SEQUITUR_OPERATOR_KEY must have"],
+      [[], { SEQUITUR_METRICS_KEY: "hunter2-hunter2" }, "SEQUITUR_METRICS_KEY must have"],
+      [[], { SEQUITUR_METRICS_KEY: "hunter2".repeat(5), SEQUITUR_OPERATOR_KEY: "hunter2".repeat(5) }, "must be two different keys"],
       [["--unsafe"], {}, "--unsafe"],
     ];
     for (const [args, vars, message] of tries) {
@@ -109,6 +111,24 @@ describe("the settings", () => {
         socket.on("close", () => done(text.slice(9, 12)));
       });
     expect([await as("market.example"), await as("localhost"), await as("other.example")]).toEqual(["200", "200", "403"]);
+  });
+});
+
+describe("a program that watches the server (D93)", () => {
+  it("hears that it is alive and ready, reads its numbers with the key for that, and the key is printed nowhere", async () => {
+    const dir = newDir();
+    const key = "0123456789abcdef0123456789abcdef";
+    const s = await serve(dir, ["--name", "market.example"], { env: { SEQUITUR_METRICS_KEY: key } });
+    expect([(await s.get("/livez")).status, await (await s.get("/readyz")).json(), (await s.get("/metrics")).status]).toEqual([200, { ready: true }, 403]);
+    const token = await enter(s, "Asha");
+    for (const ref of ["a", "b", "c"]) await s.post("/api/orders", { ...buy, ref }, token);
+    const text = await (await s.get("/metrics", { authorization: `Bearer ${key}` })).text();
+    const number = (name: string): number => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1]);
+    expect([number('sequitur_commands_total\\{type="NewLimit"\\}'), number("sequitur_events_total"), number("sequitur_order_seconds_count"), number("sequitur_ready")]).toEqual([3, 4, 3, 1]);
+    expect([number("sequitur_fsync_seconds_count") > 5, number("sequitur_log_bytes")]).toEqual([true, statSync(join(dir, "log.ndjson")).size]);
+    expect(text).not.toContain("Asha");
+    await stop(s.process, "SIGTERM");
+    expect(s.printed()).not.toContain(key);
   });
 });
 

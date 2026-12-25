@@ -8,6 +8,7 @@ import { listenForPeers } from "../../src/cluster/link.js";
 import { MarketLedger } from "../../src/cluster/marketLedger.js";
 import { Member, type Question, type State } from "../../src/cluster/member.js";
 import type { ParticipantId } from "../../src/domain/types.js";
+import { Runner } from "../../src/cluster/runner.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { cluster, signIn } from "../support/cluster.js";
 import { buy } from "../support/server.js";
@@ -56,6 +57,34 @@ describe("three machines with real connections", () => {
     await expect.poll(() => last.runner.desk.submit(asha, buy(100, 9, { ref: "z" }), proof), { timeout: 20_000 }).toMatchObject({ ok: false, why: "no leader", error: expect.stringContaining("can't reach any other machine") });
     expect(errors).toEqual([]);
     expect(two.market.last()).toBe(4);
+  });
+});
+
+describe("whether a machine can take orders (D93)", () => {
+  it("follows from who leads and who can be reached, and its numbers say how far the others are", async () => {
+    const { lead, start, errors } = await cluster();
+    const machines = [start(1, true), start(2), start(3)] as const;
+    const [one, two, last] = machines;
+    const why = () => machines.map((m) => m.runner.notReady());
+    expect(why()).toEqual(["no machine leads", "no machine leads", "no machine leads"]);
+    await expect.poll(() => lead(1, true).then((r) => r.ready), { timeout: 10_000 }).toBe(true);
+    await expect.poll(why, { timeout: 10_000 }).toEqual([undefined, undefined, undefined]); // the ones that follow hand the orders on
+    const { asha, proof } = await signIn(two);
+    for (let k = 1; k <= 3; k++) expect((await last.runner.desk.submit(asha, buy(100, k), proof)).ok).toBe(true);
+    await expect.poll(() => one.runner.figures().behind, { timeout: 5_000 }).toEqual([{ machine: 2, entries: 0 }, { machine: 3, entries: 0 }]);
+    const { role, leader, term, entries, confirmed, waiting } = one.runner.figures();
+    expect([role, leader, term, confirmed === entries, waiting]).toEqual(["leader", 1, 1, true, 0]);
+    expect(two.runner.figures()).toMatchObject({ role: "follower", leader: 1, term: 1, entries, behind: [], waiting: 0 });
+
+    last.runner.close(); // two are enough
+    for (let k = 1; k <= 3; k++) expect((await two.runner.desk.submit(asha, buy(101, k), proof)).ok).toBe(true);
+    expect([one.runner.notReady(), one.runner.figures().behind[1]]).toEqual([undefined, { machine: 3, entries: 3 }]);
+    // For a moment after its election a leader does not know yet what the ones before it have confirmed.
+    const justBegun = { o: { member: { isLeader: () => true, isReady: () => false } }, isAlone: () => false };
+    expect(Runner.prototype.notReady.call(justBegun as never)).toBe("the leader has just begun");
+    two.runner.close(); // one is not
+    await expect.poll(() => one.runner.notReady(), { timeout: 10_000 }).toBe("the leader can't reach any other machine");
+    expect(errors).toEqual([]);
   });
 });
 

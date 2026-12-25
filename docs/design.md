@@ -244,6 +244,7 @@ book and the other properties are for.
   no client takes everything (D76). `strictJson.ts`: a text that can be read in two ways is refused. [security.md](security.md) has all of it together.
 - `startState.ts`: the state that a page of an old market begins with (D81).
 - `membership.ts`: the client's side of a name: a new token in time, and "sign out elsewhere" (D75).
+- `watch.ts` and `metrics.ts`: what is measured, and the text format for it (D93, [monitoring.md](monitoring.md)). The engine does not know of it.
 - `names.ts`: tokens, and the pseudonyms that stand in the log in place of the names (D91). `lock.ts`: only one program per market (D64). `folder.ts`: the directory if none is given. `house.ts`: the
   two traders of the server.
 

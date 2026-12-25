@@ -76,6 +76,11 @@ export class LeaderDesk {
     this.when(i, (yes) => done(yes ? { ok: true, value: this.market.tokenFor(line.value.trader) } : UNKNOWN));
   }
 
+  /** How many entries wait for their confirmation. */
+  unconfirmed(): number {
+    return this.waiting.length;
+  }
+
   /** To be called whenever the machine has done something: answers everybody about whom something is known now. */
   settle(): void {
     if (this.member.isLeader() && this.member.term() === this.term) {

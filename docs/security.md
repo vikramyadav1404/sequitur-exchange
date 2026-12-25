@@ -22,7 +22,8 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 
 | Call | Anybody | With a token | With the operator's key as well |
 |---|---|---|---|
-| `GET /`, `GET /api/status` | yes | yes | yes |
+| `GET /`, `GET /api/status`, `GET /livez`, `GET /readyz` | yes | yes | yes |
+| `GET /metrics` | only with the key for it (D93) | no | yes, without a token as well |
 | `POST /api/join` | a free name | his own name again | - |
 | `GET /api/log`, `GET /api/state` | only with `--public-log` | yes | yes |
 | `POST /api/orders`: a new order | no | in his own name | in his own name |
@@ -74,7 +75,7 @@ snapshots, the traders of the house and the operator's stop do not go through HT
 
 ## What the server reads and what it says
 
-- A request under a **host name** that the server was not told is refused. Otherwise a page of another site could let its own name point to
+- A request under a **host name** that the server was not told is refused, except for the three addresses for a program that watches the server ([monitoring.md](monitoring.md)). Otherwise a page of another site could let its own name point to
   this computer, and then be "the same site" for the browser (DNS rebinding).
 - A **POST from the page of another site** is refused: by its `origin` and `sec-fetch-site`, and because it has to be `application/json`, which
   other sites can't send without asking first. There are no cookies, so a foreign page could use nobody's identity anyway. No other site may read
@@ -98,6 +99,7 @@ On Windows a file has the rights of the folder it is in. Your own user folder is
 | the key for the names | `names.key` | stop, start once with `--new-names-key`. All tokens are worthless then; the operator gives out new ones |
 | whose pseudonym is whose | `names.key`; with three machines for a while also `journal.ndjson` | it can't be taken back: he knows who has sent which order |
 | the operator's key | printed at the start; in `operator.link` if others can reach the server and the output goes to a file; or your own, in `SEQUITUR_OPERATOR_KEY` | start again: there is a new one each time. Your own: choose another one |
+| the key for the metrics | your own, in `SEQUITUR_METRICS_KEY` | choose another one and start again. He knows how much was traded, and nothing about anybody |
 | a trader's token | in his browser | "Sign out elsewhere", or the operator does it |
 
 **Backups**: copy the whole directory while the server is stopped. The copy has `names.key` in it, so keep it as private as the original. To give

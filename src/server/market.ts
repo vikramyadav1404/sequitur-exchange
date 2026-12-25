@@ -91,6 +91,8 @@ export type MarketOptions = {
   readonly snapshotGrowth?: number; // D69
   /** This is the market of one machine of a cluster: events and names come from the leader, and nothing is written here by itself (D83). */
   readonly inCluster?: boolean;
+  /** Is called for every event that comes while the market is open, when it is in the log and applied (src/server/watch.ts). */
+  readonly onEvent?: (event: SequencedEvent, outputs: readonly Output[]) => void;
   /** Only for a simulation: see `NamesOptions`. */
   readonly random?: (below: number) => number;
 };
@@ -225,7 +227,7 @@ export class Market {
     const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, follow, answered: (event, outputs) => answers.keep(event, outputs) });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
-    const market = new Market(exchange, names, o.clock, history, commands, answers);
+    const market = new Market(exchange, names, o.clock, history, commands, answers, o.onEvent);
     if (o.inCluster === true) {
       market.openNames = (used) => Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
       market.reserveKept();
@@ -241,6 +243,7 @@ export class Market {
     private readonly history: History,
     private readonly commands: Commands,
     private readonly answers: Answers,
+    private readonly onEvent: MarketOptions["onEvent"],
   ) {
     const { book } = exchange.current();
     this.stops = new Budgets(STOPS, () => clock.now());
@@ -417,6 +420,7 @@ export class Market {
     this.history.add(encodeEvent(event));
     if (event.ref !== undefined) this.commands.add(sender, event.ref, event.seq);
     this.answers.keep(event, outputs);
+    this.onEvent?.(event, outputs);
     // Of many events that come together only the newest hash is of use: nobody asks for the others.
     const every = checkEvery(book.idCount());
     if (event.seq % every === 0 && event.seq + every > last) this.check();
@@ -692,6 +696,16 @@ export class Market {
 
   lastPrice(): number | undefined {
     return this.exchange.current().risk.lastTradePrice;
+  }
+
+  /** For a program that watches the server (D93). */
+  figures(): { readonly logBytes: number; readonly inSnapshot: number; readonly resting: number; readonly orders: number; readonly disabled: number; readonly names: number } {
+    const { book, disabled } = this.exchange.current();
+    return { logBytes: this.history.bytes(), inSnapshot: this.exchange.snapshotAt(), resting: book.restingCount(), orders: book.idCount(), disabled: disabled.size, names: this.taken.size };
+  }
+  /** Does the market take commands? Not any more after `close`, or after an error of the disk. */
+  isOpen(): boolean {
+    return !this.closed && !this.failed;
   }
 
   /** What recovery found when the market was opened. */

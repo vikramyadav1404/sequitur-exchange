@@ -12,6 +12,7 @@ export type Given = {
   readonly behindProxy: boolean; // --proxy
   readonly publicLog: boolean;
   readonly operatorKey: string | undefined; // the variable SEQUITUR_OPERATOR_KEY
+  readonly metricsKey: string | undefined; // the variable SEQUITUR_METRICS_KEY
   /** What this computer is called in its network: its addresses, and its name. */
   readonly ownNames: readonly string[];
   /** How many files and connections the process may have open; undefined if that is not known. */
@@ -28,12 +29,16 @@ export type Config = {
   readonly openLog: boolean;
   readonly needsRef: boolean;
   readonly operatorKey: string | undefined; // undefined: make one
+  readonly metricsKey: string | undefined; // undefined: only the operator can read the metrics
   readonly connections: number;
 };
 
 const HERE = ["localhost", "127.0.0.1", "[::1]"];
 const isLoopback = (host: string): boolean => host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
 const NAME = /^(?!-)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$|^\[[0-9a-f:.]+\]$/;
+
+const KEY = /^[\w-]{32,200}$/;
+const GOOD_KEY = `must have 32 to 200 letters, digits, "-" or "_". Make one with:  node -p "crypto.randomBytes(24).toString('base64url')"`;
 
 /** So many connections at most (docs/security.md). Everybody has a page open and sends an order now and then. */
 const MOST_CONNECTIONS = 1_000;
@@ -55,9 +60,10 @@ export function serveConfig(g: Given): Result<Config> {
     );
   }
   if (g.behindProxy && given.length === 0) return err("--proxy needs --name: the name under which the proxy shows this server");
-  if (g.operatorKey !== undefined && !/^[\w-]{32,200}$/.test(g.operatorKey)) {
-    return err('SEQUITUR_OPERATOR_KEY must have 32 to 200 letters, digits, "-" or "_". Make one with:  node -p "crypto.randomBytes(24).toString(\'base64url\')"');
-  }
+  if (g.operatorKey !== undefined && !KEY.test(g.operatorKey)) return err(`SEQUITUR_OPERATOR_KEY ${GOOD_KEY}`);
+  if (g.metricsKey !== undefined && !KEY.test(g.metricsKey)) return err(`SEQUITUR_METRICS_KEY ${GOOD_KEY}`);
+  // A program that only watches must not have the key that stops the market.
+  if (g.metricsKey !== undefined && g.metricsKey === g.operatorKey) return err("SEQUITUR_METRICS_KEY and SEQUITUR_OPERATOR_KEY must be two different keys");
   const connections = Math.min(MOST_CONNECTIONS, (g.openFiles ?? Infinity) - RESERVED_FILES);
   if (connections < 16) return err(`this process may only open ${g.openFiles} files, which is too few for a server. Raise the limit (ulimit -n)`);
   const reachable = !isLoopback(host) || given.length > 0;
@@ -70,6 +76,7 @@ export function serveConfig(g: Given): Result<Config> {
     openLog: g.publicLog,
     needsRef: reachable,
     operatorKey: g.operatorKey,
+    metricsKey: g.metricsKey,
     connections,
   });
 }

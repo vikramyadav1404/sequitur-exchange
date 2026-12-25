@@ -104,6 +104,11 @@ export class DurableExchange {
     return this.lastSnapshot === this.state.lastSeq;
   }
 
+  /** The last event that is in the newest good snapshot; 0 if there is none. */
+  snapshotAt(): number {
+    return this.lastSnapshot;
+  }
+
   private moveMark(): void {
     this.writer.flush(); // it says how long the durable log is
     this.mark = writeMark(this.fs, this.dir, this.state.lastSeq, this.mark);

@@ -2,7 +2,7 @@
 
 import { parseEventLine } from "../log/eventLog.js";
 import type { Clock } from "../sequencer/sequencer.js";
-import { Market } from "../server/market.js";
+import { Market, type MarketOptions } from "../server/market.js";
 import { KEY_NAME, replaceNames } from "../server/names.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import type { Check, Ledger } from "./member.js";
@@ -14,6 +14,7 @@ export type MarketLedgerOptions = {
   readonly makeKey: () => string;
   readonly snapshotEvery?: number;
   readonly random?: (below: number) => number;
+  readonly onEvent?: MarketOptions["onEvent"];
 };
 
 export class MarketLedger implements Ledger {

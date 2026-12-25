@@ -64,6 +64,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Benchmarks | the matching core alone: seeded workload, warm-up, per-command latency histogram; and storage: long logs, large events, snapshots, memory | `npm run bench`, `npm run bench:large` | D46, D66 |
 | Mutation testing | Stryker mutates the core and reports tests that miss the change | `npm run test:mutation` | D25, D26 |
 | Live server | one market for everybody who opens the page, on the durable exchange; every browser replays the server's log and compares state hashes; a kernel lock lets only one program have a market | `npm run serve`, then open `http://localhost:8080` in two windows | D58, D64 |
+| Watching a server | is it alive, can it take orders, and numbers in the format of Prometheus: orders, trades, times of the disk and of the answers, what waits, how far the machines of a cluster are; nothing about a single trader ([docs/monitoring.md](docs/monitoring.md)) | `curl localhost:8080/readyz` | D93 |
 | Web app | trade, amend, cancel, halt the market, change its phase, see positions, replay and verify, run the simulator and undo a fix, compare LOBSTER files | [live site](https://vikramyadav1404.github.io/sequitur-exchange/) or `cd web && npm install && npm run dev` | - |
 
 ## Design
@@ -693,7 +694,7 @@ src/projection/   positions and PnL
 src/adapters/     LOBSTER files: parser, book rebuild, comparison with our engine
 src/bench/        seeded benchmark workload, long logs
 src/sim/          fault simulator: seeded plans, simulated disk, oracle checks, shrinking
-src/server/       the live server: shared market, names, HTTP, limits, settings, the sender and the replica in the browser, the house
+src/server/       the live server: shared market, names, HTTP, limits, settings, numbers for monitoring, the sender and the replica in the browser, the house
 src/cluster/      three machines at work: protocol, journal, connections, the leader's desk, a simulator and a search over the real code
 src/machines/     the first design of three machines as a model: rules, promises, and a search that tries every order of steps
 src/cli/          replay, feed, simulate, recover, bench, benchLarge, sim, stress, lobster, serve, cluster, clusterSim, machines

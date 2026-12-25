@@ -43,6 +43,10 @@ export class History {
   last(): number {
     return this.count;
   }
+  /** How long the log is. */
+  bytes(): number {
+    return this.length;
+  }
 
   /** The records number `first` to `first + n - 1`, as far as there are so many, each as one line of format v3. */
   lines(first: number, n: number): string[] {

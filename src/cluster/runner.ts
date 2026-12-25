@@ -7,7 +7,7 @@ import type { ParticipantId } from "../domain/types.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import type { Desk, Proof } from "../server/desk.js";
 import type { Answer } from "../server/market.js";
-import type { ClusterStatus, JoinReply } from "../server/protocol.js";
+import type { ClusterFigures, ClusterStatus, JoinReply } from "../server/protocol.js";
 import type { ClusterConfig, Who } from "./config.js";
 import { LeaderDesk } from "./leaderDesk.js";
 import { listenForPeers, PeerLinks } from "./link.js";
@@ -80,6 +80,18 @@ export class Runner {
   status(): ClusterStatus {
     const { role, leader, term } = this.o.member.state();
     return { machine: this.me, role, leader: leader ?? null, term };
+  }
+
+  /** Why this machine can't take orders now, neither itself nor by asking the leader; undefined if it can. */
+  notReady(): string | undefined {
+    const { member } = this.o;
+    if (!member.isLeader()) return member.leaderNow() === undefined ? "no machine leads" : undefined;
+    if (this.isAlone()) return "the leader can't reach any other machine";
+    return member.isReady() ? undefined : "the leader has just begun";
+  }
+  figures(): ClusterFigures {
+    const { role, leader, term, last, commit, others } = this.o.member.state();
+    return { role, leader, term, entries: last.i, confirmed: commit, behind: others.map(({ node, has }) => ({ machine: node, entries: Math.max(0, last.i - has) })).sort((a, b) => a.machine - b.machine), waiting: this.leaderDesk.unconfirmed() };
   }
 
   // ---------- everything that changes something goes through here ----------

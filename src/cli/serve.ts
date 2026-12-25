@@ -10,7 +10,8 @@
 //   --no-house   without the two traders of the house (src/server/house.ts)
 //   --cluster <f> this is one of three machines (D83): <f> is its cluster.json, made by `npm run cluster -- init`. See docs/cluster.md
 //   --first      with --cluster, for the very first start of machine 1: the cluster begins with the market in --dir, or with a new one
-// Variables: PORT, as hosting services set it, and SEQUITUR_OPERATOR_KEY, if the operator's key shall stay the same.
+// Variables: PORT, as hosting services set it; SEQUITUR_OPERATOR_KEY, if the operator's key shall stay the same; and SEQUITUR_METRICS_KEY, the key
+// for a program that watches the server (docs/monitoring.md).
 // What all of this protects against, and what not: docs/security.md (D75-D77).
 
 import { randomBytes } from "node:crypto";
@@ -21,7 +22,7 @@ import { Member, MemberError, type NodeNr } from "../cluster/member.js";
 import { Runner } from "../cluster/runner.js";
 import { hostname, networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
-import { ok } from "../domain/types.js";
+import { ok, type Output, type SequencedEvent } from "../domain/types.js";
 import { systemClock } from "../sequencer/sequencer.js";
 import { serveConfig, warnings } from "../server/config.js";
 import { usualFolder } from "../server/folder.js";
@@ -29,6 +30,7 @@ import { House, type Floor } from "../server/house.js";
 import { createMarketServer, LIMITS } from "../server/http.js";
 import { Market } from "../server/market.js";
 import { KEY_NAME, newKey } from "../server/names.js";
+import { Watch } from "../server/watch.js";
 import { joinPath } from "../storage/fs.js";
 import { makePrivate, nodeFs, othersCanRead } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
@@ -44,6 +46,7 @@ const wanted = serveConfig({
   behindProxy: args.switches.has("proxy"),
   publicLog: args.switches.has("public-log"),
   operatorKey: process.env["SEQUITUR_OPERATOR_KEY"],
+  metricsKey: process.env["SEQUITUR_METRICS_KEY"],
   ownNames: [...lanAddresses(), hostname(), `${hostname()}.local`],
   openFiles: openFiles(),
 });
@@ -76,18 +79,26 @@ if (othersCanRead(keyFile)) {
 }
 if (othersCanRead(dir)) notes.push(`market:      other users of this computer can read ${dir}. To change that:  chmod 700 ${dir}`);
 
+const watch = new Watch();
+const disk = watch.measured(nodeFs);
+const onEvent = (event: SequencedEvent, outputs: readonly Output[]): void => watch.event(event, outputs);
+const begun = performance.now();
 const runner = cluster === undefined ? undefined : openLog(() => openMachine(cluster));
 const market =
   runner?.market ??
   openLog(() =>
     Market.open({
-      fs: nodeFs,
+      fs: disk,
       dir,
       clock: systemClock,
       makeKey,
+      onEvent,
       ...(durability === undefined ? {} : { durability }),
     }),
   );
+
+const notReady = (): string | undefined => (market.isOpen() ? runner?.machine.notReady() : "the market is closed");
+watch.opened({ market, recoverySeconds: (performance.now() - begun) / 1_000, isReady: () => notReady() === undefined, ...(runner === undefined ? {} : { cluster: () => runner.machine.figures() }) });
 
 let timer: NodeJS.Timeout | undefined;
 if (!args.switches.has("no-house")) {
@@ -114,7 +125,14 @@ const server = createMarketServer({
   needsRef: config.needsRef,
   behindProxy: config.behindProxy,
   limits: { connections: Math.min(LIMITS.connections, config.connections) },
-  onLimit: (what) => limited.set(what, (limited.get(what) ?? 0) + 1),
+  onLimit: (what) => {
+    limited.set(what, (limited.get(what) ?? 0) + 1);
+    watch.limited(what);
+  },
+  notReady,
+  metrics: { text: () => watch.text(), key: config.metricsKey },
+  onAnswer: (route, status, ms) => watch.answered(route, status, ms),
+  onConnection: (by) => watch.connected(by),
 });
 server.on("error", (e: NodeJS.ErrnoException) => {
   if (e.code === "EADDRINUSE") fail(`port ${port} is in use. Is the server already running? Otherwise choose another one: npm run serve -- --port ${port + 1}`);
@@ -174,8 +192,8 @@ function clusterConfig(): ClusterConfig | undefined {
 function openMachine(config: ClusterConfig): { readonly machine: Runner; readonly member: Member; readonly market: Market } {
   const say = (what: string, more: object = {}): void => console.error(JSON.stringify({ at: new Date().toISOString(), machine: config.me, what, ...more }));
   try {
-    const ledger = MarketLedger.open({ fs: nodeFs, dir, clock: systemClock, makeKey });
-    const member = Member.open({ fs: nodeFs, dir, ledger, node: config.me as NodeNr, cluster: config.cluster, makeId: () => randomBytes(8).toString("hex"), first: args.switches.has("first"), say });
+    const ledger = MarketLedger.open({ fs: disk, dir, clock: systemClock, makeKey, onEvent });
+    const member = Member.open({ fs: disk, dir, ledger, node: config.me as NodeNr, cluster: config.cluster, makeId: () => randomBytes(8).toString("hex"), first: args.switches.has("first"), say });
     const machine = new Runner({ config, member, ledger, clock: systemClock, onError: broken, say });
     machine.server.on("error", broken);
     machine.start();

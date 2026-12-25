@@ -36,6 +36,18 @@ export type StatusReply = {
 /** One machine of three (D83): which one, what it does, and who leads as far as it knows. */
 export type ClusterStatus = { readonly machine: number; readonly role: string; readonly leader: number | null; readonly term: number };
 
+/** What a program that watches the machine wants to know (D93). */
+export type ClusterFigures = {
+  readonly role: "leader" | "follower" | "joining" | "unsure" | "quarantined";
+  readonly leader: number | undefined;
+  readonly term: number;
+  readonly entries: number;
+  readonly confirmed: number;
+  /** Only the leader knows how far the others are. */
+  readonly behind: readonly { readonly machine: number; readonly entries: number }[];
+  readonly waiting: number;
+};
+
 /** Why something was refused. */
 export type Why = "bad request" | "not signed in" | "not allowed" | "disabled" | "taken" | "used" | "unknown order" | "too fast" | "full" | "other log" | "damaged" | "stopped" | "no leader" | "not confirmed";
 export type Problem = { readonly why: Why; readonly error: string };

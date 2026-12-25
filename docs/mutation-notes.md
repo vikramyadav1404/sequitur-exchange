@@ -763,3 +763,8 @@ Remaining, **equivalent**:
 
 Planted by hand in the engine, the state hash, the three forms of a saved state, the log reader, `market.ts`, `answers.ts`, `sender.ts` and the two programs that print the state, one at a time: every one of them was noticed. In OCaml the same
 stories have the same text, and a mix of random markets with disabled traders is compared between the two engines byte for byte.
+
+## Alive, ready, and numbers for whoever watches (D93)
+
+Planted by hand in `metrics.ts`, `watch.ts`, `http.ts`, `market.ts`, `runner.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that a refused mass cancel or the fsync of a directory was not counted, that the
+lateness was not measured anew after each question, or that a leader called itself ready before it was. There are tests for these now, and every mistake is noticed.

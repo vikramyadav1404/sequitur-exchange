@@ -101,6 +101,10 @@ votes only for somebody who has that, too.
 
 If one of the others is gone for good, nobody can tell it that, and it waits. Then only a person can know: [a machine is unsure](#a-machine-is-unsure).
 
+## Watching the machines
+
+`GET /readyz` on each machine says if it can take orders, and `GET /metrics` how far the others are, if there is a leader, and how long orders wait for their confirmation: [monitoring.md](monitoring.md).
+
 ## Security
 
 - **Only machines that know the key get in.** They speak TLS with keys that both sides have (TLS-PSK, with fresh keys for every connection), and every pair of machines

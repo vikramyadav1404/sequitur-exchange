@@ -1484,3 +1484,26 @@ nobody is disabled by himself, for example after a loss. That is a decision for 
 | Only in the server, beside the log | an order that was on its way would get in, another machine would not know it, and nobody could look it up |
 | To take his tokens back as part of it | he could not see his own position any more, and it would have to be in two files at the same moment |
 | To let him cancel but not send, with his orders left | that is `Halt` for one trader. In an emergency they have to go, and what is left would trade |
+
+## D93 - Alive, ready, and numbers for whoever watches (extends D58, D76 and D83)
+The only thing that a program could ask was `/api/status`, which is for traders: it says where the market is, and not if this server can take an order. And nothing said how the disk is doing, or how long orders take.
+
+- **Two questions, two addresses.** `/livez`: does the program answer at all? Nothing else is looked at, because the only thing that follows from a "no" is a new start. `/readyz`: can it take orders now? A machine without a leader can't, and a
+  new start would make that worse (D90). A halted or closed market is ready: orders get their answer from the engine.
+- **`/metrics`** in the text format of Prometheus, because every such program reads it. It is a hundred lines here, and no library.
+- **It needs a key of its own**, `SEQUITUR_METRICS_KEY`. The operator's key opens it, too, but it also stops the market, so it has no business in the files of another program. Without a key set there is no way in with less.
+- **Nothing about anybody.** No number is about one trader, and no label has a name, a pseudonym, an address or an order in it. The labels are lists that are known before. What a request brings along is never one: an address that nobody
+  knows counts as "other". Otherwise whoever makes up addresses could fill the memory.
+- **They answer under every host name**, because a balancer calls a server by its address. That is no way in for a page of another site: the first two say nothing secret, and no page can send the key of the third.
+- **It is outside of everything that decides.** The market tells about an event when it is in the log and applied, and the times of the disk are taken around the file system. The engine does not know that somebody counts, no number is in
+  the log or the state, and a replay is what it was.
+- **What a machine measures it forgets at its end.** The numbers are for now; the log is for what has been.
+
+| Rejected | Why |
+|---|---|
+| One address for both questions | a watcher that starts a machine again because the cluster has no leader takes the last witness away |
+| `/healthz` as a third name | it means one or the other, depending on whom one asks |
+| Not ready in a halt | then nobody could cancel his orders, which is what a halt leaves open |
+| The client library of Prometheus | the first dependency at runtime, for counting and for printing |
+| The metrics for everybody, or for this computer only | how much is traded is for traders. And behind a proxy every request comes from this computer |
+| Numbers for each trader | a new line for everybody who comes, and private |

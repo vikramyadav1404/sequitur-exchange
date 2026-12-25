@@ -1,6 +1,9 @@
 // HTTP IN FRONT OF THE SHARED MARKET (D58). Uses only node:http. Everything is JSON, except the page:
 //
 //   GET  /                                  the web app, one HTML file
+//   GET  /livez                             -> {"ok":true}: the program answers
+//   GET  /readyz                            -> {"ready":true}, or 503 and why not: it can take orders (docs/monitoring.md, D93)
+//   GET  /metrics                           -> numbers for a program that watches the server, only with a key (src/server/watch.ts)
 //   GET  /api/status                        -> {"market":"sequitur","last":123,"online":2,"phase":"Continuous","halted":null}
 //        `halted`: the event that has halted the market, or null (D88)
 //   POST /api/join    {"name":"Vikram"}     -> {"participant":"T-7K2M9QX4","name":"Vikram","token":"..."}   with "token": come back to a name
@@ -73,6 +76,9 @@ export type Limits = typeof LIMITS;
 /** An answer with more records than this waits in a line of its own: packing it is much more work than an order. */
 const BULK = 200;
 const JSON_TYPE = "application/json; charset=utf-8";
+const METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8";
+/** Every other address counts as "other": whoever makes up addresses must not make the metrics grow. */
+const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/revoke", "POST /api/orders"]);
 
 const STATUS: Record<Why, number> = {
   "bad request": 400,
@@ -120,6 +126,13 @@ export type HttpOptions = {
   readonly now?: () => number;
   /** A request was refused because of a limit. */
   readonly onLimit?: (what: string) => void;
+  /** Why this server can't take orders now; undefined if it can. Default: as long as the market is open. */
+  readonly notReady?: () => string | undefined;
+  /** The text for `GET /metrics`, and the key that is good for it and for nothing else. The operator's key is always good for it. */
+  readonly metrics?: { readonly text: () => string; readonly key: string | undefined };
+  /** An answer is on its way: to which request, with which status, and how long it has taken. */
+  readonly onAnswer?: (route: string, status: number, ms: number) => void;
+  readonly onConnection?: (by: 1 | -1) => void;
 };
 
 /** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
@@ -166,6 +179,23 @@ export function createMarketServer(o: HttpOptions): Server {
   const hasKey = (req: IncomingMessage): boolean => {
     const key = req.headers["x-operator"];
     return typeof key === "string" && same(key, o.operatorKey);
+  };
+
+  /**
+   * For programs that watch the server. They call it by its address and not by its name, so this comes before the host name is looked at. What the first
+   * two say is no secret, and no page can send the key of the third one.
+   */
+  const watched = (req: IncomingMessage, path: string): Reply | { readonly text: string } | undefined => {
+    if (req.method !== "GET" && req.method !== "HEAD") return undefined;
+    if (path === "/livez") return { status: 200, body: { ok: true } };
+    if (path === "/readyz") {
+      const why = o.notReady === undefined ? (market.isOpen() ? undefined : "the market is closed") : o.notReady();
+      return why === undefined ? { status: 200, body: { ready: true } } : { status: 503, body: { ready: false, why } };
+    }
+    if (path !== "/metrics" || o.metrics === undefined) return undefined;
+    const given = /^Bearer ([\w-]{1,200})$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
+    const isRight = o.metrics.key !== undefined && same(given, o.metrics.key);
+    return isRight || hasKey(req) ? { text: o.metrics.text() } : no("not allowed", "this needs the key for the metrics, or the operator's");
   };
 
   const answer = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<Reply> => {
@@ -309,8 +339,19 @@ export function createMarketServer(o: HttpOptions): Server {
     // A client that does not take its answer must not keep it in our memory for ever.
     const slow = setTimeout(() => req.socket.destroy(), limits.replyMs + (o.waitMs ?? WAIT_MS));
     res.once("close", () => clearTimeout(slow));
-    const refused = refusal(req, o.names);
     const url = URL.parse(String(req.url), "http://localhost");
+    const begun = performance.now();
+    if (o.onAnswer !== undefined) {
+      const route = `${req.method} ${url?.pathname}`;
+      res.once("finish", () => o.onAnswer?.(ROUTES.has(route) ? route : "other", res.statusCode, performance.now() - begun));
+    }
+    const forWatching = url === null ? undefined : watched(req, url.pathname);
+    if (forWatching !== undefined) {
+      const isText = "text" in forWatching;
+      send(req, res, isText ? 200 : forWatching.status, isText ? METRICS_TYPE : JSON_TYPE, Buffer.from(isText ? forWatching.text : JSON.stringify(forWatching.body)), undefined);
+      return;
+    }
+    const refused = refusal(req, o.names);
     if (url === null || refused !== undefined) {
       const { status, body } = refused ?? no("bad request", "this is not an address");
       send(req, res, status, JSON_TYPE, Buffer.from(JSON.stringify(body)), undefined);
@@ -347,6 +388,8 @@ export function createMarketServer(o: HttpOptions): Server {
   server.maxConnections = limits.connections; // Node closes every further one at once
   const connections = new Places(limits.connectionsPerClient);
   server.on("connection", (socket) => {
+    o.onConnection?.(1);
+    socket.once("close", () => o.onConnection?.(-1));
     if (o.behindProxy === true) return; // then all of them come from the proxy
     const giveBack = connections.take(clientOf(socket.remoteAddress ?? ""));
     if (giveBack === undefined) {
