@@ -161,6 +161,16 @@ are left who could still trade, the price was wrong.
 The auction ends at a random moment, so that nobody can plan for it. The random number comes from a seed in
 the log. A replay therefore [closes at the same event](../test/auction/rules.test.ts "B1. a second RandomClose while in RandomClose is rejected; with seed 7 the close falls two events later").
 
+## A button that stops the market
+
+An operator can [halt the market](halt.md) in any phase. Nothing trades then, not even [an auction whose random close is due](../test/stories/halt.stories.test.ts "H6. a random close that is due waits for the end of the halt, and the first event after it comes too late for the auction"), and he can cancel
+all orders of one trader or of everybody in one event, so that [a crash leaves all of them or none](../test/server/halt.test.ts "a crash while a mass cancel is written, after any number of bytes: all of the orders are gone or none, and asking again settles it"). A small market has only a few thousand
+states, so [every command is tried in every one of them](../test/engine/haltWorld.test.ts "in a halted market nothing trades and nothing is taken or changed, whatever comes; and what is refused changes nothing").
+
+All of that was right, and the button still did not work. I let a program send orders without a pause, which is when one needs it, and the server refused the halt. Its own limits,
+[the one for all traders](../BUG_DIARY.md#b47---real-one-program-that-sends-without-a-pause-kept-everybody-else-out-also-the-operator) and [the one for an address](../BUG_DIARY.md#b49---real-a-program-at-the-operators-own-address-kept-him-from-stopping-it), kept the operator out
+together with the program. No test of the engine could have shown that.
+
 ## Somebody else's data
 
 Everything so far was tested with data that my own code had made, so it contained only what I had thought of. LOBSTER has free samples

@@ -696,3 +696,31 @@ Remaining, **equivalent**:
 | `quickRecord.ts` | another value before the first record | every amend sets it before it is read |
 | `recovery.ts` | commands without a quantity are asked for one | they have none, and that counts as 0 |
 | `market.ts` | the old field in another command than an amend | it is refused anyway, with another text |
+
+## A trading halt and mass cancels (D88)
+
+`npx stryker run --mutate` over the changed lines of the engine, the state hash, the log, the snapshots, the server, the leader's desk and the random markets, and over `web/src/exchange/stop.ts`, each part with
+the tests that belong to it. The OCaml side: `npm run ocaml:mutants`, whose logs now have halts and mass cancels, too.
+
+**Gaps** found and fixed. The tests did not notice it when
+- the text of the new answers was wrong (`src/replay/canonical.ts`): only `npm run ocaml:diff` compared it, as for D87;
+- recovery had to begin once more, because the newest snapshot belonged to another log, and then did not remember what it had answered to a mass cancel;
+- a record of a phase change had a field too many. That was so before D88 as well: only the comparison with OCaml read such records;
+- the leader of three machines kept the operator's name for good, as if he had sent an order;
+- the ref of a cancel belonged to the operator, if another program has written the record in its own way. That line is older, too;
+- whoever has no place left for the state of the market did not hear why. Older as well.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `engine.ts` | the stage of the auction is not asked before `closeAt` | only the random close has one, and nothing is as late as `undefined` |
+| `eventLog.ts`, `logText.ts` | a `case` that shares its lines with the one before it | there is nothing in it to remove |
+| `positions.ts` | the answer to a new order might be missing | there is always one |
+| `largeSnapshot.ts`, `http.ts` | write a field without a value | JSON leaves it out |
+| `http.ts` | another name for the one budget of all traders | there is only one |
+| `http.ts` | the state for a new page is packed again for everybody | that only costs time |
+| `recovery.ts` | the long way through the log in place of the short one | that is what the short one is compared with |
+| `recovery.ts` | the third way through the log does not tell the answers | the first one has told the ones behind the snapshot already, and nobody is promised older ones |
+| `market.ts` | a name that is a trader's for good is kept once more | it is there already, so nothing is written |
+| `stop.ts` | two equal names in the list of traders | every name is there once |
+| `haltMix.ts` | other chances, as long as every situation still comes up | `test/model/plainMarket.test.ts` asks for the situations, not for how often |
