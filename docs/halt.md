@@ -1,7 +1,7 @@
 # Stopping a market: the halt, and cancelling all orders at once
 
 For the operator of a server (`npm run serve`), and for a trader who wants all of his orders out of the market now. The decisions with their reasons are D88 and D89 in
-[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H60 in [SPEC.md](../SPEC.md).
+[DECISIONS.md](../DECISIONS.md), the rules with their tests are H1 to H62 in [SPEC.md](../SPEC.md).
 
 ## The commands
 
@@ -63,6 +63,8 @@ A halt only takes something away. What the phase does not allow is not allowed i
 
 The market stays halted when its phase changes, when the server is started again, and when another machine of a cluster begins to lead. Only `Resume` ends it.
 
+A halt is about orders and nothing else: everybody can sign in and read, and the operator can take back tokens and choose another leader as always.
+
 ## With a script
 
 The calls are the ones for orders, `POST /api/orders`. The operator needs a name like everybody, and his key in `x-operator`. The key is behind `#operator=` in the link that the server prints, or the
@@ -111,6 +113,20 @@ Without a `ref` a second one is a new command: it also cancels what has come in 
 | 403 | the key is missing or wrong, or these are the orders of somebody else |
 | 429 | only for a trader's `CancelAll`: 3 at once, then one every 2 seconds, and 50 a second for all traders together. For the operator there is no limit |
 | 503 "not confirmed", "no leader" | only in a cluster: see below |
+
+## What have the operators done?
+
+Everything that an operator does to the market is an event, so it is in the log for good, with its place, its time (`ts`, milliseconds since 1970) and its `ref`:
+
+```bash
+grep -E '"type":"(Halt|Resume|OperatorCancel|ConfigSet|PhaseChange)"' data/market/log.ndjson
+```
+
+A request that was refused is not there, because it has done nothing. What a cancel has done follows from the events before it: `npm run feed -- <log> --level 3` shows for every event which orders it has
+taken out of the book.
+
+All operators have the same key, so the log can't say which of them it was. Whoever sends commands with a script can put his name into the `ref`, for example `vikram-halt-17`. That is a note, and not a
+proof. Taking back tokens is not a command to the market: it is in `names.key`, without a time.
 
 ## On three machines
 

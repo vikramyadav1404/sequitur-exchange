@@ -382,6 +382,8 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | H58 | On three machines a mass cancel is about what is open at its place in the log, also about what its sender could not know | `test/cluster/halt.test.ts` > "a mass cancel is about what is open at its place in the log, and not about what its sender saw: also about a trade and an order that were on their way before it" |
 | H59 | Commands of two operators at two machines at the same moment have one order, the same everywhere | `test/cluster/halt.test.ts` > "two operators at two machines at the same moment: each command has one place, the same everywhere, and every order is cancelled once" |
 | H60 | A machine that is behind says where the command is and how far it is itself, and not what the command has done | `test/server/halt.test.ts` > "a machine that is behind the others says at which place the command is, but not what it has done; and its status says how far it has got itself" |
+| H61 | Whatever an operator has done to the market is in the log, with its time and its ref, and nothing that was refused | `test/server/halt.test.ts` > "the log says what the operators have done, when, and with which ref, and nothing of what was refused. The guide has the command that shows it" |
+| H62 | A halt is about orders: signing in and taking back tokens go on | `test/server/halt.test.ts` > "is about orders and nothing else: everybody can sign in, and the operator can take back tokens" |
 
 ## Log rules
 

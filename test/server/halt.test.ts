@@ -2,6 +2,7 @@
 // left after a repeated request, a restart or a crash. What the engine does then is in test/stories/halt.stories.test.ts.
 
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
@@ -129,6 +130,15 @@ describe("a halted market", () => {
     expect(m.haltedAt()).toBe(0);
     expect(reasonOf(buy(98, 3))).toEqual(["Accepted"]);
     expect(reasonOf(buy(98, 4))).toEqual(["risk: order qty above limit"]);
+  });
+
+  it("is about orders and nothing else: everybody can sign in, and the operator can take back tokens", () => {
+    const { m, operator } = start();
+    operator(HALT);
+    const last = m.last();
+    const { token } = join(m, "Uma");
+    const fresh = m.revoke("Uma" as ParticipantId);
+    expect([m.who(token), fresh.ok && m.who(fresh.value.token), m.last()]).toEqual([undefined, "Uma", last]);
   });
 
   it("the house does not trade in it either, and starts again after it", () => {
@@ -298,6 +308,33 @@ describe("after a restart", () => {
       }
     }
     expect(seen).toEqual(new Set(["it does not after the program started again", "it does not after a power cut", "it counts after the program started again"]));
+  });
+
+  it("the log says what the operators have done, when, and with which ref, and nothing of what was refused. The guide has the command that shows it", () => {
+    const { fs, m, clock, asha, operator } = start();
+    const [t, seq] = [clock.ms, m.last()];
+    const did = (body: object) => (clock.ms++, operator(body));
+    did({ ...HALT, ref: "vikram-halt-1" });
+    did({ ...of("Asha"), ref: "vikram-2" });
+    m.submit(asha, buy(95, 1)); // refused by the engine, but no operator has sent it
+    m.submit(asha, { ...HALT, ref: "mine" }); // she is no operator
+    did(of("asha")); // nobody has this name
+    did({ ...HALT, ref: "vikram-halt-1" }); // the same one again
+    did({ type: "ConfigSet", config: {} });
+    did({ ...CLOSED, ref: "ravi-3" });
+    did({ ...RESUME, ref: "ravi-4" });
+    m.submit(asha, MINE);
+    const guide = readFileSync("docs/halt.md", "utf8");
+    const pattern = /^grep -E '(.+)' data\/market\/log\.ndjson$/m.exec(guide)?.[1] as string;
+    const lines = (fs.read(`${DIR}/${LOG_NAME}`) as string).split("\n").filter((line) => new RegExp(pattern).test(line));
+    expect(lines.map((line) => JSON.parse(line)).slice(1)).toMatchObject([ // the first one is the beginning of the market, with its limits
+      { seq: seq + 1, ts: t + 1, ref: "vikram-halt-1", command: { type: "Halt" } },
+      { seq: seq + 2, ts: t + 2, ref: "vikram-2", command: { type: "OperatorCancel", participant: "Asha" } },
+      { seq: seq + 4, ts: t + 5, command: { type: "ConfigSet", config: {} } },
+      { seq: seq + 5, ts: t + 6, ref: "ravi-3", command: { type: "PhaseChange", to: "Closed" } },
+      { seq: seq + 6, ts: t + 7, ref: "ravi-4", command: { type: "Resume" } },
+    ]);
+    expect(lines).toHaveLength(6);
   });
 
   it("whoever only has the log comes to the same state, halted or not, and the same answers", () => {

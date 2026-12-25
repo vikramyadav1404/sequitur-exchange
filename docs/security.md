@@ -41,6 +41,8 @@ There are no passwords and no accounts. A name belongs to whoever takes it first
   refs (D59): the same command with the same ref counts once. A server that others can reach wants a ref with every command.
 - **To put somebody out**: take his tokens back, and then cancel all of his orders ([halt.md](halt.md)). In this order nothing of him can come in after that: who sends a request is looked up when all
   of it has arrived.
+- **What an operator has done** to the market is in its log, with the time and the ref ([halt.md](halt.md#what-have-the-operators-done)). All operators have one key, so the log can't say which of
+  them it was. A request that was refused is written down nowhere, also not one with a wrong key.
 - It proves nothing for the traders of the house or of an imported log. Nobody can trade as them, even with the right key.
 
 ## What one client can take
