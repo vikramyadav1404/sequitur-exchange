@@ -34,6 +34,23 @@ export const looksLikePseudonym = (name: string): boolean => /^T-[0-9A-Z]{8}$/i.
 export type NamesReply = { readonly traders: readonly { readonly participant: string; readonly name: string }[] };
 /** After so many seconds without a sign of life his orders are cancelled (D94); 0: never. */
 export type AliveReply = { readonly cancelAfter: number };
+/** A trade as everybody may see it: when, at which price, how many, and who has come to whom. In the closing auction nobody has. */
+export type PublicTrade = { readonly ts: number; readonly price: number; readonly qty: number; readonly side: "Buy" | "Sell" | "Auction" };
+/**
+ * All that somebody without a name gets to know about the market (D96). `at` says which one of these it is, and nothing else: ask again with it, and the answer comes
+ * when there is another one. `bids` and `asks`: a price and all lots there, the best price first, and only the first ones. `trades`: the last ones since the server
+ * was started. `auction`, only while there is one: at which price it would trade now, and how much.
+ */
+export type PublicData = {
+  readonly at: string;
+  readonly phase: PhaseName;
+  readonly halted: boolean;
+  readonly lastPrice: number | null;
+  readonly bids: readonly (readonly [number, number])[];
+  readonly asks: readonly (readonly [number, number])[];
+  readonly auction?: { readonly price: number | null; readonly volume: number };
+  readonly trades: readonly PublicTrade[];
+};
 export type StatusReply = {
   readonly market: "sequitur";
   readonly last: number;

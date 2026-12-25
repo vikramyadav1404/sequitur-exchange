@@ -206,6 +206,23 @@ describe("passwords (D95)", () => {
   });
 });
 
+describe("the market for everybody (D96)", () => {
+  it("is there for everybody only with --public-data, on a server that others can reach, too", async () => {
+    const closed = await serve(newDir());
+    expect((await closed.get("/api/market")).status).toBe(403);
+    await stop(closed.process, "SIGKILL");
+    const open = await serve(newDir(), ["--public-data", "--name", "market.example.com", "--proxy"]);
+    const token = await enter(open, "Asha");
+    const { at } = (await (await open.get("/api/market")).json()) as { at: string };
+    const news = open.get(`/api/market?after=${at}`);
+    expect((await open.post("/api/orders", buy, token)).status).toBe(200);
+    const text = await (await news).text();
+    expect(JSON.parse(text)).toMatchObject({ phase: "Continuous", bids: [[90, 1]], asks: [], trades: [] });
+    expect(text).not.toMatch(/T-|Asha|r1|order/);
+    expect((await open.get("/api/log?after=0")).status).toBe(401);
+  });
+});
+
 describe("what is secret", () => {
   it("is in none of the lines that the server prints, and in no file that others can read", async () => {
     const dir = newDir();

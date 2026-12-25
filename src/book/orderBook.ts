@@ -471,10 +471,10 @@ export class OrderBook implements Book {
     });
   }
 
-  /** What is on offer at every price, best price first: the price, and all lots of its orders. O(levels). */
-  totals(side: Side): (readonly [Price, number])[] {
+  /** What is on offer at every price, best price first: the price, and all lots of its orders. O(levels), or less if only the first `most` are wanted. */
+  totals(side: Side, most = Infinity): (readonly [Price, number])[] {
     const out: (readonly [Price, number])[] = [];
-    this.sideBook(side).levels.walk((price, level) => (out.push([price, level.totalQty]), true));
+    this.sideBook(side).levels.walk((price, level) => out.push([price, level.totalQty]) < most);
     return out;
   }
 

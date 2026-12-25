@@ -1,7 +1,7 @@
 # Security: who can do what to a market, and what stops them
 
 For somebody who lets others into a market (`npm run serve`), and for somebody who wants to know what was thought of. The decisions are D75 to
-D77, D91 and D95 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N133 in [SPEC.md](../SPEC.md). Nobody from outside has examined
+D77, D91, D95 and D96 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N144 in [SPEC.md](../SPEC.md). Nobody from outside has examined
 this. The tests show that certain attacks do not work. They can't show that there are no others.
 
 ## Where trust ends
@@ -29,6 +29,7 @@ Two questions, asked one after the other: `caller()` finds out who sends a reque
 | `POST /api/login` | whoever knows the password of a name | the same | the same |
 | `POST /api/password` | no | his own, with the one that he has now | his own, with the one that he has now |
 | `POST /api/alive`: the timer for whoever is gone | no | his own | his own |
+| `GET /api/market` | only with `--public-data` | the same | the same |
 | `GET /api/log`, `GET /api/state` | only with `--public-log` | yes | yes |
 | `POST /api/orders`: a new order | no | in his own name | in his own name |
 | `POST /api/orders`: cancel, amend | no | his own orders | his own orders |
@@ -53,6 +54,34 @@ A name belongs to whoever takes it first, and a **token** proves it from then on
 - **What an operator has done** to the market is in its log, with the time and the ref ([halt.md](halt.md#what-have-the-operators-done)). All operators have one key, so the log can't say which of
   them it was. A request that was refused is written down nowhere, also not one with a wrong key.
 - It proves nothing for the traders of the house or of an imported log. Nobody can trade as them, even with the right key.
+
+## Who can see what
+
+| | Somebody without a name | A trader | The operator |
+|---|---|---|---|
+| that there is a market, in which phase it is, how many traders are there, how many events the log has | yes | yes | yes |
+| prices with all lots there, the last trades, what an auction would do now | with `--public-data` | yes | yes |
+| which orders come from the same trader, when he has changed or cancelled them, what was refused, his limits and his position: all of the log, under a pseudonym | with `--public-log` | yes | yes |
+| whose pseudonym it is | no | only his own | yes |
+| that somebody wants his orders cancelled when he is gone | no | only for himself, until it happens | how many do |
+| a password | no | no | no, only the record of it in the file |
+
+Two of these lines are more than on a real exchange: there a trader sees the prices and his own orders, but not all orders of the others. Here every browser replays the whole log and checks the server with it (D58), and that needs the log. If that is
+too much for a market, it is the wrong one for it: a pseudonym hides a name, not what somebody does.
+
+**`GET /api/market`** (D96) is for a program, or a page of your own, that only shows prices:
+
+```bash
+curl -s "$URL/api/market"
+```
+
+```json
+{"at":"9f31c07a-5","phase":"Continuous","halted":false,"lastPrice":101,"bids":[[100,7],[99,12]],"asks":[[102,3]],"trades":[{"ts":1766700000000,"price":101,"qty":2,"side":"Buy"}]}
+```
+
+The best 20 prices of each side with all lots there, and the last 50 trades since the server was started; during a closing auction also `auction`, with the price and the volume that it would have now. Ask again with `?after=<at>`, and the answer comes when
+something is different, or after 25 seconds. There is no order number, no pseudonym and no event number in it. It is made anew four times a second at most, and only if something in it has changed: so an order that is refused, or one that comes and
+goes between two looks, leaves no trace here. (`/api/status` counts all events, for everybody, but does not say what they were.) Pages of other sites can't read it (there are no CORS headers); a program can.
 
 ## Passwords
 
@@ -101,6 +130,7 @@ Every number is in `LIMITS` in `src/server/http.ts`. A client is an IPv4 address
 | 2000 bytes for a body, 8 KiB for the headers | the largest command is far below. A longer body is read up to 1 MB more, so that its sender sees the answer, and then cut off |
 | 16 requests on one connection without an answer | browsers send one after the other; more would pile up in memory |
 | 1000 waiting for news, 100 of one client, 10 of one trader | one for each open window. Six windows of one browser is the most that HTTP/1.1 allows |
+| 300 waiting for the public market data, 20 of one client | these have places of their own, so they take none from the traders. All of them get the same answer, which is made once |
 | 1000 requests of one client at once, then 500 a second | checking a request costs little. This is for programs that ask without a pause. Requests with the operator's key do not count, but ones with a wrong key do |
 | 20 new names of one client at once, then one every six seconds | a class can join together, but nobody can take all names in a moment. Coming back with a token does not count |
 | 30 passwords of one client at once, then one every 2 seconds | people mistype. A right one counts, too: each costs the server the same work |

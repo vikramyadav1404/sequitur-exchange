@@ -719,6 +719,10 @@ export class Market {
 
   // ---------- views ----------
 
+  /** For what everybody may see (src/server/publicData.ts). Never hand it out as it is. */
+  state(): EngineState {
+    return this.exchange.current();
+  }
   book() {
     return this.exchange.current().book.snapshot();
   }

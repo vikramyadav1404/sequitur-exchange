@@ -781,3 +781,8 @@ Planted by hand in `passwords.ts`, `names.ts`, `market.ts`, `http.ts`, `desk.ts`
 settings, the runner and the real program. At first nobody noticed that three of the rules for easy passwords did nothing that another one did not do in the examples, that somebody with a password could lose his place when all names
 were taken, that the operator could have set a password for somebody else at another machine, that a new account did not count as a new name, or that a try was used up when the line was full. There are tests for these now, and every
 mistake is noticed.
+
+## What everybody may see (D96)
+
+Planted by hand in `publicData.ts`, `http.ts`, `orderBook.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that an answer that somebody had already got went on changing, that every event ordered a look of its own, that a
+new process could have the numbers of the old one, or that a place was not given back after a wait without news. There are tests for these now, and every mistake is noticed.

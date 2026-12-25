@@ -1,6 +1,8 @@
 // HTTP IN FRONT OF THE SHARED MARKET (D58). Uses only node:http. Everything is JSON, except the page:
 //
 //   GET  /                                  the web app, one HTML file
+//   GET  /api/market?after=<at>             -> what everybody may see: prices, quantities and trades (D96), without a token. Only if the operator wants it. With
+//                     `after` the answer comes when there is something else than what was `at`
 //   GET  /livez                             -> {"ok":true}: the program answers
 //   GET  /readyz                            -> {"ready":true}, or 503 and why not: it can take orders (docs/monitoring.md, D93)
 //   GET  /metrics                           -> numbers for a program that watches the server, only with a key (src/server/watch.ts)
@@ -52,6 +54,7 @@ import { DamagedHistoryError } from "./history.js";
 import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import { deskOf, type Desk } from "./desk.js";
 import { matches, problemWith, recordOf } from "./passwords.js";
+import type { PublicFeed } from "./publicData.js";
 import { countsFor, type Answer, type Market } from "./market.js";
 import { same } from "./names.js";
 import type { ClusterStatus, Cursor, NamesReply, NewNames, StatusReply, Why } from "./protocol.js";
@@ -71,6 +74,8 @@ export const LIMITS = {
   waiting: 1_000, // clients that wait for the next event
   waitingPerTrader: 10, // open windows of one trader
   waitingPerClient: 100,
+  watching: 300, // without a name; traders have places of their own
+  watchingPerClient: 20,
   requests: { burst: 1_000, perSecond: 500 } as Rate, // of one client, whatever they ask for
   joins: { burst: 20, perSecond: 1 / 6 } as Rate, // new names for one client
   signIns: { burst: 30, perSecond: 1 / 2 } as Rate, // passwords that one client sends
@@ -89,7 +94,7 @@ const BULK = 200;
 const JSON_TYPE = "application/json; charset=utf-8";
 const METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8";
 /** Every other address counts as "other": whoever makes up addresses must not make the metrics grow. */
-const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/register", "POST /api/login", "POST /api/password", "POST /api/revoke", "POST /api/alive", "POST /api/orders"]);
+const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "GET /api/market", "POST /api/join", "POST /api/register", "POST /api/login", "POST /api/password", "POST /api/revoke", "POST /api/alive", "POST /api/orders"]);
 
 const STATUS: Record<Why, number> = {
   "bad request": 400,
@@ -146,6 +151,8 @@ export type HttpOptions = {
   readonly onConnection?: (by: 1 | -1) => void;
   /** A request of this trader has come. */
   readonly onHeard?: (who: ParticipantId) => void;
+  /** What everybody may see (D96). Undefined: nothing but the status. */
+  readonly publicData?: Pick<PublicFeed, "read" | "news" | "watchers">;
   /** Who gets a new name (D95). Default: everybody who comes. */
   readonly newNames?: NewNames;
   /** Somebody has sent a password for a name, and it was right or wrong. */
@@ -177,6 +184,7 @@ export function createMarketServer(o: HttpOptions): Server {
   const passwords = { of: new Budgets(limits.signIns, now), wrong: new Budgets(limits.guesses, now), line: new Queue(limits.hashing.atOnce, limits.hashing.inLine) };
   const newNames = o.newNames ?? "open";
   const forAll = { orders: new Budgets(limits.orders, now, 1), stops: new Budgets(limits.stops, now, 1), nothing: undefined };
+  const watching = new Places(limits.watchingPerClient);
   const waitingOf = { trader: new Places(limits.waitingPerTrader), client: new Places(limits.waitingPerClient) };
   const bulk = { line: new Queue(limits.bulk.atOnce, limits.bulk.inLine), client: new Places(limits.bulk.perClient) };
 
@@ -244,6 +252,8 @@ export function createMarketServer(o: HttpOptions): Server {
         if (url.search !== "") return no("bad request", "this address has no fields");
         return { status: 200, body: { traders: market.pseudonyms() } satisfies NamesReply };
       }
+      case "GET /api/market":
+        return publicData(res, url, client);
       case "POST /api/join": {
         const body = await readJson(req, res);
         if (!body.ok) return reply(body);
@@ -312,6 +322,21 @@ export function createMarketServer(o: HttpOptions): Server {
       if (trader !== undefined && caller(req).trader === undefined) return no("not signed in", NEEDS_TOKEN);
     }
     return { status: 200, body: read() };
+  };
+
+  /** The same for everybody, with a token or without one. */
+  const publicData = async (res: ServerResponse, url: URL, client: string): Promise<Reply> => {
+    if (o.publicData === undefined) return no("not allowed", "the operator of this server does not show the market to everybody");
+    const after = url.searchParams.get("after");
+    if ([...url.searchParams.keys()].join() !== (after === null ? "" : "after")) return no("bad request", "the only field of this address is after");
+    if (after === o.publicData.read().at) {
+      const giveBack = o.publicData.watchers() < limits.watching ? watching.take(client) : undefined;
+      if (giveBack === undefined) return refuse("full", "too many clients are watching");
+      const gone = new AbortController();
+      res.once("close", () => gone.abort());
+      await o.publicData.news(after, AbortSignal.any([gone.signal, AbortSignal.timeout(o.waitMs ?? WAIT_MS)])).finally(giveBack);
+    }
+    return { status: 200, body: o.publicData.read(), again: true };
   };
 
   const isFar = (from: Cursor): boolean => market.last() - from.after > BULK;

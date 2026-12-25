@@ -5,6 +5,7 @@
 //   --name <n>   a name under which others reach this server, as in the address of the page (more than one: a,b)
 //   --proxy      there is a proxy or tunnel in front of it, which speaks TLS and says in x-forwarded-for who is calling
 //   --host <a>   listen on this address; a host in the internet usually wants 0.0.0.0, and then --name, too
+//   --public-data  everybody can read prices, quantities and trades at /api/market, without a name and without seeing whose they are (D96)
 //   --public-log everybody can read the log, not only who has a name. It says who sent every order
 //   --accounts <who>  who gets a new name (D95). "open": whoever comes, and a password is his choice; "password": whoever sets one; "operator": only
 //                whom the operator gives one
@@ -33,13 +34,14 @@ import { House, type Floor } from "../server/house.js";
 import { createMarketServer, LIMITS } from "../server/http.js";
 import { Market } from "../server/market.js";
 import { KEY_NAME, newKey } from "../server/names.js";
+import { PublicFeed } from "../server/publicData.js";
 import { Watch } from "../server/watch.js";
 import { joinPath } from "../storage/fs.js";
 import { makePrivate, nodeFs, othersCanRead } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
 import { recoveryNotes, takeMarket } from "./market.js";
 
-const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster", "accounts"], ["first", "lan", "proxy", "public-log", "new-names-key", "no-house"]);
+const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster", "accounts"], ["first", "lan", "proxy", "public-log", "public-data", "new-names-key", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
 const wanted = serveConfig({
   port: args.flags.get("port") ?? process.env["PORT"],
@@ -48,6 +50,7 @@ const wanted = serveConfig({
   lan: args.switches.has("lan"),
   behindProxy: args.switches.has("proxy"),
   publicLog: args.switches.has("public-log"),
+  publicData: args.switches.has("public-data"),
   accounts: args.flags.get("accounts"),
   operatorKey: process.env["SEQUITUR_OPERATOR_KEY"],
   metricsKey: process.env["SEQUITUR_METRICS_KEY"],
@@ -85,7 +88,11 @@ if (othersCanRead(dir)) notes.push(`market:      other users of this computer ca
 
 const watch = new Watch();
 const disk = watch.measured(nodeFs);
-const onEvent = (event: SequencedEvent, outputs: readonly Output[]): void => watch.event(event, outputs);
+let publicData: PublicFeed | undefined; // as soon as the market is open
+const onEvent = (event: SequencedEvent, outputs: readonly Output[]): void => {
+  watch.event(event, outputs);
+  publicData?.event(event, outputs);
+};
 const begun = performance.now();
 const runner = cluster === undefined ? undefined : openLog(() => openMachine(cluster));
 const market =
@@ -103,6 +110,8 @@ const market =
 
 const notReady = (): string | undefined => (market.isOpen() ? runner?.machine.notReady() : "the market is closed");
 watch.opened({ market, recoverySeconds: (performance.now() - begun) / 1_000, isReady: () => notReady() === undefined, ...(runner === undefined ? {} : { cluster: () => runner.machine.figures() }) });
+
+if (config.publicData) publicData = new PublicFeed(() => market.state());
 
 // Whoever is gone and has asked for it (D94). In a cluster the machines do this together.
 const absent = runner === undefined ? new Absent(market, { onCancelled: () => watch.cancelledForAbsence() }) : undefined;
@@ -151,6 +160,7 @@ const server = createMarketServer({
   onAnswer: (route, status, ms) => watch.answered(route, status, ms),
   onConnection: (by) => watch.connected(by),
   newNames: config.newNames,
+  ...(publicData === undefined ? {} : { publicData }),
   onPassword: (isRight) => watch.password(isRight),
   onHeard: (who) => (absent ?? runner?.machine)?.heard(who),
 });

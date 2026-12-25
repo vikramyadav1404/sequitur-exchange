@@ -508,6 +508,14 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: a request with the right key is not counted. One with a wrong key is, so nobody can try keys faster than before.
 - **Covered by**: `test/server/halt.test.ts` > "a program at the operator's own address that asks without a pause does not keep him out either, and a wrong key does not help it (B49)".
 
+## B50 - REAL: with three machines somebody with a stolen token could stay in while the operator put him out
+- **Found by**: asking, for the passwords of D95, what happens if two changes of the same name overtake each other.
+- **Counterexample**: the operator takes back the tokens of a trader. The leader writes that down, and until another disk has it, the old tokens are still good. In this moment whoever has stolen one presses
+  "Sign out elsewhere". That is a second change, behind the first one. When both count, the operator's new token is worthless and the thief's is good.
+- **Root cause**: the leader made the next claim from the one that counts at that moment, and did not look if there was another one on its way.
+- **Fix**: while a change of a trader's claim is on its way, a second one is refused with "try again in a moment". By then the stolen token is worthless.
+- **Covered by**: `test/server/passwords.test.ts` > "while a new claim is on its way there is no second one: whoever is being put out can't come back with it".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

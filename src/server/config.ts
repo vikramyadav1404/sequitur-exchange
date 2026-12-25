@@ -12,6 +12,7 @@ export type Given = {
   readonly lan: boolean;
   readonly behindProxy: boolean; // --proxy
   readonly publicLog: boolean;
+  readonly publicData: boolean; // --public-data: what src/server/publicData.ts makes of the market, without a name (D96)
   readonly accounts: string | undefined; // --accounts: who gets a new name (D95)
   readonly operatorKey: string | undefined; // the variable SEQUITUR_OPERATOR_KEY
   readonly metricsKey: string | undefined; // the variable SEQUITUR_METRICS_KEY
@@ -29,6 +30,7 @@ export type Config = {
   readonly names: ReadonlySet<string>;
   readonly behindProxy: boolean;
   readonly openLog: boolean;
+  readonly publicData: boolean;
   readonly newNames: NewNames;
   readonly needsRef: boolean;
   readonly operatorKey: string | undefined; // undefined: make one
@@ -82,6 +84,7 @@ export function serveConfig(g: Given): Result<Config> {
     names: new Set([...HERE, ...given, ...(g.lan ? g.ownNames.map((n) => n.toLowerCase()) : [])]),
     behindProxy: g.behindProxy,
     openLog: g.publicLog,
+    publicData: g.publicData,
     newNames,
     needsRef: reachable,
     operatorKey: g.operatorKey,

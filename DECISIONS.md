@@ -1561,3 +1561,25 @@ was nothing worth them. That was a choice for a demo, and not for a market that 
 | A reset by e-mail | an address is one more secret about people, and there is no mail server here |
 | To check passwords in a list of stolen ones | a large file that gets old, or a question to a stranger |
 | Passwords in the log | everybody reads the log |
+
+## D96 - What everybody may see (extends D43, D58, D76 and D91)
+Without a name there was nothing to see on a server but the status, or with `--public-log` everything: every order, every change, everything that was refused, and which of it comes from the same trader. A market shows its prices to everybody, and
+that much only to nobody.
+
+- **It is put together from what is public, and not the log with something left out.** The type `PublicData` is the list. Whoever adds a field to the log later does not have to think of it here; nothing gets out by being forgotten.
+- **All lots at a price, and not the orders.** The same as in the L2 feed (D43): no order number, and not how many orders there are.
+- **Nothing about what is not public, also not that there was something.** So it has no event numbers: with them one could see for each change how many
+  commands came before it that did nothing. (How many events there are in all is in the status, which every page needs before it has a name.) `at` counts the changes of this answer, and begins with
+  a random number, so that it says nothing about the time before, and nobody waits for the next number of a server that was started again.
+- **It is made anew every quarter of a second at most.** That is often enough for eyes, it costs the same for one reader or 300, and nobody without a name can watch every single step of the others.
+- **An answer has everything in it**, and not only what has changed. So nobody can miss a piece, and there is nothing to put together. With 20 prices and 50 trades it is small.
+- **The trades since the start.** The ones before are in the log, and to look for them there would cost every start something. The last price is known also after a start.
+- **Off by default**, like the log. Who has a server for his friends does not want to show it to everybody because of an update.
+
+| Rejected | Why |
+|---|---|
+| The log without the participants | orders, their numbers and their times would still say who is who after a while, and a replay would not work with it |
+| The messages of the L2 feed, one by one | they have the number of the event in them; whoever comes later needs a picture of the market first, and has to notice gaps; and a slow reader needs all of them |
+| Server-sent events or a WebSocket | the long poll is there, with its limits and its tests, and a reader who wants the newest state needs no more |
+| On by default if everybody can take a name anyway | then the switch for names would silently decide about this, too |
+| CORS headers for pages of other sites | nobody has asked for it, and "no other site may read an answer" is a sentence without exceptions as long as there is none |

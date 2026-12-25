@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { serveConfig, warnings, type Given } from "../../src/server/config.js";
 
-const nothing: Given = { port: undefined, host: undefined, name: undefined, lan: false, behindProxy: false, publicLog: false, accounts: undefined, operatorKey: undefined, metricsKey: undefined, ownNames: ["192.168.1.5", "Laptop", "Laptop.local"], openFiles: 4096 };
+const nothing: Given = { port: undefined, host: undefined, name: undefined, lan: false, behindProxy: false, publicLog: false, publicData: false, accounts: undefined, operatorKey: undefined, metricsKey: undefined, ownNames: ["192.168.1.5", "Laptop", "Laptop.local"], openFiles: 4096 };
 const config = (more: Partial<Given>) => {
   const r = serveConfig({ ...nothing, ...more });
   if (!r.ok) throw new Error(r.error);
@@ -17,7 +17,7 @@ const error = (more: Partial<Given>) => {
 describe("the settings of a server", () => {
   it("without arguments only this computer can reach it, under its three names", () => {
     const c = config({});
-    expect(c).toEqual({ port: 8080, host: "127.0.0.1", reachable: false, names: new Set(["localhost", "127.0.0.1", "[::1]"]), behindProxy: false, openLog: false, newNames: "open", needsRef: false, operatorKey: undefined, metricsKey: undefined, connections: 1000 });
+    expect(c).toEqual({ port: 8080, host: "127.0.0.1", reachable: false, names: new Set(["localhost", "127.0.0.1", "[::1]"]), behindProxy: false, openLog: false, publicData: false, newNames: "open", needsRef: false, operatorKey: undefined, metricsKey: undefined, connections: 1000 });
     expect(warnings(c)).toEqual([]);
     for (const host of ["localhost", "127.0.0.1", "127.9.9.9", "127.10.20.30", "::1"]) expect(config({ host }).reachable, host).toBe(false);
   });
