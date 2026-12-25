@@ -4,6 +4,7 @@ import type { EngineCommand, SeqNo } from "../domain/types.js";
 import { encodeEvent } from "../log/eventLog.js";
 import { canonicalReplay } from "../replay/canonical.js";
 import { randomCommands, randomLog } from "./logText.js";
+import { amendMix, MOST_AMENDED } from "./amendMix.js";
 import { marketMix } from "./marketMix.js";
 import { shrinkList } from "./shrink.js";
 
@@ -33,15 +34,24 @@ export type SeedResult = Difference & {
   readonly commands: readonly EngineCommand[] | undefined;
 };
 
+/** Every second seed has both kinds of amends (D87), and the others only the ones of older logs. */
+const hasBoth = (seed: number): boolean => seed % 2 === 0;
+
 /** Compare both engines on the random log of one seed. */
 export function checkSeed(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
-  const commands = randomCommands(seed, events);
+  const commands = randomCommands(seed, events, hasBoth(seed));
   return check(commands, randomLog(seed, commands), other);
 }
 
 /** The same for the other mix of commands (D71), in a log as our own writer makes it. */
 export function checkMix(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
-  const commands = marketMix(seed, events);
+  const commands = marketMix(seed, events, 1, hasBoth(seed));
+  return check(commands, plainLog(commands), other);
+}
+
+/** The same for orders that are changed while they are filled (D87). In every third log the quantities are as large as they can be with exact sums. */
+export function checkAmends(seed: number, events: number, other: OtherEngine): SeedResult | undefined {
+  const commands = amendMix(seed, events, seed % 3 === 0 ? Math.floor(Number.MAX_SAFE_INTEGER / (events * MOST_AMENDED)) : 1);
   return check(commands, plainLog(commands), other);
 }
 

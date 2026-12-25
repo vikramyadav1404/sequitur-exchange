@@ -82,8 +82,8 @@ describe("plans", () => {
     expect(new Set(phases)).toEqual(new Set(["PreOpen", "Continuous", "AuctionInput", "AuctionNoCancel", "AuctionRandomClose", "Closed"]));
     const stp = commands.flatMap((c) => ("stp" in c ? [c.stp] : []));
     expect(new Set(stp)).toEqual(new Set(["CancelResting", "CancelAggressing", "CancelBoth", "DecrementAndCancel"]));
-    const amends = commands.flatMap((c) => (c.type === "Amend" ? [`${"newPrice" in c ? "price" : ""}${"newQty" in c ? "qty" : ""}`] : []));
-    expect(new Set(amends)).toEqual(new Set(["price", "qty", "priceqty"]));
+    const amends = commands.flatMap((c) => (c.type === "Amend" ? [`${"newPrice" in c ? "price" : ""}${"newQty" in c ? "qty" : ""}${"newTotalQty" in c ? "whole" : ""}`] : []));
+    expect(new Set(amends)).toEqual(new Set(["price", "qty", "priceqty", "whole", "pricewhole"]));
     const withStp = commands.flatMap((c) => ("stp" in c ? [c.type] : []));
     expect(new Set(withStp)).toEqual(new Set(["NewLimit", "NewMarket", "NewIOC", "NewFOK"]));
     expect(commands.every((c) => c.type !== "ConfigSet" || c.config.overrides?.length !== 0)).toBe(true);

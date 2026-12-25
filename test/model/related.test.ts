@@ -6,6 +6,7 @@ import { initialState, stepInPlace, type EngineState } from "../../src/engine/en
 import { canonicalState, stateHash } from "../../src/replay/replay.js";
 import { decodeSnapshot, encodeSnapshot } from "../../src/storage/snapshot.js";
 import { valid } from "../../src/sim/commands.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { LEGACY_PARTICIPANT, ref, type EngineCommand, type OrderId, type Output, type Qty, type SeqNo, type Side } from "../../src/domain/types.js";
 
@@ -27,7 +28,7 @@ function run(commands: readonly EngineCommand[], ts: (i: number) => number = () 
 /** Changes every price, quantity, name, order id and side of a command or an output in the same way. */
 type Change = { price?: (n: number) => number; qty?: (n: number) => number; name?: (s: string) => string; id?: (n: number) => number; side?: (s: Side) => Side };
 const PRICES = new Set(["price", "newPrice", "refPrice"]);
-const LOTS = new Set(["qty", "newQty", "by", "remainingQty", "volume", "maxOrderQty", "maxAbsPosition"]);
+const LOTS = new Set(["qty", "newQty", "newTotalQty", "filled", "by", "remainingQty", "volume", "maxOrderQty", "maxAbsPosition"]);
 function apply<T>(x: T, c: Change): T {
   const go = (v: unknown, key: string): unknown => {
     if (Array.isArray(v)) return v.map((e) => go(e, key));
@@ -45,14 +46,18 @@ function apply<T>(x: T, c: Change): T {
 }
 const same = (seed: number, commands: readonly EngineCommand[], other: readonly EngineCommand[], c: Change): void => {
   const [a, b] = [run(commands).answers, run(other).answers];
-  a.forEach((outputs, i) => expect(b[i], `marketMix(${seed}, ${EVENTS}), event ${i + 1}: ${JSON.stringify(commands[i])}`).toEqual(apply(outputs, c)));
+  a.forEach((outputs, i) => expect(b[i], `seed ${seed}, event ${i + 1}: ${JSON.stringify(commands[i])}`).toEqual(apply(outputs, c)));
 };
 
-describe("related markets", { timeout: 3_600_000 }, () => {
+describe.each([
+  ["related markets", (seed: number) => marketMix(seed, EVENTS)],
+  ["related markets in which orders are changed while they are filled", (seed: number) => amendMix(seed, EVENTS)], // D87
+] as const)("%s", { timeout: 3_600_000 }, (_name, mix) => {
+
   it("names of traders and numbers of orders change nothing but themselves, even if later orders have smaller numbers", () => {
     const c: Change = { name: (s) => (s === LEGACY_PARTICIPANT ? s : `z${[...s].reverse().join("")}`), id: (n) => 5_000_000 - n };
     for (const seed of seeds) {
-      const commands = marketMix(seed, EVENTS);
+      const commands = mix(seed);
       same(seed, commands, commands.map((x) => apply(x, c)), c);
     }
   });
@@ -61,7 +66,7 @@ describe("related markets", { timeout: 3_600_000 }, () => {
     const c: Change = { price: (n) => n + 7_000 };
     for (const seed of seeds) {
       // The band is a share of the reference price, so the logs with an auction are not related in this way.
-      const commands = marketMix(seed, EVENTS).filter((x) => x.type !== "PhaseChange");
+      const commands = mix(seed).filter((x) => x.type !== "PhaseChange");
       same(seed, commands, commands.map((x) => apply(x, c)), c);
     }
   });
@@ -69,7 +74,7 @@ describe("related markets", { timeout: 3_600_000 }, () => {
   it("every quantity and every limit times 1000", () => {
     const c: Change = { qty: (n) => n * 1000 };
     for (const seed of seeds) {
-      const commands = marketMix(seed, EVENTS);
+      const commands = mix(seed);
       same(seed, commands, commands.map((x) => apply(x, c)), c);
     }
   });
@@ -77,7 +82,7 @@ describe("related markets", { timeout: 3_600_000 }, () => {
   it("buyers and sellers exchanged, and the prices turned over: continuous trading knows no side that is better", () => {
     const c: Change = { side: (s) => (s === "Buy" ? "Sell" : "Buy"), price: (n) => 20_000 - n };
     for (const seed of seeds) {
-      const commands = marketMix(seed, EVENTS).filter((x) => x.type !== "PhaseChange");
+      const commands = mix(seed).filter((x) => x.type !== "PhaseChange");
       same(seed, commands, commands.map((x) => apply(x, c)), c);
     }
   });
@@ -87,10 +92,10 @@ describe("related markets", { timeout: 3_600_000 }, () => {
     const refused = (x: EngineCommand, i: number): EngineCommand => (x.type.startsWith("New") ? x : i % 2 === 0 ? { type: "Cancel", orderId: nobody } : { type: "Amend", orderId: nobody, newQty: 1 as Qty });
     for (const seed of seeds) {
       // The random close comes at an event number that is drawn when it begins, so there every event counts, a refused one too (D42).
-      const commands = marketMix(seed, EVENTS).filter((x) => x.type !== "PhaseChange" || x.to !== "AuctionRandomClose");
+      const commands = mix(seed).filter((x) => x.type !== "PhaseChange" || x.to !== "AuctionRandomClose");
       const [plain, mixed] = [run(commands), run(commands.flatMap((x, i) => [x, refused(x, i)]))];
       mixed.answers.forEach((outputs, i) => {
-        if (i % 2 === 0) expect(outputs, `marketMix(${seed}, ${EVENTS}), event ${i / 2 + 1}`).toEqual(plain.answers[i / 2]);
+        if (i % 2 === 0) expect(outputs, `seed ${seed}, event ${i / 2 + 1}`).toEqual(plain.answers[i / 2]);
         else expect(outputs.map((o) => o.type)).toEqual(["Rejected"]);
       });
       const text = (s: EngineState) => canonicalState(s).replace(/"lastSeq":\d+/, "");
@@ -100,7 +105,7 @@ describe("related markets", { timeout: 3_600_000 }, () => {
 
   it("the time and the reference of a command change nothing", () => {
     for (const seed of seeds) {
-      const commands = marketMix(seed, EVENTS);
+      const commands = mix(seed);
       const [a, b] = [run(commands), run(commands, (i) => 1_900_000_000_000 - i * 17)];
       expect(b.answers).toEqual(a.answers);
       expect(stateHash(b.state)).toBe(stateHash(a.state));
@@ -109,17 +114,17 @@ describe("related markets", { timeout: 3_600_000 }, () => {
 
   it("a market that is written down and read again after every event goes on in the same way", () => {
     for (const seed of seeds.slice(0, Math.ceil(LOGS / 4))) {
-      const commands = marketMix(seed, EVENTS);
-      const whole = run(commands);
+      const commands = mix(seed);
+      const straight = run(commands);
       let state = initialState();
       commands.forEach((command, i) => {
         const read = decodeSnapshot(encodeSnapshot(state));
         if (!read.ok) throw new Error(read.error);
         const r = stepInPlace(read.value, { seq: (i + 1) as SeqNo, ts: 0, command });
-        expect(r.outputs, `marketMix(${seed}, ${EVENTS}), event ${i + 1}`).toEqual(whole.answers[i]);
+        expect(r.outputs, `seed ${seed}, event ${i + 1}`).toEqual(straight.answers[i]);
         state = r.state;
       });
-      expect(stateHash(state)).toBe(stateHash(whole.state));
+      expect(stateHash(state)).toBe(stateHash(straight.state));
     }
   });
 });

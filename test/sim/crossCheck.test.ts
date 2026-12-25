@@ -6,8 +6,9 @@ import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { encodeEvent, encodeEventV2, parseEventLine, scanLog } from "../../src/log/eventLog.js";
 import { canonicalReplay } from "../../src/replay/canonical.js";
 import { limitsFor } from "../../src/risk/riskGate.js";
-import { checkMix, checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
+import { checkAmends, checkMix, checkSeed, compareReplays, firstDifference, plainLog } from "../../src/sim/crossCheck.js";
 import { damageLog, ODD_VALUES, randomCommands, randomLog, writeLog, type Damage } from "../../src/sim/logText.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { Rand } from "../../src/sim/rand.js";
 import { LEGACY_PARTICIPANT, participantId, price, ref, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
@@ -62,6 +63,25 @@ describe("the other mix of commands", () => {
     const found = seeds.slice(0, 40).flatMap((seed) => checkMix(seed, 60, wrong) ?? []);
     expect(found.length).toBeGreaterThan(5);
     expect(Math.min(...found.map((r) => r.commands?.length ?? Infinity))).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("orders that are changed while they are filled", () => {
+  it("the same seed gives the same commands, and most logs have an order that is changed after a fill and one that is ended by its amend", () => {
+    expect(amendMix(5, 200)).toEqual(amendMix(5, 200));
+    const texts = seeds.slice(0, 100).map((seed) => canonicalReplay(plainLog(amendMix(seed, 200)), 200));
+    expect(texts.filter((t) => /"filled":[1-9]/.test(t)).length).toBeGreaterThan(80);
+    expect(texts.filter((t) => t.includes('"byAmend":true')).length).toBeGreaterThan(50);
+    for (const type of ["price|newPrice", "newTotalQty", "newQty"]) expect(seeds.some((seed) => new RegExp(`"(?:${type})":`).test(JSON.stringify(amendMix(seed, 50))))).toBe(true);
+  });
+
+  it("a difference is found, with a short list of commands that shows it", () => {
+    expect(checkAmends(3, 60, canonicalReplay)).toBeUndefined();
+    // Another engine that forgets what was filled before the amend.
+    const wrong = (text: string, every: number) => canonicalReplay(text, every).replace(/"filled":[1-9]\d*/g, '"filled":0');
+    const found = seeds.slice(0, 40).flatMap((seed) => checkAmends(seed, 60, wrong) ?? []);
+    expect(found.length).toBeGreaterThan(5);
+    expect(Math.min(...found.map((r) => r.commands?.length ?? Infinity))).toBe(3); // an order, a fill, an amend
   });
 });
 

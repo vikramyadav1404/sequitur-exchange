@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
 import { canonicalState } from "../../src/replay/replay.js";
 import { limitsFor } from "../../src/risk/riskGate.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { LEGACY_PARTICIPANT, type EngineCommand, type OrderId, type Output, type ParticipantId, type Price, type SeqNo, type Side } from "../../src/domain/types.js";
@@ -12,7 +13,7 @@ import { LEGACY_PARTICIPANT, type EngineCommand, type OrderId, type Output, type
 const LOGS = Number(process.env["MODEL_LOGS"] ?? 300);
 const EVENTS = 200;
 
-type Sent = { who: ParticipantId; side: Side; price: Price | undefined; came: number; left: number };
+type Sent = { who: ParticipantId; side: Side; price: Price | undefined; came: number; left: number; asked: number; traded: number };
 type Seen = { readonly id: OrderId; readonly side: Side; readonly price: Price; readonly qty: number; readonly who: ParticipantId };
 const restingIn = (s: EngineState): Seen[] => {
   const { bids, asks } = s.book.snapshot();
@@ -59,12 +60,12 @@ function watch(commands: readonly EngineCommand[]) {
 
     const amended = answered("Amended");
     if (answered("Accepted") !== undefined && "participant" in command) {
-      sent.set(command.orderId, { who: command.participant, side: command.side, price: "price" in command ? command.price : undefined, came: command.qty, left: 0 });
+      sent.set(command.orderId, { who: command.participant, side: command.side, price: "price" in command ? command.price : undefined, came: command.qty, left: 0, asked: command.qty, traded: 0 });
     }
     // Whoever is let in is not larger than allowed and, in continuous trading, not further from the last trade than the collar.
     if ("orderId" in command && command.type !== "Cancel" && (answered("Accepted") ?? amended) !== undefined) {
       const who = command.type === "Amend" ? (before.resting.find((x) => x.id === command.orderId) as Seen).who : command.participant;
-      const [lots, wanted] = command.type === "Amend" ? [command.newQty, command.newPrice] : [command.qty, "price" in command ? command.price : undefined];
+      const [lots, wanted] = command.type === "Amend" ? [command.newTotalQty ?? command.newQty, command.newPrice] : [command.qty, "price" in command ? command.price : undefined];
       must((lots ?? 0) <= (limitsFor(before.risk.config, who).maxOrderQty ?? Infinity), "let in although it is too large");
       const { collarTicks = Infinity } = before.risk.config;
       const lastPrice = before.risk.lastTradePrice;
@@ -74,6 +75,13 @@ function watch(commands: readonly EngineCommand[]) {
       const o = sent.get(amended.orderId) as Sent;
       o.came += amended.qty - (before.resting.find((x) => x.id === amended.orderId) as Seen).qty;
       o.price = amended.price;
+      // What the sender wants to have in all (D87). An older amend says only what should be left.
+      if (command.type === "Amend") o.asked = command.newTotalQty ?? (command.newQty === undefined ? o.asked : o.traded + command.newQty);
+      must(command.type !== "Amend" || command.newTotalQty === undefined || (amended.filled === o.traded && o.traded + amended.qty === command.newTotalQty), "the whole order is not what it has traded and what is left");
+    }
+    for (const o of r.outputs) {
+      if (o.type !== "Cancelled" || o.byAmend !== true) continue;
+      must(command.type === "Amend" && command.newTotalQty !== undefined && command.newTotalQty <= (sent.get(o.orderId) as Sent).traded, "ended by an amend, although it has not traded that much");
     }
 
     // Trades: at a price that both accept, best price first, and never with oneself in continuous trading.
@@ -86,6 +94,9 @@ function watch(commands: readonly EngineCommand[]) {
       const [maker, taker] = [sent.get(f.makerId) as Sent, sent.get(f.takerId) as Sent];
       maker.left += f.qty;
       taker.left += f.qty;
+      maker.traded += f.qty;
+      taker.traded += f.qty;
+      must(maker.traded <= maker.asked && taker.traded <= taker.asked, "somebody has got more than he wants in all");
       must(maker.side !== taker.side, "a trade between two orders of one side");
       for (const o of [maker, taker]) must(o.price === undefined || (o.side === "Buy" ? f.price <= o.price : f.price >= o.price), "somebody has got a worse price than his limit");
       if (f.auction === true) continue;
@@ -103,7 +114,11 @@ function watch(commands: readonly EngineCommand[]) {
     // No lot appears or disappears: what came in is traded, cancelled, reduced or still open.
     for (const o of r.outputs) {
       if (o.type === "Cancelled") (sent.get(o.orderId) as Sent).left += o.remainingQty;
-      if (o.type === "Reduced") (sent.get(o.orderId) as Sent).left += o.by;
+      if (o.type === "Reduced") {
+        const s = sent.get(o.orderId) as Sent;
+        s.left += o.by;
+        s.asked -= o.by; // the order itself is smaller now
+      }
     }
     const open = new Map<OrderId, number>();
     for (const o of [...restingIn(state), ...waitingIn(state).map((x) => ({ id: x.orderId, side: x.side, price: undefined, qty: x.qty, who: x.participant }))]) {
@@ -135,10 +150,12 @@ function watch(commands: readonly EngineCommand[]) {
       const old = before.resting.find((x) => x.id === command.orderId);
       const who = command.type === "Amend" ? (old as Seen)?.who : command.participant;
       const side = command.type === "Amend" ? (old as Seen)?.side : command.side;
-      const qty = command.type === "Amend" ? (command.newQty ?? old?.qty ?? 0) : command.qty;
+      const all = command.type === "Amend" ? command.newTotalQty : undefined;
+      const qty = command.type !== "Amend" ? command.qty : all !== undefined ? all - (sent.get(command.orderId)?.traded ?? 0) : (command.newQty ?? old?.qty ?? 0); // what would be left
       const price = command.type === "Amend" ? command.newPrice : command.type === "NewMarket" ? undefined : command.price;
       const limits = who === undefined ? {} : limitsFor(config, who);
-      if (refusal.reason === "risk: order qty above limit") must(qty > (limits.maxOrderQty ?? Infinity), "refused as too large, but it is not");
+      if (refusal.reason === "risk: order qty above limit") must((all ?? qty) > (limits.maxOrderQty ?? Infinity), "refused as too large, but it is not");
+      must(all === undefined || old === undefined || refusal.reason === "wrong phase" || qty > 0, "refused, although nothing would have been left that could trade");
       if (refusal.reason === "risk: price outside collar") {
         must(price !== undefined && Math.abs(price - (before.risk.lastTradePrice as number)) > (config.collarTicks as number), "refused because of the collar, but it is inside");
       }
@@ -155,6 +172,9 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
   it.each([
     ["marketMix", (seed: number) => marketMix(seed, EVENTS)],
     ["randomCommands", (seed: number) => randomCommands(seed, EVENTS)],
+    ["marketMix with amends that name the whole order", (seed: number) => marketMix(seed, EVENTS, 1, true)],
+    ["randomCommands with amends that name the whole order", (seed: number) => randomCommands(seed, EVENTS, true)],
+    ["amendMix", (seed: number) => amendMix(seed, EVENTS)],
   ] as const)("no lot is lost, nobody is passed over or gets beyond a limit, and every refusal is right: %s", (name, make) => {
     const total = { fills: 0, refused: 0, beyondLimit: 0, cameBack: 0 };
     for (let seed = 1; seed <= LOGS; seed++) {
@@ -168,7 +188,7 @@ describe("seen from the outside", { timeout: 3_600_000 }, () => {
     // The logs have to reach what is checked, or the checks say nothing.
     expect(total.fills / LOGS).toBeGreaterThan(5);
     expect(total.refused / LOGS).toBeGreaterThan(5);
-    expect(total.beyondLimit / LOGS).toBeGreaterThan(name === "marketMix" ? 1 : 0);
-    if (name === "marketMix") expect(total.cameBack / LOGS).toBeGreaterThan(0.1);
+    expect(total.beyondLimit / LOGS).toBeGreaterThan(name.startsWith("marketMix") ? 1 : 0);
+    if (name.startsWith("marketMix")) expect(total.cameBack / LOGS).toBeGreaterThan(0.1);
   });
 });

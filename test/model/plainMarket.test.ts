@@ -2,6 +2,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { amendMix, filledAgain } from "../../src/sim/amendMix.js";
 import { marketMix } from "../../src/sim/marketMix.js";
 import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { replayEvents } from "../../src/replay/replay.js";
@@ -69,6 +70,25 @@ describe("the plain market", { timeout: 3_600_000 }, () => {
     for (const seed of seeds) mustAgree(marketMix(seed, EVENTS), `marketMix(${seed}, ${EVENTS})`);
   });
 
+  it("the same with amends that name the whole order, also with quantities close to 2^53 - 1 (D87)", () => {
+    const seen = { amended: 0, ended: 0 };
+    for (const seed of seeds) {
+      mustAgree(randomCommands(seed, EVENTS, true), `randomCommands(${seed}, ${EVENTS}, true)`);
+      mustAgree(marketMix(seed, EVENTS, 1, true), `marketMix(${seed}, ${EVENTS}, 1, true)`);
+      const commands = amendMix(seed, EVENTS);
+      mustAgree(commands, `amendMix(${seed}, ${EVENTS})`);
+      for (const o of replayEvents(commands.map((command, i) => ({ seq: (i + 1) as SeqNo, ts: 0, command }))).outputs.flat()) {
+        if (o.type === "Amended" && (o.filled ?? 0) > 0) seen.amended++;
+        if (o.type === "Cancelled" && o.byAmend === true) seen.ended++;
+      }
+      const lots = Math.floor(Number.MAX_SAFE_INTEGER / 35 / (1 + (seed % 5)));
+      mustAgree(amendMix(seed, EVENTS, lots), `amendMix(${seed}, ${EVENTS}, ${lots})`);
+    }
+    // The logs have to reach the new cases: an order that has filled something is changed, and one that has filled enough is ended.
+    expect(seen.amended / LOGS).toBeGreaterThan(2);
+    expect(seen.ended / LOGS).toBeGreaterThan(0.5);
+  });
+
   it("the same for thousands of small closing auctions, where many prices trade the same volume", () => {
     let ties = 0; // auctions in which rule 4 of D43 decides: the same volume and the same imbalance on both sides
     for (let seed = 1; seed <= LOGS * 20; seed++) {
@@ -124,5 +144,9 @@ describe("the plain market", { timeout: 3_600_000 }, () => {
 
   it("the same for one event with many outputs", () => {
     for (const [name, make] of Object.entries(LARGE_EVENTS)) mustAgree(make(60), name);
+  });
+
+  it("the same for an order that has filled more than there are numbers for (D87)", () => {
+    mustAgree(filledAgain(), "filledAgain");
   });
 });

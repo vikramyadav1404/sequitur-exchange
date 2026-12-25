@@ -2,12 +2,13 @@
 // every case, also when something is wrong. With `each` recovery always goes the long way, so both can be compared.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ParticipantId, SequencedEvent } from "../../src/domain/types.js";
+import type { EngineCommand, ParticipantId, SequencedEvent } from "../../src/domain/types.js";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { crc32 } from "../../src/log/crc32.js";
 import { encodeEventV2, parseEventLine } from "../../src/log/eventLog.js";
 import { QuickRecord } from "../../src/log/quickRecord.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -25,10 +26,10 @@ const withLog = (fs: MemoryFileSystem, text: string): MemoryFileSystem => {
   return copy;
 };
 
-function market(seed: number, n: number, every: number, withRefs = true): MemoryFileSystem {
+function market(seed: number, n: number, every: number, withRefs = true, make: (seed: number, n: number) => EngineCommand[] = randomCommands): MemoryFileSystem {
   const fs = new MemoryFileSystem();
   const ex = DurableExchange.open(fs, DIR, new FakeClock(), { durability: { kind: "none" }, snapshotEvery: every });
-  randomCommands(seed, n).forEach((c, i) => ex.submit(c, withRefs && i % 2 === 0 ? (`r${i}` as never) : undefined));
+  make(seed, n).forEach((c, i) => ex.submit(c, withRefs && i % 2 === 0 ? (`r${i}` as never) : undefined));
   return fs;
 }
 
@@ -54,6 +55,10 @@ afterEach(() => void vi.restoreAllMocks());
 describe("the short way of recovery", () => {
   it("ends like the long way for random markets, wherever the snapshots are", () => {
     for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 60, 1000]) expectSame(market(seed, 60, every), `seed ${seed}, every ${every}`);
+  });
+
+  it("the same where orders are changed while they are filled, by the whole quantity and as in older logs (D87)", () => {
+    for (let seed = 1; seed <= 25; seed++) for (const every of [7, 40, 1000]) expectSame(market(seed, 60, every, true, amendMix), `amendMix, seed ${seed}, every ${every}`);
   });
 
   it("ends like the long way for a log with a flipped bit, a missing or doubled record, or a changed one with a right checksum (fixed seeds)", () => {

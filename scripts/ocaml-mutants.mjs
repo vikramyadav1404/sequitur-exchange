@@ -2,7 +2,7 @@
 // Usage: npm run ocaml:mutants [-- --file <part of a file name>] [--logs <n>]
 // Mutation testing for the OCaml engine (D55): makes one small change at a time in a copy of ocaml/ (< to <=,
 // + to -, Buy to Sell, a condition that is always true, ...), builds it, and looks if anything notices. First the
-// random logs that `npm run ocaml:diff` uses (--logs, default 60, with both books), then the OCaml tests.
+// random logs of the kinds that `npm run ocaml:diff` uses (--logs, default 60, with both books), then the OCaml tests.
 // Prints every change that nobody noticed. A change that does not compile is not counted.
 // Needs OCaml and a build of the TypeScript engine. Uses only Node's own modules.
 
@@ -11,6 +11,8 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalReplay } from "../dist/replay/canonical.js";
+import { amendMix } from "../dist/sim/amendMix.js";
+import { plainLog } from "../dist/sim/crossCheck.js";
 import { randomCommands, randomLog } from "../dist/sim/logText.js";
 
 const DIRS = ["core", "log"];
@@ -109,7 +111,8 @@ const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type 
 const logCount = flag("--logs", 60);
 const work = mkdtempSync(join(tmpdir(), "sequitur-mutants-"));
 const logs = Array.from({ length: logCount }, (_, i) => {
-  const text = randomLog(i + 1, randomCommands(i + 1, 150));
+  // Every third one is about orders that are changed while they are filled (D87).
+  const text = i % 3 === 2 ? plainLog(amendMix(i + 1, 150)) : randomLog(i + 1, randomCommands(i + 1, 150, i % 2 === 0));
   const file = join(work, `${i + 1}.ndjson`);
   writeFileSync(file, text);
   return { file, expected: canonicalReplay(text, 1) };

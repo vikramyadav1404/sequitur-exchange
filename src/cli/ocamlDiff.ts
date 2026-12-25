@@ -2,14 +2,15 @@
 //    or: npm run ocaml:diff -- <log>                                       only this log
 // Replays every log with this engine and with the OCaml one (ocaml/), there once with the real order book and once
 // with the reference book, and compares what they print, byte for byte (D54). By default 200 logs from seed 1 with
-// 200 events each, from both mixes of random commands (D71), and then a few events with very many outputs (D65).
+// 200 events each, from three mixes of random commands (D71, D87), and then a few events with very many outputs (D65).
 // Exit code 1 if anything differs. Needs OCaml: see docs/ocaml.md.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkMix, checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { checkAmends, checkMix, checkSeed, compareReplays, plainLog, type Difference, type OtherEngine } from "../sim/crossCheck.js";
+import { filledAgain } from "../sim/amendMix.js";
 import { LARGE_EVENTS } from "../sim/largeEvents.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { fail, intFlag, parseArgs } from "./args.js";
@@ -42,7 +43,7 @@ const ocaml =
     return r.stdout; // after a damaged record the exit code is 1, but everything before it is printed
   };
 const ENGINES = [["real", ocaml()], ["reference", ocaml("--reference")]] as const;
-const MIXES = [["", checkSeed], [", the other mix", checkMix]] as const;
+const MIXES = [["", checkSeed], [", the other mix", checkMix], [", amended orders", checkAmends]] as const;
 const CHECKS = MIXES.flatMap(([mix, checkOne]) => ENGINES.map(([book, engine]) => [mix, checkOne, book, engine] as const));
 
 let failed = 0;
@@ -83,6 +84,10 @@ try {
         else console.log(`shortest list of commands found that still differs (${r.commands.length} of ${events}):\n${r.commands.map((c) => `  ${JSON.stringify(c)}`).join("\n")}`);
         console.log(`run it again: npm run ocaml:diff -- --logs 1 --seed ${seed} --events ${events}`);
       }
+    }
+    for (const [book, engine] of ENGINES) {
+      const d = compareReplays(plainLog(filledAgain()), engine, 1);
+      if (d !== undefined) report("an order that has filled more than there are numbers for", book, d);
     }
     for (const [name, make] of Object.entries(LARGE_EVENTS)) {
       for (const [book, engine] of ENGINES) {

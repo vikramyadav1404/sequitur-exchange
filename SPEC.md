@@ -358,6 +358,7 @@ Checked by TLC in every reachable state of two models, within their bounds (`npm
 | R24 | A market that is closed and opened again at any time gives the same answers and states, with and without its newest snapshot (D41) | `test/storage/restarts.test.ts` > "change no answer and no state, whenever they come and whatever the newest snapshot is" |
 | R25 | `step` changes nothing of the old state, `stepInPlace` changes book and positions in place, and both give the same (D79) | `test/engine/inPlace.test.ts` > "`step` leaves the old state as it was, also its positions, and gives the same new one (random commands)" |
 | R26 | What the orders have filled is in the state hash from the first amend by a whole quantity on; before that the hash is the one of format v4 (D44, D87) | `test/replay/replay.prop.test.ts` > "has what the orders have filled from the first amend by a whole quantity on, and not before, so older logs keep their hashes (D87)" |
+| R27 | What an order has filled is counted up to 2^53 - 1 and no further (D87) | `test/engine/borders.test.ts` > "what an order has filled is counted up to the largest number and no further, and an amend that asks for that much ends the order (D87)" |
 
 ## Feed rules
 

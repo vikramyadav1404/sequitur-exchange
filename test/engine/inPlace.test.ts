@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { EngineCommand, SeqNo, SequencedEvent } from "../../src/domain/types.js";
 import { initialState, step, stepInPlace } from "../../src/engine/engine.js";
 import { canonicalState } from "../../src/replay/replay.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { buy, sell } from "../support/builders.js";
 
@@ -20,10 +21,10 @@ describe("a state that is changed in place", () => {
   });
 
   it("`step` leaves the old state as it was, also its positions, and gives the same new one (random commands)", () => {
-    for (let seed = 1; seed <= 10; seed++) {
+    for (const make of [randomCommands, amendMix]) for (let seed = 1; seed <= 10; seed++) {
       let [pure, fast] = [initialState(), initialState()];
       const before: [ReturnType<typeof initialState>, string][] = [];
-      randomCommands(seed, 80).forEach((c, i) => {
+      make(seed, 80).forEach((c, i) => {
         before.push([pure, canonicalState(pure)]);
         const [p, f] = [step(pure, event(i + 1, c)), stepInPlace(fast, event(i + 1, c))];
         expect(p.outputs).toEqual(f.outputs);

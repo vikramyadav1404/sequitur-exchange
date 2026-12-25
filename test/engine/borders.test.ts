@@ -6,6 +6,7 @@ import { crc32 } from "../../src/log/crc32.js";
 import { parseEventLine } from "../../src/log/eventLog.js";
 import { canonicalState, stateHash } from "../../src/replay/replay.js";
 import type { EngineCommand, Output, SeqNo } from "../../src/domain/types.js";
+import { filledAgain } from "../../src/sim/amendMix.js";
 import { amend, buy, cancel, sell } from "../support/builders.js";
 
 const MAX = Number.MAX_SAFE_INTEGER;
@@ -25,6 +26,7 @@ const FIELDS: Record<string, (value: string) => string> = {
   "NewMarket.qty": (v) => `{"type":"NewMarket","orderId":1,${WHO},"qty":${v}}`,
   "Cancel.orderId": (v) => `{"type":"Cancel","orderId":${v}}`,
   "Amend.newPrice": (v) => `{"type":"Amend","orderId":1,"newPrice":${v}}`,
+  "Amend.newTotalQty": (v) => `{"type":"Amend","orderId":1,"newTotalQty":${v}}`,
   "Amend.newQty": (v) => `{"type":"Amend","orderId":1,"newQty":${v}}`,
   "ConfigSet.collarTicks": (v) => `{"type":"ConfigSet","config":{"collarTicks":${v}}}`,
   "ConfigSet.maxOrderQty": (v) => `{"type":"ConfigSet","config":{"maxOrderQty":${v}}}`,
@@ -49,6 +51,16 @@ describe("numbers at the borders", () => {
       for (const v of ["1", "1.0", "1e0", String(MAX - 1), String(MAX)]) expect(parseEventLine(record(make(v))).ok, `${field} = ${v}`).toBe(true);
       for (const v of ["0", "-0", "-1", "1.5", "9007199254740992", "1e999", '"1"', "null", "true"]) expect(parseEventLine(record(make(v))).ok, `${field} = ${v}`).toBe(false);
     }
+  });
+
+  it("what an order has filled is counted up to the largest number and no further, and an amend that asks for that much ends the order (D87)", () => {
+    const commands = filledAgain();
+    const before = run(commands.slice(0, -1));
+    expect(before.outputs.flat().filter((o) => o.type === "Rejected")).toEqual([]);
+    expect(canonicalState(before.state)).toMatch(new RegExp(`,"filled":\\[\\[1,${MAX}\\]\\]\\}$`));
+    const { outputs, state } = run(commands);
+    expect(outputs.at(-1)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: MAX - 17, byAmend: true }]);
+    expect(Object.fromEntries(state.risk.positions)).toEqual({ alice: 17, bob: -17 });
   });
 
   it("orders for the largest quantity at the smallest and the largest price trade exactly", () => {

@@ -9,13 +9,14 @@ import { initialState, stepAndCompare, stepInPlace } from "../../src/engine/engi
 import { afterRecord, EMPTY_LOG, encodeEvent, scanLog } from "../../src/log/eventLog.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { recoveryNotes } from "../../src/cli/market.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME, OtherRulesError, recover } from "../../src/storage/recovery.js";
 import { encodeSnapshot, listSnapshots, readSnapshot, RULES, sameState, snapshotName, writeSnapshot } from "../../src/storage/snapshot.js";
 import { participantId, type EngineCommand, type SeqNo } from "../../src/domain/types.js";
-import { amend, buy, cancel, marketBuy, must, sell } from "../support/builders.js";
+import { amend, amendWhole, buy, cancel, marketBuy, must, sell } from "../support/builders.js";
 import { readText } from "../support/text.js";
 
 const DIR = "data";
@@ -227,10 +228,17 @@ describe("stepAndCompare", () => {
     expect(after([...short, { type: "PhaseChange", to: "Closed" }, buy(3, 99, 4, "alice")])).toBe(false);
   });
 
+  it("says nothing about an amend that names the whole order: no older version has ever answered one (D87)", () => {
+    // Beyond the limit by a limit that was lowered: the same change was refused before D70 if it named what should be left.
+    const large = [...short, buy(3, 99, 7, "alice")];
+    expect(after([...large, amend(3, { qty: 2 })])).toBe(true);
+    expect(after([...large, amendWhole(3, 2)])).toBe(false);
+  });
+
   it("is the same step as stepInPlace", () => {
-    for (let seed = 1; seed <= 40; seed++) {
+    for (const make of [randomCommands, amendMix]) for (let seed = 1; seed <= 40; seed++) {
       let [a, b] = [initialState(), initialState()];
-      randomCommands(seed, 200).forEach((command, i) => {
+      make(seed, 200).forEach((command, i) => {
         const event = { seq: (i + 1) as SeqNo, ts: 0, command };
         const [x, y] = [stepInPlace(a, event), stepAndCompare(b, event)];
         expect(y.outputs).toEqual(x.outputs);

@@ -400,8 +400,17 @@ export class ClusterSim {
   private sendOrder(): void {
     const old = this.orders.filter((o) => o.seq === undefined);
     const isNew = old.length === 0 || this.rand.chance(60);
-    if (isNew) this.orders.push({ ref: `r${this.orders.length}`, who: this.rand.pick(["Asha", "Ravi", "Mei"]) as ParticipantId, body: this.command(), seq: undefined, term: 0 });
+    if (isNew) this.orders.push({ ref: `r${this.orders.length}`, ...(this.change() ?? { who: this.rand.pick(["Asha", "Ravi", "Mei"]) as ParticipantId, body: this.command() }), seq: undefined, term: 0 });
     this.submit(isNew ? (this.orders.at(-1) as Order) : this.rand.pick(old));
+  }
+  /** In every second run now and then: one of the confirmed orders is changed, by its whole quantity (D87), or cancelled. It may be filled or gone by now. */
+  private change(): Pick<Order, "who" | "body"> | undefined {
+    if (this.o.seed % 2 !== 0 || !this.rand.chance(25)) return undefined;
+    const placed = this.orders.filter((o) => o.seq !== undefined && "side" in o.body);
+    if (placed.length === 0) return undefined;
+    const { who, seq } = this.rand.pick(placed.slice(-12));
+    const orderId = Number(/"orderId":(\d+)/.exec(this.truth[(seq as number) - 1] as string)?.[1]);
+    return { who, body: this.rand.chance(20) ? { type: "Cancel", orderId } : { type: "Amend", orderId, newTotalQty: this.rand.int(1, 12), ...(this.rand.chance(30) ? { newPrice: this.rand.int(98, 102) } : {}) } };
   }
   private command(): object {
     const side = this.rand.pick(["Buy", "Sell"]);

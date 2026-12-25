@@ -71,6 +71,7 @@ branches with the old one, so this costs O(log R) per order and not a copy (R = 
 | A clock, randomness or a file inside the core | `test/purity.test.ts` searches the sources for names like `Date.now` | `prelude/prelude.ml` hides them. `print_endline` or `Sys.time` in `core/` does not compile |
 | A change of phase without the data of the phase before | a table says what is allowed; then the code checks again and throws "unreachable" | one `match` on (phase, change) both allows a change and hands over its data |
 | An amend with neither a price nor a quantity | the type allows it, the reader refuses it | the type has three cases: new price, new quantity, or both |
+| What should be left of an order, read as the whole order | two fields with different names (D87); whoever uses one has to know which it is | the quantity of an amend is `Whole of Qty.t` or `Left of Qty.t`: nobody gets the number without its meaning |
 | A command or an output that a `switch` forgets | every `switch` must end in `assertNever` | the compiler refuses it. In the core also a wildcard that would hide a new case is an error |
 | The time of an event, or the sender's ref, deciding something | a comment says that the engine must not use them | the reader checks them and leaves them out: the engine never gets them |
 
@@ -86,6 +87,8 @@ valid.
   auctions; with small numbers, or with prices and quantities close to 2^53; with records of version 1, 2 and 3;
   some spelled in an unusual way (`1.0`, `10e-1`, `"\u0042uy"`, other field order).
 - **Another mix** (`src/sim/marketMix.ts`, D71): limits that are lowered in the middle, few or many traders, narrow and wide books.
+- **Orders that are changed while they are filled** (`src/sim/amendMix.ts`, D87): large orders, many small ones that trade with them, and amends of both kinds.
+  And one order that has filled more than there are numbers for.
 - **Damage**: half of the random logs are cut off, have a flipped bit, a wrong value, a field that is written
   twice, or records that are missing, repeated or swapped. Both engines must stop at the same byte.
 

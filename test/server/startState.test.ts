@@ -10,6 +10,7 @@ import { checkEvery, type Market } from "../../src/server/market.js";
 import { crcOf, type LogReply } from "../../src/server/protocol.js";
 import { Replica } from "../../src/server/replica.js";
 import { decodeState, encodeState, NOT_TOLD, type StateReply } from "../../src/server/startState.js";
+import { amendMix } from "../../src/sim/amendMix.js";
 import { randomCommands } from "../../src/sim/logText.js";
 import { Rand } from "../../src/sim/rand.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
@@ -29,10 +30,13 @@ const follow = (m: Market, copy: Replica): Replica => {
 };
 
 describe("a state to begin with", () => {
-  it("is the state after some event, and a copy that begins with it stays the same as one that has every event (random markets, all kinds of commands)", () => {
+  it.each([
+    ["is the state after some event, and a copy that begins with it stays the same as one that has every event (random markets, all kinds of commands)", randomCommands],
+    ["the same where orders are changed while they are filled (D87)", amendMix],
+  ] as const)("%s", (_name, make) => {
     let auctions = 0;
     for (let seed = 1; seed <= 60; seed++) {
-      const commands = randomCommands(seed, 120);
+      const commands = make(seed, 120);
       const ex = DurableExchange.open(new MemoryFileSystem(), DIR, new FakeClock(), { durability: { kind: "none" } });
       const at = new Rand(seed).int(1, 110);
       let copy: Replica | undefined;
@@ -56,7 +60,7 @@ describe("a state to begin with", () => {
       expect(canonicalState((copy as Replica).current())).toBe(canonicalState(all.current()));
       expect((copy as Replica).checked()).toBe(commands.length);
     }
-    expect(auctions).toBeGreaterThan(3);
+    expect(auctions).toBeGreaterThan(make === randomCommands ? 3 : 0);
   });
 
   it("says whose the orders are that can still trade, and of the others only that their numbers are used", () => {
