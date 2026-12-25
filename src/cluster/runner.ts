@@ -6,7 +6,8 @@ import type { Server } from "node:https";
 import type { ParticipantId } from "../domain/types.js";
 import type { Clock } from "../sequencer/sequencer.js";
 import { Absent, isTime, TICK_MS, TOLD_LATE_MS } from "../server/absent.js";
-import type { Desk, Proof } from "../server/desk.js";
+import { passwordAfter, type Desk, type Proof } from "../server/desk.js";
+import { isRecord } from "../server/passwords.js";
 import type { Answer } from "../server/market.js";
 import type { AliveReply, ClusterFigures, ClusterStatus, JoinReply } from "../server/protocol.js";
 import type { ClusterConfig, Who } from "./config.js";
@@ -161,8 +162,13 @@ export class Runner {
       return q.what === "entries" ? this.entries(q, gone) : this.does((m) => m.answer(q));
     }
     if (path === "/join") {
-      const { name, token } = body as { name: unknown; token: unknown };
-      return this.here().join(name, token);
+      const { name, token, mayBeNew } = body as { name: unknown; token: unknown; mayBeNew: unknown };
+      return this.here().join(name, token, mayBeNew !== false); // an older version does not say it
+    }
+    if (path === "/register") {
+      const { name, password } = body as { name: unknown; password: unknown };
+      if (!isRecord(password)) throw new Error("this is not the record of a password");
+      return this.here().register(name, password);
     }
     if (path === "/heard") {
       const heard = body as unknown;
@@ -170,12 +176,16 @@ export class Runner {
       for (const [who, ago] of heard as [ParticipantId, number][]) if (typeof who === "string" && ago >= 0) this.absent.heard(who, ago);
       return {};
     }
-    if (path !== "/order" && path !== "/revoke" && path !== "/cancel-after") throw new Error("there is nothing at this address");
-    const { who, body: command, seconds, proof } = body as { who: ParticipantId; body: unknown; seconds: unknown; proof: Proof };
+    if (!["/order", "/revoke", "/password", "/cancel-after"].includes(path)) throw new Error("there is nothing at this address");
+    const { who, body: command, password, seconds, proof } = body as { who: ParticipantId; body: unknown; password: unknown; seconds: unknown; proof: Proof };
     const trader = this.o.ledger.market.who(String(proof.token));
     if (trader === undefined || (trader !== who && !proof.operator)) return { ok: false, why: "not signed in", error: "the leader does not accept this token" };
     if (path === "/order") return this.here().submit(who, command, proof);
     if (path === "/revoke") return this.here().revoke(who, proof);
+    if (path === "/password") {
+      if (!isRecord(password) || trader !== who) throw new Error("only a trader himself can set his password, and this is the record of one");
+      return this.here().setPassword(who, password, proof);
+    }
     if (!isTime(seconds)) throw new Error("this is not a time");
     return this.here().cancelAfter(who, seconds, proof);
   }
@@ -327,11 +337,14 @@ export class Runner {
         const timer = setTimeout(() => done(late), CONFIRM_MS);
         this.does(() => start((a) => (clearTimeout(timer), done(a))));
       });
+    const confirmed = async <T>(start: (done: (a: Answer<T>) => void) => void): Promise<Answer<T>> => (alone() ? no("the leader can't reach any other machine, so it can't confirm anything") : waits(start));
     return {
-      submit: async (who, body, { operator }) => (alone() ? no("the leader can't reach any other machine, so it can't confirm anything") : waits((done) => this.leaderDesk.submit(who, body, operator, done))),
-      join: async (name, token) => this.does(() => this.leaderDesk.join(name, token)),
-      revoke: async (who) => (alone() ? no("the leader can't reach any other machine") : waits<JoinReply>((done) => this.leaderDesk.revoke(who, done))),
-      cancelAfter: async (who, seconds) => (alone() ? no("the leader can't reach any other machine") : waits<AliveReply>((done) => this.leaderDesk.cancelAfter(who, seconds, done))),
+      submit: (who, body, { operator }) => confirmed((done) => this.leaderDesk.submit(who, body, operator, done)),
+      join: async (name, token, mayBeNew) => this.does(() => this.leaderDesk.join(name, token, mayBeNew)),
+      register: (name, password) => confirmed((done) => this.leaderDesk.register(name, password, done)),
+      setPassword: (who, password) => confirmed((done) => this.leaderDesk.revoke(who, done, password)),
+      revoke: (who, { token }) => confirmed((done) => this.leaderDesk.revoke(who, done, passwordAfter(this.o.ledger.market, who, token))),
+      cancelAfter: (who, seconds) => confirmed((done) => this.leaderDesk.cancelAfter(who, seconds, done)),
     };
   }
 
@@ -344,7 +357,9 @@ export class Runner {
       while (a.ok && this.o.ledger.last() < a.value && performance.now() < until) await this.change(until - performance.now());
       return a;
     },
-    join: (name, token) => this.atLeader<JoinReply>("/join", { name, token }, (d) => d.join(name, token)),
+    join: (name, token, mayBeNew) => this.atLeader<JoinReply>("/join", { name, token, mayBeNew }, (d) => d.join(name, token, mayBeNew)),
+    register: (name, password) => this.atLeader<JoinReply>("/register", { name, password }, (d) => d.register(name, password)),
+    setPassword: (who, password, proof) => this.atLeader<JoinReply>("/password", { who, password, proof }, (d) => d.setPassword(who, password, proof)),
     revoke: (who, proof) => this.atLeader<JoinReply>("/revoke", { who, proof }, (d) => d.revoke(who, proof)),
     cancelAfter: (who, seconds, proof) => this.atLeader<AliveReply>("/cancel-after", { who, seconds, proof }, (d) => d.cancelAfter(who, seconds, proof)),
   };

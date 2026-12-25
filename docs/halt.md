@@ -46,7 +46,7 @@ curl -s "$URL/api/orders" -H "content-type: application/json" -H "authorization:
 
 The first one says whose pseudonym is whose; put the one that you want into `WHO`. `Enable` lets him in again. He can still sign in and see the market, and his position stays as it is.
 
-**Somebody else has a trader's token.** Disable the trader, so that nothing more can come from him, and take his tokens back. Then the first answer has a new one for him. Whoever gets that is this trader from then on,
+**Somebody else has a trader's token.** Disable the trader, so that nothing more can come from him, and take his tokens back. A password that he had is gone with them. Then the answer has a new token for him. Whoever gets that is this trader from then on,
 so hand it over in a way that you trust, and then enable him.
 
 ```bash
@@ -77,7 +77,7 @@ A halt is about orders and nothing else: everybody can sign in and read, and the
 ## With a script
 
 The calls are the ones for orders, `POST /api/orders`. The operator needs a name like everybody, and his key in `x-operator`. The key is behind `#operator=` in the link that the server prints, or the
-one that you have given it (`SEQUITUR_OPERATOR_KEY`). It does not matter which name it is, so this takes a new one each time:
+one that you have given it (`SEQUITUR_OPERATOR_KEY`). It does not matter which name it is, so this takes a new one each time. (With `--accounts password` or `operator` the first call needs `-H "x-operator: $KEY"`, too.)
 
 ```bash
 URL=http://localhost:8080

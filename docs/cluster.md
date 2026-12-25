@@ -155,6 +155,8 @@ Nothing is lost, but the market stands still. If only one follower is old, the m
 A machine with an older version keeps the timer of a trader who wants his orders cancelled when he is gone (D94), but does not know what it is: as the leader it cancels nothing, and as a follower it does not tell the leader whom
 it has heard, so the leader can take somebody for gone who is connected to it. So update all three before the first trader uses it. An old version knows no address for it, so nobody can set it there.
 
+It is the same with passwords (D95): a machine with an older version keeps the lines, but if it leads and somebody signs out elsewhere there, the new line has no password in it. So update all three before the first trader sets one.
+
 ### The leader is gone
 
 1. `state`. Choose the machine with the newest entries.

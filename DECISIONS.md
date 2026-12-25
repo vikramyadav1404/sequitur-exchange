@@ -1054,7 +1054,7 @@ restart (B31).
 |---|---|
 | A list of all tokens on the server | a write to the disk for every visitor, and one more thing that has to survive a crash |
 | JWT | a library, or our own reader of a format with options that we do not need |
-| Passwords | they have to be stored, reset and guessed at; there is nothing here that is worth them |
+| Passwords | they have to be stored, reset and guessed at; there is nothing here that is worth them (since D95 whoever wants one can have it) |
 | Cookies | the browser would send them by itself, so every POST would need a protection against other sites |
 | A nonce or a signature for every request | a command has its ref for that (D59), and whoever can read a request can use the token anyway. TLS is the answer to that |
 
@@ -1531,3 +1531,33 @@ D88 has left this out, because a request over HTTP has no connection that means 
 | An `OperatorCancel` for him | it would work where he can't cancel, and it would look as if a person had done it |
 | To cancel at once when he signs out | the page can't know if his other windows are still there; and whoever wants that has a button for it |
 | The setting only in memory | it would be off after a restart without anybody saying so, and he would think that it is on |
+
+## D95 - A name can have a password (extends D75, D76, D77 and D91)
+Whoever took a name could prove it only with the token in his browser. On another computer, or after 30 days, only the operator could help him, and on a computer that others use, too, he left it behind. D75 had no passwords, because there
+was nothing worth them. That was a choice for a demo, and not for a market that somebody comes back to.
+
+- **A password belongs to a name, and it is the trader's choice** unless the operator says otherwise. Everybody who had a name before keeps it as it was. So nothing that worked stops working, and whoever only wants to look does not have to
+  make up a password for it.
+- **It only gives out tokens.** Everything behind that is as before: what a token is good for, how it is renewed, how it is taken back. There is one way to be somebody, and passwords are one more way to get there.
+- **scrypt, with N=2^15, r=8, p=3**, one of the settings that OWASP names as equal. It is part of Node in every version that this program runs on, so there is no new dependency, and three machines with different versions can read the same
+  records. Argon2id is the first choice of OWASP, but came to Node only during version 24. The setting is in each record, so another one can follow without anybody setting a new password.
+- **15 characters and no rules about which ones**, as NIST SP 800-63B-4 wants it where a password is the only proof.
+- **The record is in the line of the claim** (`names.key`). A new password is a new claim, so it ends all tokens, and both are on the disk with the same line or not at all.
+- **Hashing takes place in another thread, one after the other, with a short line.** Each needs as much time as many orders do, and whoever sends passwords must not be able to stop the market or fill the memory.
+- **Wrong passwords are counted for each name, from wherever they come, and they slow down, but do not lock.** With a lock everybody who knows a name could shut its owner out for good. NIST wants an end after 100 wrong ones; here
+  it goes on with one a minute, because nobody but the operator could open such a lock again.
+- **The machine that is asked checks the password itself.** It has the record. A new one goes through the leader and the journal like every change of a claim.
+- **Only one change of a claim at a time.** With three machines there is a moment in which a change is written down and not confirmed yet, and in it the old token is still good. Whoever had stolen one could use this moment to make a new claim behind the
+  operator's, and be in again. That was so before passwords, too. Now the second one is refused until the first one counts.
+- **The operator's "take it back" takes the password as well.** He does it because somebody has to stay out, or has forgotten his password. In both cases the old one is in the way.
+- **No password over plain HTTP** from another computer. The tokens there can be stolen, too, but they are worth nothing anywhere else.
+
+| Rejected | Why |
+|---|---|
+| Every name needs a password | whoever has a name would be shut out by an update; and it is the operator's decision (`--accounts`) |
+| Argon2id, and scrypt where it is missing | two ways that both have to be right, and a machine with an older Node could not check what a newer one has written |
+| A list of the sessions of each trader | the server would have to write something for every sign-in, and look it up for every request. What it would give is the end of one session without the others |
+| Cookies | then pages of other sites could send requests in somebody's name, and there would have to be something against that |
+| A reset by e-mail | an address is one more secret about people, and there is no mail server here |
+| To check passwords in a list of stolen ones | a large file that gets old, or a question to a stranger |
+| Passwords in the log | everybody reads the log |

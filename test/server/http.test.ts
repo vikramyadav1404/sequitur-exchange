@@ -77,7 +77,7 @@ describe("the server", () => {
     expect(await asha.order({ type: "Cancel", orderId: 1 })).toMatchObject({ seq: 4 });
     expect(market.book().asks).toEqual([]);
     const status = (await (await fetch(`${base}/api/status`)).json()) as StatusReply;
-    expect(status).toEqual({ market: "sequitur", last: 4, online: 1, phase: "Continuous", halted: null });
+    expect(status).toEqual({ market: "sequitur", last: 4, online: 1, phase: "Continuous", halted: null, accounts: { newNames: "open", passwords: true } });
   });
 
   it("an order that is sent again with its ref is in the log once, and both answers name the same place", async () => {
@@ -98,10 +98,10 @@ describe("the server", () => {
       expect([res.status, res.headers.get("retry-after")]).toEqual([200, null]);
       return res.json();
     };
-    expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null });
+    expect(await status((await start()).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null, accounts: { newNames: "open", passwords: true } });
     stop?.();
     const cluster = { machine: 2, role: "follower", leader: 1, term: 3 } as const;
-    expect(await status((await start({ cluster: () => cluster })).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null, cluster });
+    expect(await status((await start({ cluster: () => cluster })).base)).toEqual({ market: "sequitur", last: 1, online: 0, phase: "Continuous", halted: null, accounts: { newNames: "open", passwords: true }, cluster });
   });
 
   it("hands a request to its desk with everything that proves who has sent it: in a cluster the leader looks at that itself (B41)", async () => {
@@ -110,6 +110,8 @@ describe("the server", () => {
       submit: async (...said) => (calls.push(["submit", ...said]), { ok: false, why: "not confirmed", error: "send it again" }),
       join: async (...said) => (calls.push(["join", ...said]), { ok: false, why: "no leader", error: "nobody leads" }),
       revoke: async (...said) => (calls.push(["revoke", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
+      register: async (...said) => (calls.push(["register", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
+      setPassword: async (...said) => (calls.push(["setPassword", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
       cancelAfter: async (...said) => (calls.push(["cancelAfter", ...said]), { ok: false, why: "not confirmed", error: "ask again" }),
     };
     const { market, base } = await start({ desk });
@@ -123,7 +125,7 @@ describe("the server", () => {
     const [again, askAgain, nobody] = [{ why: "not confirmed", error: "send it again" }, { why: "not confirmed", error: "ask again" }, { why: "no leader", error: "nobody leads" }];
     expect(await post("/api/orders", order)).toEqual([503, again, [["submit", who, order, { token, operator: false }]]]);
     expect(await post("/api/orders", order, key)).toEqual([503, again, [["submit", who, order, { token, operator: true }]]]);
-    expect(await post("/api/join", { name: "Ravi", token: "old" })).toEqual([503, nobody, [["join", "Ravi", "old"]]]);
+    expect(await post("/api/join", { name: "Ravi", token: "old" })).toEqual([503, nobody, [["join", "Ravi", "old", true]]]);
     expect(await post("/api/revoke", {})).toEqual([503, askAgain, [["revoke", who, { token, operator: false }]]]);
     expect(await post("/api/alive", { cancelAfter: 60 })).toEqual([503, askAgain, [["cancelAfter", who, 60, { token, operator: false }]]]);
     expect(await post("/api/revoke", { name: "Ravi" }, key)).toEqual([503, askAgain, [["revoke", "Ravi", { token, operator: true }]]]);

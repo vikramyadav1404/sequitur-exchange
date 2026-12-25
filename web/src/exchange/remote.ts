@@ -13,11 +13,14 @@ import { stateHash } from "../../../src/replay/replay.js";
 import { MarketView, type HistoryEntry, type OnItsWay } from "./session.js";
 import { bodyOf } from "./stop.js";
 
+/** Who gets a new name on the server, and does it take passwords from here (D95)? */
+export type Accounts = StatusReply["accounts"];
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
-export async function findServer(): Promise<boolean> {
+export async function findServer(): Promise<Accounts | false> {
   try {
     const res = await fetch("api/status", { signal: AbortSignal.timeout(4_000) });
-    return res.ok && ((await res.json()) as Partial<StatusReply>).market === "sequitur";
+    const status = (await res.json()) as Partial<StatusReply>;
+    return res.ok && status.market === "sequitur" && (status.accounts ?? { newNames: "open", passwords: false });
   } catch {
     return false;
   }
@@ -25,7 +28,7 @@ export async function findServer(): Promise<boolean> {
 
 // The token proves that a name is ours (src/server/names.ts). It stays in this browser, so the name can be used again.
 const tokenKey = (name: string) => `sequitur.token.${name}`;
-const store: TokenStore = {
+const store: TokenStore & { forget(name: string): void } = {
   read: (name) => {
     try {
       return localStorage.getItem(tokenKey(name)) ?? undefined;
@@ -40,9 +43,17 @@ const store: TokenStore = {
       // Then the name is ours until the page is closed.
     }
   },
+  forget: (name) => {
+    try {
+      localStorage.removeItem(tokenKey(name));
+    } catch {
+      // there is none
+    }
+  },
 };
 const ask: Ask = async (path, body, token) => {
-  const headers = { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }) };
+  const key = operatorKey(); // the operator gets a new name also where not everybody does
+  const headers = { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), ...(key === undefined ? {} : { "x-operator": key }) };
   return (await (await fetch(path, { method: "POST", headers, body: JSON.stringify(body) })).json()) as JoinReply | Problem;
 };
 /**
@@ -60,6 +71,36 @@ export async function join(name: string): Promise<Result<Membership>> {
     return await Membership.join(name, { ask, store, now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) });
   } catch {
     return err(UNREACHABLE);
+  }
+}
+
+/** Make an account, or sign in to one (D95). The token that we get is kept, so `join` takes us in with it. The result is the name as its owner has written it. */
+export async function signIn(how: "register" | "login", name: string, password: string): Promise<Result<string>> {
+  try {
+    const headers = { "content-type": "application/json" };
+    const r = (await (await fetch(`api/${how}`, { method: "POST", headers, body: JSON.stringify({ name, password }) })).json()) as JoinReply | Problem;
+    if ("error" in r) return err(r.error);
+    store.write(r.name, r.token);
+    return ok(r.name);
+  } catch {
+    return err(UNREACHABLE);
+  }
+}
+
+/**
+ * The operator can hand a name to somebody with a link that ends with #token=<token>. It goes out of the address bar at once, and nothing happens before
+ * whoever has opened it says that he wants to be that trader.
+ */
+export type Invitation = { readonly name: string; readonly accept: () => void };
+export function invitation(): Invitation | undefined {
+  const token = /^#token=([\w.-]{20,200})$/.exec(location.hash)?.[1];
+  if (token === undefined) return undefined;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const name = new TextDecoder().decode(Uint8Array.from(atob((token.split(".")[0] as string).replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)));
+    return { name, accept: () => store.write(name, token) };
+  } catch {
+    return undefined; // it is no token
   }
 }
 
@@ -138,6 +179,22 @@ export class RemoteSession extends MarketView {
     } catch {
       return err(UNREACHABLE);
     }
+  }
+
+  get name(): string {
+    return this.member.name;
+  }
+  get hasPassword(): boolean {
+    return this.member.hasPassword;
+  }
+  async setPassword(now: string | undefined, next: string): Promise<Result<void>> {
+    const r = await this.member.setPassword(now, next).catch(() => err(UNREACHABLE));
+    this.changed();
+    return r;
+  }
+  /** Whoever can come back with his password leaves nothing in this browser. Without one the token is the only thing that proves the name, so it stays. */
+  leaveBrowser(): void {
+    if (this.hasPassword) store.forget(this.member.name);
   }
 
   /** What stands in the log for whoever is signed in here. */

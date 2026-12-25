@@ -774,3 +774,10 @@ lateness was not measured anew after each question, or that a leader called itse
 Planted by hand in `absent.ts`, `names.ts`, `market.ts`, `http.ts`, `leaderDesk.ts`, `runner.ts`, `serve.ts` and `away.ts`, one at a time, with the tests of the timer, the names, the runner, the page and the real program. At first
 nobody noticed that a timer that is turned on again went on from the old time, that a leader that had lost the others went on counting, that the others told the leader things in the wrong order, that a trader with only sell
 orders was left out, or that the real program heard nobody. There are tests for these now, and every mistake is noticed. Three lines that nothing could break were not needed, and are gone.
+
+## A name can have a password (D95)
+
+Planted by hand in `passwords.ts`, `names.ts`, `market.ts`, `http.ts`, `desk.ts`, `leaderDesk.ts`, `runner.ts`, `config.ts`, `serve.ts` and `membership.ts`, one at a time, with the tests of the passwords, the names, the page's tokens, the
+settings, the runner and the real program. At first nobody noticed that three of the rules for easy passwords did nothing that another one did not do in the examples, that somebody with a password could lose his place when all names
+were taken, that the operator could have set a password for somebody else at another machine, that a new account did not count as a new name, or that a try was used up when the line was full. There are tests for these now, and every
+mistake is noticed.

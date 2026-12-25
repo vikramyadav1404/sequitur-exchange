@@ -8,7 +8,7 @@ import type { JoinReply, Problem } from "./protocol.js";
 /** Where the browser keeps the tokens. All tabs share it. Reading gives undefined if there is none, or if it may not keep anything. */
 export type TokenStore = { read(name: string): string | undefined; write(name: string, token: string): void };
 /** POST to the server, with the token in the header if there is one. Throws if there is no answer. */
-export type Ask = (path: "api/join" | "api/revoke", body: object, token?: string) => Promise<JoinReply | Problem>;
+export type Ask = (path: "api/join" | "api/revoke" | "api/password", body: object, token?: string) => Promise<JoinReply | Problem>;
 export type MembershipOptions = { readonly ask: Ask; readonly store: TokenStore; readonly now: () => number; readonly sleep: (ms: number) => Promise<void> };
 
 const RENEW_AFTER_MS = 45 * 60_000;
@@ -25,6 +25,8 @@ export class Membership {
     /** What stands in the log for us (D91). */
     readonly participant: ParticipantId,
     private token: string,
+    /** Can we come back with a password, on any computer (D95)? Without one only the tokens in this browser prove the name. */
+    public hasPassword: boolean,
     private readonly o: MembershipOptions,
   ) {
     this.since = o.now();
@@ -36,7 +38,7 @@ export class Membership {
     const r = await o.ask("api/join", token === undefined ? { name } : { name, token });
     if ("error" in r) return err(r.error);
     o.store.write(name, r.token);
-    return ok(new Membership(name, r.participant as ParticipantId, r.token, o));
+    return ok(new Membership(name, r.participant as ParticipantId, r.token, r.hasPassword === true, o));
   }
 
   current(): string {
@@ -81,7 +83,17 @@ export class Membership {
     return this.inLine(async () => {
       const r = await this.o.ask("api/revoke", {}, this.token);
       if ("error" in r) return err(r.error);
-      this.keep(r.token);
+      this.keep(r);
+      return ok(undefined);
+    });
+  }
+
+  /** Another password, or a first one. Every other browser with this name is signed out by it. */
+  setPassword(now: string | undefined, next: string): Promise<Result<void>> {
+    return this.inLine(async () => {
+      const r = await this.o.ask("api/password", { ...(now === undefined ? {} : { password: now }), newPassword: next }, this.token);
+      if ("error" in r) return err(r.error);
+      this.keep(r);
       return ok(undefined);
     });
   }
@@ -89,18 +101,19 @@ export class Membership {
   private async comeBack(token: string): Promise<boolean> {
     const r = await this.o.ask("api/join", { name: this.name, token });
     if ("error" in r) {
-      if (r.why === "taken") return false;
+      if (r.why === "taken" || r.why === "not allowed") return false;
       throw new Error(r.error);
     }
-    this.keep(r.token);
+    this.keep(r);
     // The name was free, and it is ours again. But in the log we are somebody else now, so this page has to begin anew.
     return r.participant === this.participant;
   }
 
-  private keep(token: string): void {
-    this.token = token;
+  private keep(r: JoinReply): void {
+    this.token = r.token;
+    this.hasPassword = r.hasPassword === true;
     this.since = this.o.now();
-    this.o.store.write(this.name, token);
+    this.o.store.write(this.name, r.token);
   }
 
   private inLine<T>(work: () => Promise<T>): Promise<T> {

@@ -28,7 +28,7 @@ import { History } from "./history.js";
 import { Names, RETURN_MS } from "./names.js";
 import { RefHash, RefTable } from "./refTable.js";
 import { encodeState, type StateReply } from "./startState.js";
-import { crcOf, looksLikePseudonym, type AliveReply, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
+import { crcOf, HAS_PASSWORD, looksLikePseudonym, type AliveReply, type Cursor, type JoinReply, type LogReply, type Why } from "./protocol.js";
 
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: Why; readonly error: string };
 const refuse = (why: Why, error: string): Answer<never> => ({ ok: false, why, error });
@@ -230,7 +230,7 @@ export class Market {
     const market = new Market(exchange, names, o.clock, history, commands, answers, o.onEvent);
     if (o.inCluster === true) {
       market.openNames = (used) => Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
-      market.reserveKept();
+      market.reserveNames(names.kept());
     }
     if (market.last() === 0 && o.inCluster !== true) market.submit(HOUSE.maker, LIMITS, true);
     return market;
@@ -249,6 +249,7 @@ export class Market {
     this.stops = new Budgets(STOPS, () => clock.now());
     commands.resolve((id) => book.ownerOf(id));
     for (const who of [...book.participants(), ...NOBODYS]) this.taken.set(this.keyOf(who), Infinity);
+    this.reserveNames(names.withPassword());
   }
 
   // ---------- traders ----------
@@ -259,12 +260,14 @@ export class Market {
   }
 
   /** Take a name, or come back to one with a token of it, which can be an older one. The answer has a new token, and what stands in the log for him. */
-  join(name: unknown, token: unknown): Answer<JoinReply> {
+  join(name: unknown, token: unknown, mayBeNew = true): Answer<JoinReply> {
     const p = participantId(typeof name === "string" ? name : "");
     if (!p.ok) return refuse("bad request", p.error);
     if (!this.isBack(name, token)) {
       if (looksLikePseudonym(p.value)) return refuse("bad request", "a name can't look like the pseudonyms that this server gives");
+      if (this.names.passwordOf(p.value) !== undefined) return refuse("taken", `the name ${p.value} ${HAS_PASSWORD}`);
       if (this.isTaken(p.value)) return refuse("taken", `somebody else has the name ${p.value} on this server`);
+      if (!mayBeNew) return refuse("not allowed", "this server does not give a new name to everybody who comes: sign in, make an account, or ask the operator");
       if (this.taken.size >= MAX_NAMES) this.freeUnused();
       if (this.taken.size >= MAX_NAMES) return refuse("full", "this server has no room for more names");
       this.names.claim(p.value); // tokens of somebody who had it before are worthless now
@@ -288,14 +291,36 @@ export class Market {
 
   /**
    * Make all tokens of a trader worthless, for example because one was stolen, and give a new one to whoever asked for this. `who` can be his name,
-   * too: the operator knows both.
+   * too: the operator knows both. `password`: the record of a new one, or null if he shall have none any more (D95).
    */
-  revoke(who: ParticipantId): Answer<JoinReply> {
+  revoke(who: ParticipantId, password?: string | null): Answer<JoinReply> {
     const trader = this.traderFor(who);
     if (trader === undefined) return refuse("bad request", "nobody has this name");
-    this.write(() => this.names.revoke(trader));
+    this.write(() => this.names.revoke(trader, password));
+    this.reserveNames(this.names.withPassword());
     this.wakeAll(); // whoever waits with an old token is told now
     return { ok: true, value: this.tokenFor(trader) };
+  }
+
+  /** Take a name that nobody has, with the record of a password for it. It is his for good at once, also without a command in the log (D95). */
+  register(name: unknown, password: string): Answer<JoinReply> {
+    const taken = this.join(name, undefined);
+    return taken.ok ? this.revoke(taken.value.participant as ParticipantId, password) : taken;
+  }
+  /** A token for somebody who has just proved with his password that this name is his. */
+  signIn(name: ParticipantId): JoinReply {
+    return this.tokenFor(this.names.inLog(name) as ParticipantId);
+  }
+  passwordOf(name: string): string | undefined {
+    return this.names.passwordOf(name);
+  }
+  nameOf(who: ParticipantId): ParticipantId {
+    return this.names.nameOf(who);
+  }
+  /** Is this token, whoever holds it, one of the trader who is known as `who`, or is it about somebody else? */
+  isOf(who: ParticipantId, token: string | undefined): boolean {
+    const trader = this.traderFor(who);
+    return trader !== undefined && trader === this.who(token);
   }
 
   /** A trader as he is in the log. Undefined if nobody has this name or pseudonym, or nobody can have it. */
@@ -454,31 +479,35 @@ export class Market {
     return isNobody(who) ? undefined : this.names.lineToKeep(who);
   }
   /** What makes all tokens of a trader worthless, and how he is in the log. */
-  lineToRevoke(who: ParticipantId): Answer<{ readonly trader: ParticipantId; readonly line: string }> {
+  lineToRevoke(who: ParticipantId, password?: string | null): Answer<{ readonly trader: ParticipantId; readonly line: string }> {
     const trader = this.traderFor(who);
-    return trader === undefined ? refuse("bad request", "nobody has this name") : { ok: true, value: { trader, line: this.names.lineToRevoke(trader) } };
+    return trader === undefined ? refuse("bad request", "nobody has this name") : { ok: true, value: { trader, line: this.names.lineToRevoke(trader, password) } };
   }
   /** Such a line, once it is committed. */
   acceptName(line: string): void {
     this.write(() => this.names.accept(line));
-    this.reserveKept();
+    this.reserveNames(this.names.kept());
     this.wakeAll();
   }
   /** The file with the names has become another one (D85). */
   readNames(): void {
     if (this.openNames !== undefined) this.names = this.openNames([...this.exchange.current().book.participants()].filter((name) => !isNobody(name)));
     for (const { participant } of this.names.pseudonyms()) this.taken.delete(participant.toLowerCase()); // its event came before its name was known here
-    this.reserveKept();
+    this.reserveNames(this.names.kept());
   }
-  /** In a cluster a name with a claim in the file is taken for good: a new claim for it would only be on one machine. */
-  private reserveKept(): void {
-    for (const name of this.names.kept()) this.taken.set(name, Infinity);
+  /**
+   * These names are taken for good. In a cluster it is every name with a claim in the file, because a new claim for it would only be on one machine;
+   * on a single machine the ones with a password, and the ones with a command in the log, which the constructor knows.
+   */
+  private reserveNames(names: Iterable<string>): void {
+    for (const name of names) this.taken.set(name, Infinity);
   }
   /** A new token for somebody who has proved who he is. */
   tokenFor(who: ParticipantId): JoinReply {
     const token = this.names.token(who); // first of all: whoever has no claim gets one with it
     const participant = this.names.inLog(who) as ParticipantId;
-    return { participant, name: this.names.nameOf(participant), token };
+    const name = this.names.nameOf(participant);
+    return { participant, name, token, ...(this.names.passwordOf(name) === undefined ? {} : { hasPassword: true }) };
   }
 
   /**

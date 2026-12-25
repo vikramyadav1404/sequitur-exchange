@@ -11,6 +11,7 @@ import type { ParticipantId } from "../../src/domain/types.js";
 import { Runner } from "../../src/cluster/runner.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { cluster, signIn } from "../support/cluster.js";
+import { recordOf } from "../../src/server/passwords.js";
 import { buy } from "../support/server.js";
 
 describe("three machines with real connections", () => {
@@ -203,6 +204,36 @@ describe("a machine at work", () => {
     }
     // An operator who has proved who he is can do it for others, at any machine.
     expect(await two.runner.desk.submit(asha, buy(99, 1), { ...stranger, operator: true })).toMatchObject({ ok: true });
+  });
+
+  it("takes accounts at every machine, and hands only the record of a password to the leader, who believes only the trader himself (D95)", async () => {
+    const { three, errors, as } = await cluster();
+    const [one, two, last] = await three();
+    const [record, other] = [await recordOf("seven green boats at dawn"), await recordOf("a kettle under the stairs")];
+    const passwords = () => [one, two, last].map((m) => m.market.passwordOf("Asha"));
+    expect(await two.runner.desk.join("Asha", undefined, false)).toMatchObject({ ok: false, why: "not allowed" });
+    const asha = await two.runner.desk.register("Asha", record);
+    if (!asha.ok) throw new Error(asha.error);
+    expect(asha.value).toMatchObject({ name: "Asha", hasPassword: true });
+    await expect.poll(passwords, { timeout: 5_000 }).toEqual([record, record, record]);
+    const who = asha.value.participant as ParticipantId;
+    const ravi = await last.runner.desk.join("Ravi", undefined);
+    const boss = { token: ravi.ok ? ravi.value.token : "", operator: true };
+    // Not even the operator sets it for her, and a machine that sends something else than a record is told so.
+    const ask = (path: string, body: object) => as(3).ask(1, path, body, 2_000);
+    await expect(ask("/password", { who, password: other, proof: boss })).rejects.toThrow("only a trader himself");
+    await expect(ask("/password", { who, password: "a kettle under the stairs", proof: { token: asha.value.token, operator: false } })).rejects.toThrow("only a trader himself");
+    await expect(ask("/register", { name: "Mei", password: "a kettle under the stairs" })).rejects.toThrow("not the record of a password");
+    const next = await last.runner.desk.setPassword(who, other, { token: asha.value.token, operator: false });
+    expect(next).toMatchObject({ ok: true, value: { participant: who, hasPassword: true } });
+    await expect.poll(passwords, { timeout: 5_000 }).toEqual([other, other, other]);
+    // Her own sign-out keeps the password, the operator's takes it away.
+    const mine = await two.runner.desk.revoke(who, { token: next.ok ? next.value.token : "", operator: false });
+    expect(mine).toMatchObject({ ok: true, value: { hasPassword: true } });
+    const his = await two.runner.desk.revoke("asha" as ParticipantId, boss);
+    expect([his.ok && his.value.participant, his.ok && his.value.hasPassword]).toEqual([who, undefined]);
+    await expect.poll(passwords, { timeout: 5_000 }).toEqual([undefined, undefined, undefined]);
+    expect(errors).toEqual([]);
   });
 
   it("tells the leader whom it has heard, and only the leader cancels the orders of somebody who is gone (D94)", async () => {

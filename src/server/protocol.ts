@@ -22,7 +22,12 @@ export type LogReply = {
 export type OrderReply = LogReply & { readonly seq: number; readonly answer?: readonly Output[] };
 
 /** `participant` is what stands in the log for him, and `name` what he has called himself (D91). */
-export type JoinReply = { readonly participant: string; readonly name: string; readonly token: string };
+export type JoinReply = { readonly participant: string; readonly name: string; readonly token: string; readonly hasPassword?: true };
+/** Who gets a new name: everybody who comes, everybody who sets a password for it, or only whom the operator gives one (D95). */
+export const NEW_NAMES = ["open", "password", "operator"] as const;
+export type NewNames = (typeof NEW_NAMES)[number];
+/** The end of the server's answer to somebody without a token who wants a name with a password. */
+export const HAS_PASSWORD = "has a password: sign in with it";
 /** Does this look like a pseudonym? Nobody can take such a name: it could be the pseudonym of somebody else. */
 export const looksLikePseudonym = (name: string): boolean => /^T-[0-9A-Z]{8}$/i.test(name);
 /** Only for the operator: whose pseudonym is whose. */
@@ -35,6 +40,8 @@ export type StatusReply = {
   readonly online: number;
   readonly phase: PhaseName;
   readonly halted: number | null; // the event that has halted the market (D88)
+  /** `passwords`: may whoever asks this send one? Not over a line that others can listen to. */
+  readonly accounts: { readonly newNames: NewNames; readonly passwords: boolean };
   readonly cluster?: ClusterStatus;
 };
 /** One machine of three (D83): which one, what it does, and who leads as far as it knows. */

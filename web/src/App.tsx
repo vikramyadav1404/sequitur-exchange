@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "./components/Bits.js";
-import { findServer, join, operatorKey, RemoteSession, type Given } from "./exchange/remote.js";
+import { Password } from "./components/Password.js";
+import { findServer, invitation, join, operatorKey, RemoteSession, type Accounts, type Given } from "./exchange/remote.js";
 import { LiveSession, loadSampleCheckpoints, loadSampleEvents, type MarketView } from "./exchange/session.js";
 import { CrashTest } from "./pages/CrashTest.js";
 import { Login } from "./pages/Login.js";
@@ -9,6 +10,7 @@ import { Replay } from "./pages/Replay.js";
 import { Trade } from "./pages/Trade.js";
 
 const TRADER_KEY = "sequitur.trader";
+const INVITED = invitation(); // before anything is shown, so that the token does not stay in the address bar
 
 // sessionStorage can be missing or blocked (private mode, sandboxed frames); the app works without it.
 function readTrader(): string | undefined {
@@ -117,10 +119,15 @@ export function App() {
   const [elsewhere, setElsewhere] = useState<string | undefined>(); // what has become of "sign out elsewhere"
   const sampleEvents = useMemo(loadSampleEvents, []);
   const sampleCheckpoints = useMemo(loadSampleCheckpoints, []);
-  const [shared, setShared] = useState<boolean | undefined>(); // undefined: not known yet
-  useEffect(() => void findServer().then(setShared), []);
+  const [invited, setInvited] = useState(INVITED);
+  const [lastName, setLastName] = useState<string | undefined>();
+  const [server, setServer] = useState<Accounts | false | undefined>(); // undefined: not known yet
+  useEffect(() => void findServer().then(setServer), []);
+  const shared = server === undefined ? undefined : server !== false;
 
   const enter = (name: string | undefined, why?: string) => {
+    setInvited(undefined);
+    if (name !== undefined) setLastName(name);
     writeTrader(name);
     setTrader(name);
     setRefused(why);
@@ -132,7 +139,7 @@ export function App() {
   const session = own ?? remote.session;
   const me = session instanceof RemoteSession ? session.me : trader; // on a server a pseudonym stands in the log, not the name (D91)
 
-  if (trader === undefined) return <Login shared={shared === true} refused={refused} onEnter={enter} />;
+  if (trader === undefined || invited !== undefined) return <Login server={server === false ? undefined : server} refused={refused} lastName={refused === undefined ? undefined : lastName} invited={invited} onEnter={enter} />;
   if (shared === undefined) return null; // for a moment, until it is known which market this trader is in
 
   return (
@@ -163,15 +170,19 @@ export function App() {
           <button
             type="button"
             className="btn small ghost"
-            onClick={() => enter(undefined)}
+            onClick={() => {
+              if (session instanceof RemoteSession) session.leaveBrowser();
+              enter(undefined);
+            }}
           >
             Sign out
           </button>
+          {session instanceof RemoteSession && (server as Accounts).passwords && <Password session={session} />}
           {session instanceof RemoteSession && (
             <button
               type="button"
               className="btn small ghost"
-              title="All other browsers with this name have to sign in again, and only this one can"
+              title={session.hasPassword ? "All other browsers with this name have to sign in again" : "All other browsers with this name have to sign in again, and only this one can"}
               onClick={() => void session.signOutElsewhere().then((r) => setElsewhere(r.ok ? "Done" : r.error))}
             >
               {elsewhere ?? "Sign out elsewhere"}

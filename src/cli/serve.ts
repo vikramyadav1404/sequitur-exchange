@@ -6,6 +6,8 @@
 //   --proxy      there is a proxy or tunnel in front of it, which speaks TLS and says in x-forwarded-for who is calling
 //   --host <a>   listen on this address; a host in the internet usually wants 0.0.0.0, and then --name, too
 //   --public-log everybody can read the log, not only who has a name. It says who sent every order
+//   --accounts <who>  who gets a new name (D95). "open": whoever comes, and a password is his choice; "password": whoever sets one; "operator": only
+//                whom the operator gives one
 //   --new-names-key  make a new key for the names. All tokens are worthless then; use it if somebody has read the old one
 //   --no-house   without the two traders of the house (src/server/house.ts)
 //   --cluster <f> this is one of three machines (D83): <f> is its cluster.json, made by `npm run cluster -- init`. See docs/cluster.md
@@ -37,7 +39,7 @@ import { makePrivate, nodeFs, othersCanRead } from "../storage/nodeFs.js";
 import { durabilityFlag, fail, intFlag, openLog, parseArgs } from "./args.js";
 import { recoveryNotes, takeMarket } from "./market.js";
 
-const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster"], ["first", "lan", "proxy", "public-log", "new-names-key", "no-house"]);
+const args = parseArgs(process.argv.slice(2), ["port", "host", "name", "dir", "seed", "durability", "cluster", "accounts"], ["first", "lan", "proxy", "public-log", "new-names-key", "no-house"]);
 if (args.positional.length > 0) fail(`unknown argument ${args.positional[0]}`);
 const wanted = serveConfig({
   port: args.flags.get("port") ?? process.env["PORT"],
@@ -46,6 +48,7 @@ const wanted = serveConfig({
   lan: args.switches.has("lan"),
   behindProxy: args.switches.has("proxy"),
   publicLog: args.switches.has("public-log"),
+  accounts: args.flags.get("accounts"),
   operatorKey: process.env["SEQUITUR_OPERATOR_KEY"],
   metricsKey: process.env["SEQUITUR_METRICS_KEY"],
   ownNames: [...lanAddresses(), hostname(), `${hostname()}.local`],
@@ -147,6 +150,8 @@ const server = createMarketServer({
   metrics: { text: () => watch.text(), key: config.metricsKey },
   onAnswer: (route, status, ms) => watch.answered(route, status, ms),
   onConnection: (by) => watch.connected(by),
+  newNames: config.newNames,
+  onPassword: (isRight) => watch.password(isRight),
   onHeard: (who) => (absent ?? runner?.machine)?.heard(who),
 });
 server.on("error", (e: NodeJS.ErrnoException) => {

@@ -440,7 +440,7 @@ async function serve(more: Partial<HttpOptions> = {}) {
 describe("over HTTP", () => {
   it("the status says to everybody if the market is halted, and since which event", async () => {
     const { m, send, status } = await serve();
-    expect(await status()).toEqual({ market: "sequitur", last: 5, online: 0, phase: "Continuous", halted: null });
+    expect(await status()).toEqual({ market: "sequitur", last: 5, online: 0, phase: "Continuous", halted: null, accounts: { newNames: "open", passwords: true } });
     expect((await send("Boss", HALT, KEY)).body).toMatchObject({ seq: 6, answer: [{ type: "Halted", since: 6 }] });
     expect(await status()).toMatchObject({ last: 6, phase: "Continuous", halted: 6 });
     await send("Boss", CLOSED, KEY);
@@ -451,7 +451,7 @@ describe("over HTTP", () => {
 
   it("a machine that is behind the others says at which place the command is, but not what it has done; and its status says how far it has got itself", async () => {
     const refused = { ok: false, why: "full", error: "no" } as const;
-    const { send, status } = await serve({ desk: { submit: async () => ({ ok: true, value: 9 }), join: async () => refused, revoke: async () => refused, cancelAfter: async () => refused } }); // the leader has it at place 9
+    const { send, status } = await serve({ desk: { submit: async () => ({ ok: true, value: 9 }), join: async () => refused, revoke: async () => refused, cancelAfter: async () => refused, register: async () => refused, setPassword: async () => refused } }); // the leader has it at place 9
     expect(await send("Boss", HALT, KEY)).toEqual({ status: 200, body: { seq: 9, lines: [], last: 5, online: expect.any(Number) } });
     expect(await status()).toMatchObject({ last: 5, halted: null }); // so this is not about event 9
   });
@@ -617,7 +617,7 @@ describe("over HTTP", () => {
 
   it("a command that was refused for any other reason does not count either, and one that nobody can confirm does", async () => {
     const why = { now: "bad request" as "bad request" | "not confirmed" };
-    const desk = { submit: async () => ({ ok: false as const, why: why.now, error: "no" }), join: async () => ({ ok: false as const, why: "full" as const, error: "no" }), revoke: async () => ({ ok: false as const, why: "full" as const, error: "no" }), cancelAfter: async () => ({ ok: false as const, why: "full" as const, error: "no" }) };
+    const desk = { submit: async () => ({ ok: false as const, why: why.now, error: "no" }), join: async () => ({ ok: false as const, why: "full" as const, error: "no" }), revoke: async () => ({ ok: false as const, why: "full" as const, error: "no" }), cancelAfter: async () => ({ ok: false as const, why: "full" as const, error: "no" }), register: async () => ({ ok: false as const, why: "full" as const, error: "no" }), setPassword: async () => ({ ok: false as const, why: "full" as const, error: "no" }) };
     const { send } = await serve({ desk, now: () => 0, limits: { orders: { burst: 2, perSecond: 1 } } });
     for (let i = 0; i < 10; i++) expect((await send("Asha", buy(90, 1))).status).toBe(400);
     why.now = "not confirmed"; // it may have been written down

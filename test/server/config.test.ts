@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { serveConfig, warnings, type Given } from "../../src/server/config.js";
 
-const nothing: Given = { port: undefined, host: undefined, name: undefined, lan: false, behindProxy: false, publicLog: false, operatorKey: undefined, metricsKey: undefined, ownNames: ["192.168.1.5", "Laptop", "Laptop.local"], openFiles: 4096 };
+const nothing: Given = { port: undefined, host: undefined, name: undefined, lan: false, behindProxy: false, publicLog: false, accounts: undefined, operatorKey: undefined, metricsKey: undefined, ownNames: ["192.168.1.5", "Laptop", "Laptop.local"], openFiles: 4096 };
 const config = (more: Partial<Given>) => {
   const r = serveConfig({ ...nothing, ...more });
   if (!r.ok) throw new Error(r.error);
@@ -17,7 +17,7 @@ const error = (more: Partial<Given>) => {
 describe("the settings of a server", () => {
   it("without arguments only this computer can reach it, under its three names", () => {
     const c = config({});
-    expect(c).toEqual({ port: 8080, host: "127.0.0.1", reachable: false, names: new Set(["localhost", "127.0.0.1", "[::1]"]), behindProxy: false, openLog: false, needsRef: false, operatorKey: undefined, metricsKey: undefined, connections: 1000 });
+    expect(c).toEqual({ port: 8080, host: "127.0.0.1", reachable: false, names: new Set(["localhost", "127.0.0.1", "[::1]"]), behindProxy: false, openLog: false, newNames: "open", needsRef: false, operatorKey: undefined, metricsKey: undefined, connections: 1000 });
     expect(warnings(c)).toEqual([]);
     for (const host of ["localhost", "127.0.0.1", "127.9.9.9", "127.10.20.30", "::1"]) expect(config({ host }).reachable, host).toBe(false);
   });
@@ -36,6 +36,15 @@ describe("the settings of a server", () => {
     for (const name of ["https://a.example", "a.example:80", "a.example/", "*.example.com", "*", "a b", "-a", "a..b", "x[::1]", "[::1]:80", "[a", "[]", "[xyz]"]) expect(error({ name }), name).toContain("--name takes host names");
     expect(error({ behindProxy: true })).toContain("--proxy needs --name");
     expect(error({ host: "0.0.0.0", name: " , " })).toContain("others can reach");
+  });
+
+  it("who gets a new name is one of three words; passwords for everybody need TLS as soon as others can reach the server (D95)", () => {
+    for (const accounts of ["open", "password", "operator"]) expect([config({ accounts }).newNames, config({ accounts, name: "a.example", behindProxy: true }).newNames]).toEqual([accounts, accounts]);
+    for (const accounts of ["", "Password", "yes", "open,password", "constructor"]) expect(error({ accounts }), accounts).toContain("--accounts takes one of open, password, operator");
+    for (const more of [{ lan: true }, { name: "a.example" }]) {
+      expect(error({ accounts: "password", ...more })).toContain("--accounts password needs TLS");
+      expect([config({ accounts: "open", ...more }).newNames, config({ accounts: "operator", ...more }).newNames]).toEqual(["open", "operator"]);
+    }
   });
 
   it("a port is a number from 1 to 65535, wherever it comes from", () => {

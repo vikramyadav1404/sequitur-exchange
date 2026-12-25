@@ -1,6 +1,6 @@
-// WHO SOMEBODY IS (D58, D75, D91): there are no passwords. Whoever takes a name first gets a token for it, and the token proves the name
-// from then on. The server keeps no list of tokens: a token says itself what it is good for, and an HMAC proves that this server
-// has made it. It holds
+// WHO SOMEBODY IS (D58, D75, D91, D95). Whoever takes a name first gets a token for it, and the token proves the name from then on. If he sets a password,
+// too, he can get another token with it, on any computer. The server keeps no list of tokens: a token says itself what it is good for, and an HMAC
+// proves that this server has made it. It holds
 //   - the name,
 //   - the pseudonym, which stands in the log in place of the name, for example T-7K2M9QX4. It is drawn when somebody takes a name. Everybody can
 //     read the log, so the name is not in it: it is only in the trader's own token and in the file `names.key`. Whoever had his name before D91
@@ -12,12 +12,14 @@
 // The file `names.key` has the key of the market directory in its first line, and then one line for every claim that has to outlive
 // this process. That is the case as soon as there is a command of this name in the log (`keep`). A name without one is free again
 // after a restart, and so are the names that nobody has used for a while (src/server/market.ts). Another kind of line says who wants his orders
-// cancelled when he is gone (src/server/absent.ts, D94).
+// cancelled when he is gone (src/server/absent.ts, D94). The record of a password (src/server/passwords.ts) is in the line of the claim: a new password is
+// a new claim, and one line can't be there by half.
 
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { participantId, type ParticipantId } from "../domain/types.js";
 import { joinPath, type FileSystem } from "../storage/fs.js";
 import { isTime } from "./absent.js";
+import { isRecord } from "./passwords.js";
 
 export const KEY_NAME = "names.key";
 /** So long a token is good for requests. RFC 6750 recommends an hour or less for tokens in browsers. */
@@ -47,15 +49,15 @@ export function loadKey(fs: FileSystem, dir: string, make: () => string): string
 export function newKey(fs: FileSystem, dir: string, make: () => string): string {
   const key = make();
   const lines = (fs.read(joinPath(dir, KEY_NAME)) ?? "").split("\n").slice(1);
-  replaceNames(fs, dir, [key, ...lines.filter((line) => claimIn(line)?.pseudonym !== undefined || timerIn(line) !== undefined)].join("\n"));
+  replaceNames(fs, dir, [key, ...lines.filter((line) => claimIn(line)?.pseudonym !== undefined || claimIn(line)?.password !== undefined || timerIn(line) !== undefined)].join("\n"));
   return key;
 }
 
 /** The claim that a line of the file is about; undefined if it is another line, or one that a power cut has cut short. */
 function claimIn(line: string): Claim | undefined {
-  const { name, claim, pseudonym } = fieldsOf(line);
+  const { name, claim, pseudonym, password } = fieldsOf(line);
   if (typeof name !== "string" || typeof claim !== "number") return undefined;
-  return { name: name as ParticipantId, pseudonym: typeof pseudonym === "string" ? (pseudonym as ParticipantId) : undefined, number: claim, kept: true };
+  return { name: name as ParticipantId, pseudonym: typeof pseudonym === "string" ? (pseudonym as ParticipantId) : undefined, number: claim, kept: true, password: isRecord(password) ? password : undefined };
 }
 /** How long somebody may be gone, in seconds; 0: as long as he wants. A line of its own, so that it can't bring back an older claim. */
 function timerIn(line: string): { readonly name: string; readonly seconds: number } | undefined {
@@ -70,7 +72,8 @@ function fieldsOf(line: string): { readonly [field: string]: unknown } {
   }
 }
 /** The line for a claim. */
-const lineOf = ({ name, number, pseudonym }: Claim): string => JSON.stringify({ name, claim: number, ...(pseudonym === undefined ? {} : { pseudonym }) });
+const lineOf = ({ name, number, pseudonym, password }: Claim): string =>
+  JSON.stringify({ name, claim: number, ...(pseudonym === undefined ? {} : { pseudonym }), ...(password === undefined ? {} : { password }) });
 
 /** The whole file, from another machine of the same cluster (D85), or a new key. */
 export function replaceNames(fs: FileSystem, dir: string, text: string): void {
@@ -96,6 +99,8 @@ type Claim = {
   readonly pseudonym: ParticipantId | undefined;
   readonly number: number;
   readonly kept: boolean;
+  /** The record of his password; undefined if he has none, and then only a token proves the name (D95). */
+  readonly password: string | undefined;
 };
 /** What a token says, if this server has made it. Tokens of versions before D91 have no pseudonym, and before D75 no claim (0) and no date. */
 type Said = { readonly name: ParticipantId; readonly pseudonym: ParticipantId | undefined; readonly claim: number; readonly made: number | undefined };
@@ -150,7 +155,7 @@ export class Names {
     let isOld = false;
     for (const name of used) {
       if (names.find(name) !== undefined) continue;
-      names.put({ name, pseudonym: undefined, number: 0, kept: true }); // from a version without claims
+      names.put({ name, pseudonym: undefined, number: 0, kept: true, password: undefined }); // from a version without claims
       isOld = true;
     }
     if (isOld && names.oldUntil === 0) names.save(JSON.stringify({ oldTokensUntil: (names.oldUntil = now() + OLD_TOKENS_MS) }));
@@ -230,7 +235,7 @@ export class Names {
     let pseudonym: ParticipantId;
     do pseudonym = this.draw();
     while (this.find(pseudonym) !== undefined);
-    this.set({ name, pseudonym, number: this.newNumber(), kept });
+    this.set({ name, pseudonym, number: this.newNumber(), kept, password: undefined });
   }
   private draw(): ParticipantId {
     let n = this.random(LETTERS.length ** LENGTH);
@@ -246,7 +251,7 @@ export class Names {
   }
   /** The claim of this trader. If there is none, he is in the log with his name, like everybody before D91. */
   private claimOf(who: ParticipantId): Claim {
-    return this.find(who) ?? { name: who, pseudonym: undefined, number: this.newNumber(), kept: false };
+    return this.find(who) ?? { name: who, pseudonym: undefined, number: this.newNumber(), kept: false, password: undefined };
   }
 
   /** Before the first command of this trader gets into the log: from then on the name is his for good, also after a restart. */
@@ -261,8 +266,8 @@ export class Names {
     return claim.kept ? undefined : lineOf(claim);
   }
   /** What `revoke` would write. */
-  lineToRevoke(who: ParticipantId): string {
-    return lineOf({ ...this.claimOf(who), number: this.newNumber() });
+  lineToRevoke(who: ParticipantId, password?: string | null): string {
+    return lineOf(this.next(who, password));
   }
   /** Such a line, once it is certain that every machine will have it. */
   accept(line: string): void {
@@ -270,9 +275,25 @@ export class Names {
     this.take(line);
   }
 
-  /** Make every token of this trader worthless, also after a restart. */
-  revoke(who: ParticipantId): void {
-    this.set({ ...this.claimOf(who), number: this.newNumber(), kept: true });
+  /**
+   * Make every token of this trader worthless, also after a restart. He keeps the password that he has, unless there is another one in the call, or
+   * `null` for none: then the only way in is the next token that is made for him.
+   */
+  revoke(who: ParticipantId, password?: string | null): void {
+    this.set(this.next(who, password));
+  }
+  private next(who: ParticipantId, password: string | null | undefined): Claim {
+    const claim = this.claimOf(who);
+    return { ...claim, number: this.newNumber(), kept: true, password: password === undefined ? claim.password : (password ?? undefined) };
+  }
+
+  /** The record of the password that belongs to this name. A pseudonym is no name here: everybody can read it. */
+  passwordOf(name: string): string | undefined {
+    return this.claims.get(name.toLowerCase())?.password;
+  }
+  /** The names that have one, in lower case. */
+  withPassword(): string[] {
+    return [...this.claims].flatMap(([name, c]) => (c.password === undefined ? [] : [name]));
   }
 
   private set(claim: Claim): void {
@@ -311,7 +332,7 @@ export class Names {
     // After a restart nothing is known about a name without a command in the log. The first token that comes brings its claim back.
     if (claim === undefined) {
       if (this.find(said.pseudonym) !== undefined) return undefined; // a name that somebody else got in the meantime has another one
-      this.put({ name: said.name, pseudonym: said.pseudonym, number: said.claim, kept: false });
+      this.put({ name: said.name, pseudonym: said.pseudonym, number: said.claim, kept: false, password: undefined });
     } else if (claim.number !== said.claim) return undefined;
     return said.pseudonym;
   }

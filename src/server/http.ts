@@ -30,6 +30,10 @@
 // /api/join gives a new one for an old one for 30 days (D75). And:
 //   POST /api/alive   {"cancelAfter":60}    -> {"cancelAfter":60}: cancel all of my orders when you have heard nothing from me for so many seconds (D94)
 //                     {"cancelAfter":0}      never (that is how it begins); {} changes nothing. Every request with a token is a sign of life
+//   POST /api/register {"name":"Asha","password":"..."}  -> like join: a name that nobody has, with a password for it (D95)
+//   POST /api/login    {"name":"Asha","password":"..."}  -> like join: another token, on any computer
+//   POST /api/password {"password":"...","newPassword":"..."}  -> like join: another password for me, or a first one; then all tokens that I had
+//                     before are worthless
 //   POST /api/revoke  {}                    -> like join; all tokens that this trader had before are worthless
 //                     {"name":"Asha"}       the same for somebody else, only for the operator; the name or the pseudonym
 //
@@ -47,9 +51,10 @@ import { isTime, LEAST_S, MOST_S } from "./absent.js";
 import { DamagedHistoryError } from "./history.js";
 import { Budgets, clientOf, Places, Queue, type Rate } from "./limits.js";
 import { deskOf, type Desk } from "./desk.js";
+import { matches, problemWith, recordOf } from "./passwords.js";
 import { countsFor, type Answer, type Market } from "./market.js";
 import { same } from "./names.js";
-import type { ClusterStatus, Cursor, NamesReply, StatusReply, Why } from "./protocol.js";
+import type { ClusterStatus, Cursor, NamesReply, NewNames, StatusReply, Why } from "./protocol.js";
 import { parseStrict } from "./strictJson.js";
 
 /** How long /api/log waits for an event. Below the 30 seconds after which some proxies give up. */
@@ -68,6 +73,9 @@ export const LIMITS = {
   waitingPerClient: 100,
   requests: { burst: 1_000, perSecond: 500 } as Rate, // of one client, whatever they ask for
   joins: { burst: 20, perSecond: 1 / 6 } as Rate, // new names for one client
+  signIns: { burst: 30, perSecond: 1 / 2 } as Rate, // passwords that one client sends
+  guesses: { burst: 10, perSecond: 1 / 60 } as Rate, // wrong passwords for one name, from wherever they come
+  hashing: { atOnce: 1, inLine: 16 }, // passwords that are hashed: each needs 32 MiB and keeps one processor busy for a while
   orders: { burst: 400, perSecond: 200 } as Rate, // commands that all traders together get into the log; each of them has less (src/server/market.ts)
   stops: { burst: 100, perSecond: 50 } as Rate, // the same for the ones that cancel all orders of a trader: they do not wait behind the orders
   bulk: { atOnce: 2, inLine: 64, perClient: 4 }, // answers with more than BULK old records
@@ -81,7 +89,7 @@ const BULK = 200;
 const JSON_TYPE = "application/json; charset=utf-8";
 const METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8";
 /** Every other address counts as "other": whoever makes up addresses must not make the metrics grow. */
-const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/revoke", "POST /api/alive", "POST /api/orders"]);
+const ROUTES: ReadonlySet<string> = new Set(["GET /", "GET /livez", "GET /readyz", "GET /metrics", "GET /api/status", "GET /api/log", "GET /api/state", "GET /api/names", "POST /api/join", "POST /api/register", "POST /api/login", "POST /api/password", "POST /api/revoke", "POST /api/alive", "POST /api/orders"]);
 
 const STATUS: Record<Why, number> = {
   "bad request": 400,
@@ -138,6 +146,10 @@ export type HttpOptions = {
   readonly onConnection?: (by: 1 | -1) => void;
   /** A request of this trader has come. */
   readonly onHeard?: (who: ParticipantId) => void;
+  /** Who gets a new name (D95). Default: everybody who comes. */
+  readonly newNames?: NewNames;
+  /** Somebody has sent a password for a name, and it was right or wrong. */
+  readonly onPassword?: (isRight: boolean) => void;
 };
 
 /** In a thread of its own, so that nobody waits while an old part of the log is packed for somebody who needs all of it. */
@@ -162,6 +174,8 @@ export function createMarketServer(o: HttpOptions): Server {
   const page = { plain: Buffer.from(o.page), small: gzipSync(o.page), headers: pageHeaders(o.page) };
   const requests = new Budgets(limits.requests, now);
   const joins = new Budgets(limits.joins, now);
+  const passwords = { of: new Budgets(limits.signIns, now), wrong: new Budgets(limits.guesses, now), line: new Queue(limits.hashing.atOnce, limits.hashing.inLine) };
+  const newNames = o.newNames ?? "open";
   const forAll = { orders: new Budgets(limits.orders, now, 1), stops: new Budgets(limits.stops, now, 1), nothing: undefined };
   const waitingOf = { trader: new Places(limits.waitingPerTrader), client: new Places(limits.waitingPerClient) };
   const bulk = { line: new Queue(limits.bulk.atOnce, limits.bulk.inLine), client: new Places(limits.bulk.perClient) };
@@ -215,7 +229,7 @@ export function createMarketServer(o: HttpOptions): Server {
     switch (`${req.method} ${url.pathname}`) {
       case "GET /api/status": {
         const halted = market.haltedAt();
-        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online(), phase: market.phase(), halted: halted === 0 ? null : halted, ...(o.cluster === undefined ? {} : { cluster: o.cluster() }) };
+        const status: StatusReply = { market: "sequitur", last: market.last(), online: market.online(), phase: market.phase(), halted: halted === 0 ? null : halted, accounts: { newNames, passwords: mayHavePassword(req) }, ...(o.cluster === undefined ? {} : { cluster: o.cluster() }) };
         return { status: 200, body: status };
       }
       case "GET /api/log":
@@ -236,7 +250,18 @@ export function createMarketServer(o: HttpOptions): Server {
         const { name, token } = fields(body.value);
         // Coming back is not limited: whoever has a good token can't take a name from anybody.
         if (!market.isBack(name, token) && !joins.take(client)) return refuse("too fast", "too many new names from this address; try again in a minute");
-        return reply(await desk.join(name, token));
+        return reply(await desk.join(name, token, newNames === "open" || hasKey(req)));
+      }
+      case "POST /api/register":
+      case "POST /api/login":
+      case "POST /api/password": {
+        const body = await readJson(req, res);
+        if (!body.ok) return reply(body);
+        if (!mayHavePassword(req)) return no("not allowed", "a password is only taken over https, or on the computer of the server: here others could read it on its way");
+        const f = fields(body.value);
+        if (url.pathname === "/api/register") return register(client, hasKey(req), f["name"], f["password"]);
+        if (url.pathname === "/api/login") return login(client, f["name"], f["password"]);
+        return setPassword(req, client, f["password"], f["newPassword"]);
       }
       case "POST /api/revoke": {
         const body = await readJson(req, res);
@@ -316,6 +341,67 @@ export function createMarketServer(o: HttpOptions): Server {
     if (!operator) return no("not allowed", "only the operator of this server can do this for somebody else");
     const other = participantId(typeof name === "string" ? name : "");
     return other.ok ? reply(await desk.revoke(other.value, { token, operator })) : no("bad request", other.error);
+  };
+
+  // ---------- passwords (src/server/passwords.ts, D95) ----------
+
+  /** Not over a line that others can listen to: people use the same password in many places. */
+  const mayHavePassword = (req: IncomingMessage): boolean => o.behindProxy === true || isHere(req.socket.remoteAddress ?? "");
+  const hashed = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
+    const leave = await passwords.line.enter();
+    if (leave === undefined) return undefined;
+    return work().finally(leave);
+  };
+  const tooMany = (): Reply => refuse("full", "too many people send a password at this moment");
+
+  const register = async (client: string, operator: boolean, name: unknown, password: unknown): Promise<Reply> => {
+    if (newNames === "operator" && !operator) return no("not allowed", "only the operator gives out new names on this server");
+    const p = participantId(typeof name === "string" ? name : "");
+    if (!p.ok) return no("bad request", p.error);
+    const problem = problemWith(password, p.value);
+    if (problem !== undefined) return no("bad request", problem);
+    if (!operator && !joins.take(client)) return refuse("too fast", "too many new names from this address; try again in a minute");
+    const record = await hashed(() => recordOf(password as string));
+    return record === undefined ? tooMany() : reply(await desk.register(p.value, record));
+  };
+
+  const login = async (client: string, name: unknown, password: unknown): Promise<Reply> => {
+    const p = participantId(typeof name === "string" ? name : "");
+    if (!p.ok || typeof password !== "string") return no("bad request", "send a name and a password");
+    // The same answer for a name that nobody has, and after the same time.
+    return (await isWrong(client, p.value, password, no("not signed in", "this name and this password do not belong together"))) ?? { status: 200, body: market.signIn(p.value) };
+  };
+
+  const setPassword = async (req: IncomingMessage, client: string, password: unknown, newPassword: unknown): Promise<Reply> => {
+    const { trader, operator, token } = caller(req);
+    if (trader === undefined) return no("not signed in", NEEDS_TOKEN);
+    const name = market.nameOf(trader);
+    const problem = problemWith(newPassword, name);
+    if (problem !== undefined) return no("bad request", problem);
+    // A token can be stolen, or a screen left open. With a token alone nobody can take the name away for good.
+    if (market.passwordOf(name) !== undefined) {
+      if (typeof password !== "string") return no("bad request", "send the password that you have now, too");
+      const wrong = await isWrong(client, name, password, no("not allowed", "this is not the password that you have now"));
+      if (wrong !== undefined) return wrong;
+    } else if (!passwords.of.take(client)) return refuse("too fast", TOO_MANY_TRIES);
+    const record = await hashed(() => recordOf(newPassword as string));
+    if (record === undefined) return tooMany();
+    if (caller(req).trader !== trader) return no("not signed in", NEEDS_TOKEN); // his tokens were taken back in the meantime (B48)
+    return reply(await desk.setPassword(trader, record, { token, operator }));
+  };
+
+  /** Undefined if this is the password of this name, and otherwise the answer. */
+  const isWrong = async (client: string, name: string, password: string, answer: Reply): Promise<Reply | undefined> => {
+    if (!passwords.of.take(client)) return refuse("too fast", TOO_MANY_TRIES);
+    const record = market.passwordOf(name);
+    const key = name.toLowerCase();
+    // Whoever is signed in stays signed in, so nobody can lock him out of a page that he has open.
+    if (record !== undefined && !passwords.wrong.take(key)) return refuse("too fast", "too many wrong passwords for this name; try again in a few minutes");
+    const isRight = await hashed(() => matches(password, record));
+    if (isRight !== false && record !== undefined) passwords.wrong.giveBack(key);
+    if (isRight === undefined) return tooMany();
+    o.onPassword?.(isRight);
+    return isRight && market.passwordOf(name) === record ? undefined : answer; // it can have become another one while it was checked
   };
 
   const alive = async ({ trader, operator, token }: Caller, body: unknown): Promise<Reply> => {
@@ -432,7 +518,11 @@ export function createMarketServer(o: HttpOptions): Server {
 
 const ONLY_TRADERS = "only traders can read the log of this market: take a name first";
 const NEEDS_TOKEN = "send the token that /api/join gave you";
+const TOO_MANY_TRIES = "too many passwords from this address; try again in a minute";
 const fields = (x: unknown): { readonly [name: string]: unknown } => Object(x) as { [name: string]: unknown };
+
+/** Has this request come from the server's own computer? */
+const isHere = (address: string): boolean => /^(::1|(::ffff:)?127(\.\d{1,3}){3})$/.test(address);
 
 function addressOf(req: IncomingMessage, behindProxy: boolean): string {
   const said = behindProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)?.trim() : "";

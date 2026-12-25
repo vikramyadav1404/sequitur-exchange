@@ -18,7 +18,7 @@ class Browser {
     this.asked.push(path);
     const { name, token: old } = body as { name?: string; token?: string };
     const who = this.market.who(token);
-    const r = path === "api/join" ? this.market.join(name, old) : who === undefined ? { ok: false as const, why: "not signed in" as const, error: "no" } : this.market.revoke(who);
+    const r = path === "api/join" ? this.market.join(name, old) : who === undefined ? { ok: false as const, why: "not signed in" as const, error: "no" } : this.market.revoke(who, path === "api/password" ? (body as { newPassword: string }).newPassword : undefined);
     return this.net(r.ok ? r.value : { why: r.why, error: r.error }, path);
   };
   readonly o: MembershipOptions = {
@@ -154,5 +154,32 @@ describe("sign out elsewhere", () => {
     const page = await browser.open();
     clock.ms += TOKEN_MS;
     expect(await page.signOutElsewhere()).toEqual({ ok: false, error: "no" });
+  });
+});
+
+describe("a password (D95)", () => {
+  it("signs out another browser, but neither this page nor another tab of it; and it is known that there is one", async () => {
+    const { market, clock, browser, good } = setUp();
+    const [page, tab] = [await browser.open(), await browser.open()];
+    trade(market, page);
+    const other = new Browser(market, clock);
+    other.stored.set("Asha", page.current());
+    const far = await other.open();
+    expect([page.hasPassword, far.hasPassword]).toEqual([false, false]);
+    expect(await page.setPassword(undefined, "the record of one")).toEqual({ ok: true, value: undefined });
+    expect([good(page), page.hasPassword, good(tab), good(far)]).toEqual([true, true, false, false]);
+    expect([await tab.renew(tab.current()), good(tab), tab.hasPassword]).toEqual([true, true, true]);
+    expect([await far.renew(far.current()), good(far)]).toEqual([false, false]);
+    expect((await browser.open()).hasPassword).toBe(true); // also after the page is loaded again
+  });
+
+  it("changes nothing if it is refused, and a page whose name can't be taken any more is signed out instead of asking for ever", async () => {
+    const { browser } = setUp();
+    const page = await browser.open();
+    const token = page.current();
+    browser.net = async () => ({ why: "not allowed", error: "this is not the password that you have now" });
+    expect(await page.setPassword("wrong", "another one")).toEqual({ ok: false, error: "this is not the password that you have now" });
+    expect([page.current(), browser.stored.get("Asha"), page.hasPassword]).toEqual([token, token, false]);
+    expect(await page.renew(page.current())).toBe(false);
   });
 });

@@ -47,6 +47,7 @@ Each row has one command that shows it. Tests run with `npx vitest run <file>`.
 | Trading halt and mass cancel | the operator stops the market in any phase and lets it go on where it was; all orders of one trader, or of everybody, are cancelled in one event; every trader can do it for his own ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/halt.stories.test.ts test/server/halt.test.ts` | D88 |
 | Putting a trader out | one logged command of the operator cancels all open orders of a trader and refuses every new one, on every machine and in every replay, until another one lets him in again ([docs/halt.md](docs/halt.md)) | `npx vitest run test/stories/disable.stories.test.ts test/server/disable.test.ts` | D92 |
 | Cancel on disconnect | a trader can ask for it that all of his orders are cancelled when nothing was heard from him for so many seconds; off by default, and also after a restart or with another leader he does not have to ask again ([docs/halt.md](docs/halt.md#if-your-connection-is-lost)) | `npx vitest run test/server/absent.test.ts` | D94 |
+| Accounts | a name on the server can have a password: kept as a salted scrypt hash, limited against guessing, taken only over https or on the server's own computer; the operator can say that every new name needs one, or that only he gives out names ([docs/security.md](docs/security.md#passwords)) | `npx vitest run test/server/passwords.test.ts` | D95 |
 | Event log | NDJSON, one line per event, CRC-32 per record (format v3); v1 and v2 logs still load | `npm run replay -- examples/sample.ndjson` | D14, D22, D38 |
 | Deterministic replay | the same log gives the same SHA-256 state hash and checkpoints | `npm run replay -- examples/sample.ndjson --every 25 --verify examples/sample.checkpoints.ndjson` | D12, D15 |
 | Durability and crash recovery | fsync policy, atomic snapshots, recovery after a crash; a damaged log is refused instead of cut, and nothing that recovery takes off a log is destroyed | `npm run simulate -- --dir run1 --n 300 --snapshot-every 50` then `npm run recover -- run1` | D37-D41, D63 |
@@ -383,7 +384,7 @@ One market for everybody who opens the page. The server is the durable exchange 
    events and otherwise waits for the next one. Every request says where the client is, so after a lost connection it goes
    on from there, and no event is missed or applied twice.
 5. **Names**: whoever takes a name first has it. The answer is a token that later requests carry. It is good for an hour, the page gets
-   a new one in time, and "Sign out elsewhere" makes all others worthless. There are no passwords. (D75) Everybody can read the log, so it does not
+   a new one in time, and "Sign out elsewhere" makes all others worthless. A password is a trader's own choice, or the operator's rule. (D75, D95) Everybody can read the log, so it does not
    have the name in it but a pseudonym like `T-7K2M9QX4`. The trader sees his own name, and only the operator sees all of them. (D91)
 6. **After a crash** the server recovers as described [above](#how-recovery-works), and the open pages go on by themselves.
    Try it: kill it while you trade, and start it again. If the market is damaged, the server says so and does not start.
@@ -530,7 +531,7 @@ directly. The live site is built and deployed by `.github/workflows/pages.yml` o
 - **Which market**: the page looks for a server behind it. With one, the Trade page is the server's market
   ([live server](#live-server)). Without one, as on the live site, the tab has an exchange of its own, and what follows
   describes that.
-- **Sign in**: you type a trader name; there is no password. The name is
+- **Sign in**: you type a trader name. On a server you can also make an account with a password, and come back to it on any computer. The name is
   kept in `sessionStorage` and only tags the orders you place, so the UI can show which are yours.
 - **Trade**: the exchange starts from `examples/sample.ndjson`; every order, amend, cancel and phase
   change you make becomes a new event. The ticket offers limit (optionally post-only), market, IOC
@@ -626,7 +627,7 @@ incoming order, U = order ids accepted so far.
 ## Known limitations
 
 - One symbol. One process runs the whole market, on a single machine or on each of three.
-- The server has names with tokens, not accounts: nobody proves who they are, and only the operator can replace a lost token. It speaks
+- An account on the server is a name with a password: nobody proves who they are, there is no second factor, and only the operator can help somebody who has lost it. The server speaks
   plain HTTP, so TLS is the task of the host or tunnel in front of it. Its limits are for each address, so they do not stop somebody
   with very many. Nobody from outside has examined it ([docs/security.md](docs/security.md)).
 - A browser that joins an old market begins with the state that the server gives, so it has to trust the server for what was before, until somebody presses

@@ -3,6 +3,7 @@
 // and then stricter rules apply. A setting that is missing or makes no sense stops the start; there is no guess in its place.
 
 import { err, ok, type Result } from "../domain/types.js";
+import { NEW_NAMES, type NewNames } from "./protocol.js";
 
 export type Given = {
   readonly port: string | undefined; // --port, or the variable PORT that hosting services set
@@ -11,6 +12,7 @@ export type Given = {
   readonly lan: boolean;
   readonly behindProxy: boolean; // --proxy
   readonly publicLog: boolean;
+  readonly accounts: string | undefined; // --accounts: who gets a new name (D95)
   readonly operatorKey: string | undefined; // the variable SEQUITUR_OPERATOR_KEY
   readonly metricsKey: string | undefined; // the variable SEQUITUR_METRICS_KEY
   /** What this computer is called in its network: its addresses, and its name. */
@@ -27,6 +29,7 @@ export type Config = {
   readonly names: ReadonlySet<string>;
   readonly behindProxy: boolean;
   readonly openLog: boolean;
+  readonly newNames: NewNames;
   readonly needsRef: boolean;
   readonly operatorKey: string | undefined; // undefined: make one
   readonly metricsKey: string | undefined; // undefined: only the operator can read the metrics
@@ -67,6 +70,11 @@ export function serveConfig(g: Given): Result<Config> {
   const connections = Math.min(MOST_CONNECTIONS, (g.openFiles ?? Infinity) - RESERVED_FILES);
   if (connections < 16) return err(`this process may only open ${g.openFiles} files, which is too few for a server. Raise the limit (ulimit -n)`);
   const reachable = !isLoopback(host) || given.length > 0;
+  const newNames = NEW_NAMES.find((way) => way === (g.accounts ?? "open"));
+  if (newNames === undefined) return err(`--accounts takes one of ${NEW_NAMES.join(", ")}, got ${JSON.stringify(g.accounts)}`);
+  if (newNames === "password" && reachable && !g.behindProxy) {
+    return err("--accounts password needs TLS, because a password that goes over plain HTTP is no secret: put a proxy in front of the server and say so with --proxy. Without one there is --accounts operator");
+  }
   return ok({
     port,
     host,
@@ -74,6 +82,7 @@ export function serveConfig(g: Given): Result<Config> {
     names: new Set([...HERE, ...given, ...(g.lan ? g.ownNames.map((n) => n.toLowerCase()) : [])]),
     behindProxy: g.behindProxy,
     openLog: g.publicLog,
+    newNames,
     needsRef: reachable,
     operatorKey: g.operatorKey,
     metricsKey: g.metricsKey,
@@ -85,7 +94,7 @@ export function serveConfig(g: Given): Result<Config> {
 export function warnings(c: Config): string[] {
   if (!c.reachable) return [];
   return [
-    ...(c.behindProxy ? [] : ["this server speaks plain HTTP. Whoever can read the traffic can read the tokens in it. On the internet put a proxy with TLS in front of it, and say so with --proxy."]),
+    ...(c.behindProxy ? [] : ["this server speaks plain HTTP. Whoever can read the traffic can read the tokens in it, and so it takes no passwords. On the internet put a proxy with TLS in front of it, and say so with --proxy."]),
     ...(c.openLog ? ["everybody can read the log, which says who sent every order (--public-log)."] : []),
   ];
 }

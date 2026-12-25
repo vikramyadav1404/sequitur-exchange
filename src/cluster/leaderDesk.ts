@@ -25,6 +25,8 @@ export class LeaderDesk {
   private waiting: Waiting[] = [];
   private readonly flying = new Map<string, Flying>();
   private readonly keeping = new Set<string>();
+  /** The traders who get a new claim at this moment. */
+  private readonly claiming = new Set<ParticipantId>();
   /** From the number of an event that is on its way to its entry, and to its place in `flying`. */
   private readonly places = new Map<number, { readonly i: number; readonly key: string }>();
 
@@ -59,17 +61,33 @@ export class LeaderDesk {
   }
 
   /** Taking a name writes nothing: only the first command of a trader makes it his for good, and the claim goes into the journal then (D75). */
-  join(name: unknown, token: unknown): Answer<JoinReply> {
-    return this.unable() ?? this.market.join(name, token);
+  join(name: unknown, token: unknown, mayBeNew = true): Answer<JoinReply> {
+    return this.unable() ?? this.market.join(name, token, mayBeNew);
   }
 
-  revoke(who: ParticipantId, done: (a: Answer<JoinReply>) => void): void {
+  /** With a password a name is his for good at once, so he hears of it when every later leader will know it (D95). */
+  register(name: unknown, password: string, done: (a: Answer<JoinReply>) => void): void {
+    const taken = this.join(name, undefined);
+    if (!taken.ok) return done(taken);
+    this.revoke(taken.value.participant as ParticipantId, done, password);
+  }
+
+  /** `password`: the record of a new one, or null for none (D95). */
+  revoke(who: ParticipantId, done: (a: Answer<JoinReply>) => void, password?: string | null): void {
     const unable = this.unable();
     if (unable !== undefined) return done(unable);
-    const line = this.market.lineToRevoke(who);
+    const line = this.market.lineToRevoke(who, password);
     if (!line.ok) return done(line);
+    const { trader } = line.value;
+    // The next claim follows from the one that is there now. While one is on its way that is not known, and whoever is being put out could come back with
+    // the second one.
+    if (this.claiming.has(trader)) return done({ ok: false, why: "too fast", error: "another change of this name is on its way: try again in a moment" });
+    this.claiming.add(trader);
     const { i } = this.member.propose("note", line.value.line);
-    this.when(i, (yes) => done(yes ? { ok: true, value: this.market.tokenFor(line.value.trader) } : UNKNOWN));
+    this.when(i, (yes) => {
+      this.claiming.delete(trader);
+      done(yes ? { ok: true, value: this.market.tokenFor(trader) } : UNKNOWN);
+    });
   }
 
   /** After so many seconds without a sign of life his orders are cancelled (D94). It counts when every later leader knows it. */

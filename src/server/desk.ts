@@ -14,16 +14,26 @@ export type Proof = { readonly token: string | undefined; readonly operator: boo
 export interface Desk {
   /** The place of the command in the log. The command is confirmed then: it can't get lost any more, as far as this server promises that. */
   submit(who: ParticipantId, body: unknown, proof: Proof): Promise<Answer<number>>;
-  join(name: unknown, token: unknown): Promise<Answer<JoinReply>>;
-  /** Make all tokens of `who` worthless. */
+  /** `mayBeNew` (usually true): may somebody without a good token take the name if nobody has it? */
+  join(name: unknown, token: unknown, mayBeNew?: boolean): Promise<Answer<JoinReply>>;
+  /** A new name with the record of a password (D95). A password itself never gets here. */
+  register(name: unknown, password: string): Promise<Answer<JoinReply>>;
+  /** Another password for `who`. All of his tokens are worthless then. */
+  setPassword(who: ParticipantId, password: string, proof: Proof): Promise<Answer<JoinReply>>;
+  /** Make all tokens of `who` worthless. If somebody else asks for it, his password as well: it is the operator, and whoever is out has to stay out. */
   revoke(who: ParticipantId, proof: Proof): Promise<Answer<JoinReply>>;
   /** From now on cancel the orders of `who` when nothing is heard from him for so many seconds; 0: no more (D94). */
   cancelAfter(who: ParticipantId, seconds: number, proof: Proof): Promise<Answer<AliveReply>>;
 }
 
+/** What becomes of the password when somebody with this token takes back all tokens of `who`: nothing, or it is gone. */
+export const passwordAfter = (market: Market, who: ParticipantId, token: string | undefined): null | undefined => (market.isOf(who, token) ? undefined : null);
+
 export const deskOf = (market: Market): Desk => ({
   submit: async (who, body, { operator }) => market.submit(who, body, operator),
-  join: async (name, token) => market.join(name, token),
-  revoke: async (who) => market.revoke(who),
+  join: async (name, token, mayBeNew) => market.join(name, token, mayBeNew),
+  register: async (name, password) => market.register(name, password),
+  setPassword: async (who, password) => market.revoke(who, password),
+  revoke: async (who, { token }) => market.revoke(who, passwordAfter(market, who, token)),
   cancelAfter: async (who, seconds) => market.setCancelAfter(who, seconds),
 });

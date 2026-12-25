@@ -409,6 +409,28 @@ code {
   background: var(--line-2);
 }
 
+.password {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+.password::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+.password-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+}
+.password-form h2,
+.password-form p {
+  margin: 0;
+}
+
 /* ---------- app shell ---------- */
 .topbar {
   position: sticky;

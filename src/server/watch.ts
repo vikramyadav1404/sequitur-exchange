@@ -40,6 +40,7 @@ export class Watch {
   private readonly limits = this.metrics.counter("sequitur_limits_total", "Requests and connections that were turned away because of a limit.", []);
   private readonly fsyncs = this.metrics.histogram("sequitur_fsync_seconds", "Time that the disk needs to make something durable.", FSYNC_BOUNDS);
   private readonly gone = this.metrics.counter("sequitur_disconnect_cancels_total", "How often all orders of a trader were cancelled because nothing was heard from him, since the program started.");
+  private readonly passwords = this.metrics.counter("sequitur_passwords_total", "Passwords that somebody has sent for a name, right or wrong.", [{ is: "right" }, { is: "wrong" }]);
   private readonly delay = monitorEventLoopDelay({ resolution: RESOLUTION_MS });
   private connections = 0;
 
@@ -78,6 +79,9 @@ export class Watch {
   }
   limited(limit: string): void {
     this.limits.add({ limit });
+  }
+  password(isRight: boolean): void {
+    this.passwords.add({ is: isRight ? "right" : "wrong" });
   }
   cancelledForAbsence(): void {
     this.gone.add();

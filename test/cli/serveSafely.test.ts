@@ -5,7 +5,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { nodeFs, othersCanRead } from "../../src/storage/nodeFs.js";
@@ -155,6 +155,55 @@ describe("a trader who is gone (D94)", () => {
     await stop(again.process, "SIGTERM");
     expect(again.process.exitCode).toBe(0);
   }, 60_000);
+});
+
+describe("passwords (D95)", () => {
+  it("stand in no file and in no line that the server prints; the account is there after a crash, and --accounts says who gets a name", async () => {
+    const dir = newDir();
+    const [good, other] = ["seven green boats at dawn", "a kettle under the stairs"];
+    const key = "k".repeat(32);
+    const options = { env: { SEQUITUR_OPERATOR_KEY: key } };
+    const first = await serve(dir, ["--accounts", "password"], options);
+    const said: string[] = [];
+    const ask = async (s: Started, path: string, body: object, token?: string) => {
+      const r = await s.post(path, body, token);
+      const text = await r.text();
+      said.push(text);
+      return [r.status, (JSON.parse(text) as { token?: string }).token ?? ""] as const;
+    };
+    expect((await ask(first, "/api/join", { name: "Ravi" }))[0]).toBe(403);
+    const [code, token] = await ask(first, "/api/register", { name: "Asha", password: good });
+    expect([code, (await ask(first, "/api/register", { name: "Asha", password: other }))[0]]).toEqual([200, 409]);
+    expect((await ask(first, "/api/orders", { ...buy, password: good }, token))[0]).toBe(400);
+    expect([(await ask(first, "/api/login", { name: "Asha", password: other }))[0], (await ask(first, `/api/login?password=${encodeURIComponent(good)}`, { name: good, password: good }))[0]]).toEqual([401, 401]);
+    expect((await ask(first, "/api/password", { password: good, newPassword: other }, token))[0]).toBe(200);
+    await stop(first.process, "SIGKILL");
+    const again = await serve(dir, [], options);
+    expect([(await ask(again, "/api/login", { name: "Asha", password: good }))[0], (await ask(again, "/api/login", { name: "Asha", password: other }))[0]]).toEqual([401, 200]);
+    expect((await ask(again, "/api/join", { name: "Ravi" }))[0]).toBe(200); // without --accounts everybody gets a name again
+    const numbers = await (await again.get("/metrics", { "x-operator": key })).text();
+    expect(numbers).toContain('sequitur_passwords_total{is="wrong"} 1\n');
+    await stop(again.process, "SIGTERM");
+    const files = readdirSync(dir).map((name) => readFileSync(join(dir, name), "latin1"));
+    for (const text of [...files, first.printed(), again.printed(), numbers, ...said]) for (const word of ["boats", "kettle"]) expect(text.includes(word)).toBe(false);
+    expect(files.filter((text) => text.includes("$scrypt$"))).toHaveLength(1);
+    if (posix) expect(mode(join(dir, "names.key"))).toBe("600");
+  });
+
+  it("are not taken from another computer over plain http", async (test) => {
+    const address = Object.values(networkInterfaces()).flat().find((a) => a?.family === "IPv4" && !a.internal)?.address;
+    if (address === undefined) return test.skip("this computer has no other address");
+    const s = await serve(newDir(), ["--lan"]);
+    const at = `http://${address}:${s.port}`;
+    const headers = { "content-type": "application/json" };
+    expect(((await (await fetch(`${at}/api/status`)).json()) as { accounts: object }).accounts).toEqual({ newNames: "open", passwords: false });
+    for (const path of ["register", "login", "password"]) {
+      const r = await fetch(`${at}/api/${path}`, { method: "POST", headers, body: JSON.stringify({ name: "Asha", password: "seven green boats at dawn", newPassword: "seven green boats at dawn" }) });
+      expect([r.status, ((await r.json()) as { error: string }).error], path).toEqual([403, expect.stringContaining("only taken over https")]);
+    }
+    expect((await fetch(`${at}/api/join`, { method: "POST", headers, body: '{"name":"Asha"}' })).status).toBe(200);
+    expect(s.printed()).toContain("it takes no passwords");
+  });
 });
 
 describe("what is secret", () => {
