@@ -8,7 +8,7 @@
 //   per level: doubly linked FIFO queue of order nodes (head = oldest).
 //   per book:  `byId` = Map orderId -> node, so cancel never scans the book.
 //   per participant: a second list through the same nodes, so nobody looks through the book for his orders (D89).
-// Empty levels are removed immediately.
+// Empty levels are removed immediately, the ones of a mass cancel all together.
 // Every node holds a LiveState (src/book/lifecycle.ts, D21): a finished order is never in the book.
 
 import type { Book, BookSnapshot, LevelSnapshot, RestingOrder } from "../domain/book.js";
@@ -255,11 +255,11 @@ export class OrderBook implements Book {
     return [{ type: "Cancelled", orderId: cmd.orderId, remainingQty: this.takeOut(node) }];
   }
 
-  /** Cancel what is left of an order. Returns how much that was. */
-  private takeOut(node: OrderNode): Qty {
+  /** Cancel what is left of an order. Returns how much that was. For `emptied` see `removeNode`. */
+  private takeOut(node: OrderNode, emptied?: Price[]): Qty {
     const done = cancelState(node.state);
     node.level.totalQty -= done.cancelled;
-    this.removeNode(node);
+    this.removeNode(node, emptied);
     return done.cancelled as Qty;
   }
 
@@ -273,11 +273,13 @@ export class OrderBook implements Book {
     return this.cancelNodes((side) => this.nodesOn(side));
   }
 
-  /** Each order ends as if somebody had cancelled it alone. */
+  /** Each order ends as if somebody had cancelled it alone. Only the prices at which nothing is left go together at the end (D89). */
   private cancelNodes(nodes: (side: Side) => readonly OrderNode[]): Output[] {
     const outputs: Output[] = [];
     for (const side of ["Buy", "Sell"] as const) {
-      for (const node of nodes(side)) outputs.push({ type: "Cancelled", orderId: node.orderId, remainingQty: this.takeOut(node) });
+      const emptied: Price[] = [];
+      for (const node of nodes(side)) outputs.push({ type: "Cancelled", orderId: node.orderId, remainingQty: this.takeOut(node, emptied) });
+      this.sideBook(side).levels.deleteAll(emptied);
     }
     return outputs;
   }
@@ -429,8 +431,11 @@ export class OrderBook implements Book {
     this.byId.set(orderId, node);
   }
 
-  /** Unlink a node from its level, from its participant's orders and from the id map; drop the level if it became empty. */
-  private removeNode(node: OrderNode): void {
+  /**
+   * Unlink a node from its level, from its participant's orders and from the id map. If the level became empty, drop it, or with `emptied` only
+   * note its price there: then the caller drops all of them.
+   */
+  private removeNode(node: OrderNode, emptied?: Price[]): void {
     const { level, own } = node;
     if (node.prev === null) level.head = node.next;
     else node.prev.next = node.next;
@@ -447,7 +452,9 @@ export class OrderBook implements Book {
     if (own.head === null) this.byOwner.delete(node.participant);
     this.byId.delete(node.orderId);
 
-    if (level.head === null) this.sideBook(node.side).levels.delete(level.price);
+    if (level.head !== null) return;
+    if (emptied === undefined) this.sideBook(node.side).levels.delete(level.price);
+    else emptied.push(level.price);
   }
 
   // ---------- views ----------

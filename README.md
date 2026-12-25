@@ -659,7 +659,7 @@ incoming order, U = order ids accepted so far.
 - Without a server the web app keeps its log in memory, so a page reload starts again from the sample log.
 - With the default sorted array, adding or removing a non-best price level is O(L) in the worst case
   (array insert/remove shifts entries). The tick ladder avoids that inside its band but needs memory
-  for the whole band.
+  for the whole band. A mass cancel takes all of its levels out together (D89).
 - The state hash goes over every order id ever accepted: O(R + U). U only grows, because the used ids are kept forever to
   reject reuse. So a checkpoint takes longer the older a market is. The server takes them less often then, but while it makes one,
   or writes a snapshot, every order waits (D68, D69).

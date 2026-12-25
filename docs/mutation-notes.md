@@ -724,3 +724,13 @@ Remaining, **equivalent**:
 | `market.ts` | a name that is a trader's for good is kept once more | it is there already, so nothing is written |
 | `stop.ts` | two equal names in the list of traders | every name is there once |
 | `haltMix.ts` | other chances, as long as every situation still comes up | `test/model/plainMarket.test.ts` asks for the situations, not for how often |
+
+## Everybody's resting orders are a list of their own (D89)
+
+`npx stryker run --mutate` over the changed lines of the book, the price levels and the engine, with the tests of the book, the engine, the risk gate, the stories, the auction, the restarts and the halts.
+
+Remaining, **equivalent**:
+| Where | Mutant | Why |
+|---|---|---|
+| `levelIndex.ts` | no prices at all take the same way as some of them | there is nothing to look for and nothing to take out |
+| `levelIndex.ts` | that a price is missing is noticed one step later | it is the same error, and nobody uses the array after it |

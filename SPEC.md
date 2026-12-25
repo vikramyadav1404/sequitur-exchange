@@ -374,6 +374,9 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | H50 | A command that is in the log already does not use up the limit of all traders | `test/server/halt.test.ts` > "a program that sends the same request again and again does not use it up either: it is in the log once, so it counts once (B47)" |
 | H51 | All traders together can cancel all of their orders only so often, apart from the orders and from the operator | `test/server/halt.test.ts` > "many traders who cancel all of their orders at once can't flood the log either, and they are not in the way of the orders or of the operator" |
 | H52 | A mass cancel for one participant looks only at his orders, however large the book is (D89) | `test/engine/inPlace.test.ts` > "a mass cancel for one participant, and the check of his position limit, look at nobody else's orders, however many there are (D89)" |
+| H53 | The prices that a mass cancel leaves empty go together (D89) | `test/engine/inPlace.test.ts` > "a mass cancel goes through the prices of each side once, and not once for every price that it leaves empty (D89)" |
+| H54 | Together they leave the same prices as one after the other, in both structures (D45) | `test/book/ladder.prop.test.ts` > "levels that go together leave what is left when they go one by one, in both structures (property, D89)" |
+| H55 | A price that should go and is not there is an error | `test/book/ladder.prop.test.ts` > "levels that go together: a price that is not there, or that comes out of order, is an error and not a book with a hole" |
 
 ## Log rules
 

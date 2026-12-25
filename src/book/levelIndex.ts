@@ -18,6 +18,8 @@ export interface LevelIndex<L> {
   add(price: Price, level: L): void;
   /** Remove a level that exists. */
   delete(price: Price): void;
+  /** Remove levels that exist, given best price first. All together they are one way through the prices, and not one for each (D89). */
+  deleteAll(prices: readonly Price[]): void;
   best(): L | undefined;
   /** Visit levels best price first until `visit` returns false. */
   walk(visit: (price: Price, level: L) => boolean): void;
@@ -61,6 +63,21 @@ export class SortedLevels<L> implements LevelIndex<L> {
       if (this.prices[i] !== price) throw new Error(`price level ${price} missing from sorted prices`);
       this.prices.splice(i, 1);
     }
+  }
+  deleteAll(gone: readonly Price[]): void {
+    if (gone.length === 0) return;
+    // From the worst of them on, the prices that stay move together.
+    let from = this.insertIndex(gone[gone.length - 1] as Price);
+    let to = from;
+    for (let i = gone.length - 1; i >= 0; i--, from++) {
+      const price = gone[i] as Price;
+      for (; this.prices[from] !== price; from++) {
+        if (from >= this.prices.length) throw new Error(`price level ${price} missing from sorted prices`);
+        this.prices[to++] = this.prices[from] as Price;
+      }
+      this.levels.delete(price);
+    }
+    this.prices.splice(to, from - to); // the better ones stay, too
   }
   best(): L | undefined {
     const p = this.prices[this.prices.length - 1];
@@ -145,6 +162,10 @@ export class TickLadder<L> implements LevelIndex<L> {
     let j = i + step;
     while (j >= 0 && j < this.slots.length && this.slots[j] === undefined) j += step;
     this.bestIdx = this.inBand === 0 ? -1 : j;
+  }
+  deleteAll(prices: readonly Price[]): void {
+    for (const price of prices) if (this.has(price)) this.delete(price);
+    this.overflow.deleteAll(prices.filter((price) => !this.has(price)));
   }
   /** Is price p better than the whole band (bids: above hi, asks: below lo)? Overflow prices are either that or worse than the band. */
   private aboveBand(p: number): boolean {

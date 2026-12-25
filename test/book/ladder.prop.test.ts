@@ -6,7 +6,7 @@ import { makeLevelIndex, SortedLevels, TickLadder, type LevelIndex } from "../..
 import { OrderBook } from "../../src/book/orderBook.js";
 import { initialState, stepInPlace, type EngineState } from "../../src/engine/engine.js";
 import { stateHash } from "../../src/replay/replay.js";
-import type { Price, SeqNo } from "../../src/domain/types.js";
+import type { Price, SeqNo, Side } from "../../src/domain/types.js";
 import { checkCommands, commandsArb, engineCommandsArb, propParams, showCommand } from "../gen/commands.js";
 import { Ledger } from "../support/invariants.js";
 import { LADDER_BAND } from "../support/builders.js";
@@ -122,6 +122,36 @@ describe("LevelIndex implementations (unit)", () => {
     const seen: number[] = [];
     l.walk((x) => (seen.push(x), false));
     expect(seen).toEqual([25]);
+  });
+
+  it("levels that go together leave what is left when they go one by one, in both structures (property, D89)", () => {
+    const both = (side: Side) => [new SortedLevels<string>(side), new TickLadder<string>(side, p(10), p(30))];
+    fc.assert(
+      fc.property(fc.uniqueArray(fc.integer({ min: 1, max: 40 }), { maxLength: 40, size: "max" }), fc.integer({ min: 0, max: 40 }), fc.constantFrom<Side>("Buy", "Sell"), (prices, n, side) => {
+        const gone = prices.slice(0, n).sort((a, b) => (side === "Buy" ? b - a : a - b));
+        both(side).forEach((together, i) => {
+          const alone = both(side)[i] as LevelIndex<string>;
+          for (const px of prices) (together.add(p(px), `L${px}`), alone.add(p(px), `L${px}`));
+          together.deleteAll(gone.map(p));
+          for (const px of gone) alone.delete(p(px));
+          expect([walk(together), together.best(), together.size]).toEqual([walk(alone), alone.best(), alone.size]);
+          for (const px of prices) expect(together.get(p(px))).toBe(gone.includes(px) ? undefined : `L${px}`);
+          for (const px of gone) together.add(p(px), `again ${px}`); // and it can go on
+          expect(walk(together)).toEqual([...prices].sort((a, b) => (side === "Buy" ? b - a : a - b)));
+        });
+      }),
+      { numRuns: Number(process.env["PROP_RUNS"] ?? 300) },
+    );
+  });
+
+  it("levels that go together: a price that is not there, or that comes out of order, is an error and not a book with a hole", () => {
+    for (const make of [() => new SortedLevels<string>("Buy"), () => new TickLadder<string>("Buy", p(100), p(200))]) {
+      for (const gone of [[7, 5, 3], [5, 7], [5, 5]]) {
+        const l = make();
+        for (const n of [3, 4, 5, 6, 7].filter((n) => n !== 5 || gone.length < 3)) l.add(p(n), `L${n}`);
+        expect(() => l.deleteAll(gone.map(p)), `${gone}`).toThrow(/^price level [57] missing from sorted prices$/);
+      }
+    }
   });
 
   it("random add/delete sequences: the ladder walks like the sorted array (property)", () => {

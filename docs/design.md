@@ -46,7 +46,7 @@ L = price levels on one side, R = resting orders, U = order ids accepted so far.
 | Add to existing level | O(1) | map lookup + append at tail |
 | Add at a new price | O(log L) + O(L) | binary search + array insert (O(log L) if it becomes the new best: the binary search still runs) |
 | Cancel | never scans the book | `byId` lookup + unlink; removing a non-best empty level is O(L) (binary search + array shift; O(1) inside a tick ladder's band) |
-| Mass cancel for one participant | O(k log k), and the emptied levels | his k orders, sorted by price (D89) |
+| Mass cancel for one participant | O(k log k) + O(L) | his k orders, sorted by price; all levels that became empty go in one pass over the prices of each side (D89) |
 | Open quantity of one participant, for his position limit | O(k) | his own list (D89) |
 | Mass cancel for everybody, snapshot | O(R) | walk every level |
 
@@ -56,7 +56,7 @@ levels far from the touch.
 
 ### Price-level index (`src/book/levelIndex.ts`, D45)
 
-The book talks to its levels only through `LevelIndex` (`get`, `add`, `delete`, `best`, `walk`, `size`),
+The book talks to its levels only through `LevelIndex` (`get`, `add`, `delete`, `deleteAll`, `best`, `walk`, `size`),
 so the structure can be swapped. `SortedLevels` is the array above (default). `TickLadder` is an
 array of slots indexed by `price - lo` over a band chosen at construction, plus the index of the best
 occupied slot; prices outside the band live in a `SortedLevels` overflow.

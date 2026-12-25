@@ -73,7 +73,7 @@ Complexity (L = price levels on one side, R = resting orders, U = order ids acce
 | Add order at a new price | O(log L) binary search + O(L) array insert (O(log L) if it is the new best: the binary search still runs) |
 | Cancel | never scans the book: id lookup + unlink + map delete; if its level empties, removing it is O(1) for the best level, and removing a non-best empty level is O(L) (binary search + array shift) |
 | Match, per fill | O(1): best level = last element, maker = head of its list |
-| Mass cancel | for one participant with k orders O(k log k) without a look at the others, for everybody O(R), and the levels that became empty: D89 |
+| Mass cancel | for one participant with k orders O(k log k) and once along the prices of each side, for everybody O(R): D89 |
 | Snapshot | O(R) |
 Rejected alternative: balanced tree / skip list - O(log L) for new and emptied levels, but more
 code and more places for bugs. Can be swapped in later behind the same Book interface.
@@ -1325,7 +1325,7 @@ is a way to give it up without a moment in which somebody can get in: halt, canc
 its place in the log, and not what its sender saw. Each order is cancelled as if somebody had cancelled it alone: what it has filled stays filled, positions and the last price stay, and its id
 stays used. The order is fixed: the buys as they stand in the book, the sells, and then the at-auction orders that wait, by age. The number at the end is there also if it is 0, so that "there was
 nothing" and "nothing has happened" are not the same. It costs the engine what the same cancels cost one by one, but in one piece, and nobody else is served meanwhile. With the default list of prices
-that is a noticeable moment only if a trader has orders at very many different prices with others between them (D45).
+that is a noticeable moment only if a trader has orders at very many different prices with others between them (D45). (Not any more: D89.)
 
 **Orders of a closing auction** are cancelled with the others, limit orders and at-auction orders. In the input part everybody can do it. After it nobody can take back an order (D42), so `CancelAll`
 is refused as a whole there, with `CancelAllRejected "wrong phase"`: otherwise it would be a way around that rule. The operator can, because it is his decision if the auction takes place.
@@ -1378,14 +1378,16 @@ How others do it:
 | Uncross at the moment of the resume | the first event after it does it anyway, before it does anything else, and there would be a second way for an auction to end |
 | The number of lots in `AllCancelled` | a sum over many traders can be above 2^53 (D54). Every `Cancelled` has its own |
 
-## D89 - Everybody's resting orders are a list of their own (extends D11, D32 and D88)
+## D89 - Everybody's resting orders are a list of their own (extends D11, D32, D45 and D88)
 Whoever wanted to know which orders a participant has in the book had to go through all of them. A mass cancel for one participant did that, also if he had two of a hundred thousand. The check of the position limit did it
-for every new order, unless the limit was far away (D74). Nobody else is served meanwhile. Neither has to be:
+for every new order, unless the limit was far away (D74). And in a mass cancel every price at which nothing was left moved all better prices one place up: with many orders at many prices, and others between them, that was
+the number of orders times the number of prices. Nobody else is served meanwhile. None of it has to be:
 
 - **A second list through the same nodes.** Whoever has an order in the book has a list of all of them, on both sides, in the order in which they got their places in the queues. An order joins it when it joins its queue and
   leaves it when it leaves its queue, in the same two functions and nowhere else. So the list and the queues can't say different things.
 - **The order of the answers stays the same.** A mass cancel sorts his orders by price, and two at the same price are in the list as they are in the queue, because both only ever grow at the end. The sort does not change the
   order of equal ones (ECMAScript 2019). In a book that was copied or read from a snapshot the lists are in another order, but two orders of the same price are not.
+- **Empty prices go together**, after the last order: that is one way through the prices of a side, from his worst one on. Everything else is done order by order, by the code that cancels a single one.
 - **The check of the position limit uses the list, too.** It could not stay as it was: with the list every order takes more room, so a way through all of them takes longer. In a large book with many new orders that was
   enough to keep the operator's halt waiting. The sum is the same. It adds whole numbers, so it is exact in any order as long as it is within the largest limit, and beyond that it stays beyond (D74).
 - **What it costs**: three references for each order that rests, and one look at the participant when it comes. Nothing of it is state. It is not in the log, the snapshots or the state hash, and no answer has changed.
@@ -1400,3 +1402,4 @@ An operator's cancel for everybody still goes through the book, because it is ab
 | A number in every order that says its place in the queue | one more thing that has to be right after an amend, a copy and a restart. The list has it for nothing |
 | Look through all ids that he has ever used (D68) | these only grow, and almost none of them is still in the book |
 | Make the lists when the first mass cancel comes | that one is the one in the emergency |
+| A tree for the prices | D11: almost everything happens at the best prices, and there the sorted array is hard to beat. Only this command takes out so many at once |

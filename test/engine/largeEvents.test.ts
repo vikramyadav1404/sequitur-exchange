@@ -39,6 +39,7 @@ const EXPECTED: Record<string, (n: number) => object[]> = {
     { type: "AllCancelled", orders: n },
   ],
   cancelMine: (n) => [...Array.from({ length: n }, (_, i) => ({ type: "Cancelled", orderId: 2 * i + 1, remainingQty: 1 })), { type: "AllCancelled", orders: n }],
+  cancelApart: (n) => [...Array.from({ length: n }, (_, i) => ({ type: "Cancelled", orderId: 2 * (n - i) - 1, remainingQty: 1 })), { type: "AllCancelled", orders: n }],
 };
 
 describe("events with very many outputs", () => {
@@ -102,6 +103,7 @@ describe("events with very many outputs", () => {
       prices: "44f4cbb8494563970b4d949b97d60eb45a56263df3b63f6ad7a93d998c7994d3",
       cancelEverybody: "6d726bc313f7c104be7133fc73a024b4bb07374e5d2ef2ccbd8be42dde58cf93",
       cancelMine: "558c669fdcb2493bf79bbabf96ae1ae9b434d5aee9c992a00d0d9693bdaaeca7",
+      cancelApart: "2775db23d8cd2d47fcd8a076b4c6aa9ecd9bd00a6561cc3aaf6cd6d7d2ead0ff",
     });
   });
 });

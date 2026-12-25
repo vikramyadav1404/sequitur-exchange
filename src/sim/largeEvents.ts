@@ -42,4 +42,6 @@ export const LARGE_EVENTS: Readonly<Record<string, (n: number) => EngineCommand[
   cancelEverybody: (n) => [...times(n, (i) => limit(i, i % 2 === 0 ? "Buy" : "Sell", i % 2 === 0 ? 2 * n - i : 2 * n + i, `M${i % 7}`)), { type: "OperatorCancel", everybody: true }],
   /** One trader cancels n orders, and in the queue one of somebody else is behind each of them. */
   cancelMine: (n) => [...times(2 * n, (i) => limit(i, "Sell", 100, i % 2 === 0 ? "S" : "T")), { type: "CancelAll", participant: valid(participantId("T")) }],
+  /** The same with a price for every order, the later the better, so that a price of somebody else lies between any two of his (D89). */
+  cancelApart: (n) => [...times(2 * n, (i) => limit(i, "Sell", 4 * n - i, i % 2 === 0 ? "S" : "T")), { type: "CancelAll", participant: valid(participantId("T")) }],
 };
