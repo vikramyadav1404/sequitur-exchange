@@ -42,7 +42,8 @@ It does not promise anything about
 - **an order that is not confirmed.** It may be in the log or not. The trader's page asks again with the same ref, so it
   counts once (D59, D60).
 - **a machine that has forgotten something**, for example because somebody has put an old copy of its folder back. The
-  checksums of the log find damaged lines, not old ones.
+  checksums of the log find damaged lines, not old ones. (What was built in the end finds that out by asking the two others:
+  D90, [cluster.md](cluster.md#a-machine-that-has-started-again).)
 
 Three processes on one laptop can show what happens when a process dies. They share the disk, the power and the network, so
 they show nothing about a machine that burns.

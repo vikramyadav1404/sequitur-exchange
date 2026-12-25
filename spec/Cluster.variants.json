@@ -1,5 +1,5 @@
 [
-  { "skip": "disk", "breaks": "CommittedStays", "with": { "MaxRestarts": 1 } },
+  { "skip": "disk", "breaks": "OnTwoDisks", "with": { "MaxRestarts": 1 } },
   { "skip": "two", "breaks": "OnTwoDisks" },
   { "skip": "own", "breaks": "CommittedStays", "with": { "MaxTerm": 4, "Later": "TRUE" } },
   { "skip": "one-vote", "breaks": "OneLeader" },
@@ -11,5 +11,9 @@
   { "skip": "number", "breaks": "OrderOnce" },
   { "skip": "empty", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } },
   { "skip": "whole", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } },
-  { "skip": "both", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } }
+  { "skip": "both", "breaks": "CommittedStays", "with": { "MaxBurnt": 1 } },
+  { "skip": "old", "breaks": "OneLeader", "with": { "MaxOld": 1 } },
+  { "skip": "again", "breaks": "OneLeader", "with": { "MaxOld": 1 } },
+  { "skip": "floor", "breaks": "CommittedStays", "with": { "MaxOld": 1 } },
+  { "skip": "start", "breaks": "CommittedStays", "with": { "MaxOld": 1 } }
 ]

@@ -19,7 +19,7 @@ describe("three simulated machines", () => {
     expect(broken).toEqual([]);
     expect(confirmed).toBeGreaterThan(3_000);
     // Otherwise it would prove little.
-    for (const what of ["elected", "dropped", "two think that they lead", "log taken", "joined", "stopped by its disk", "does not start", "message doubled", "message late", "leader cut off", "bad entry", "not leader any more", "halted", "all cancelled"]) {
+    for (const what of ["old disk", "sure", "trusted", "elected", "dropped", "two think that they lead", "log taken", "joined", "stopped by its disk", "does not start", "message doubled", "message late", "leader cut off", "bad entry", "not leader any more", "halted", "all cancelled"]) {
       expect(happened[what] ?? 0, what).toBeGreaterThan(0);
     }
   });
@@ -43,11 +43,12 @@ describe("three simulated machines", () => {
 });
 
 describe("everything that can happen within small bounds, with the real code", () => {
-  const none = { orders: 1, terms: 2, burnt: 0, restarts: 0, late: 0 };
+  const none = { orders: 1, terms: 2, burnt: 0, restarts: 0, late: 0, old: 0 };
   // The numbers are there so that nobody makes the search smaller without a sign.
   it.each([
     ["two orders and a change of the leader", { ...none, orders: 2 }, 12_752],
-    ["and a restart", { ...none, restarts: 1 }, 14_330],
+    ["and a restart", { ...none, restarts: 1 }, 61_018],
+    ["and a machine that comes back with an old disk (D90; with an order as well: npm run cluster:sim -- --all)", { ...none, orders: 0, old: 1 }, 9_562],
   ])("%s: nothing goes wrong", (_, bounds, situations) => {
     const r = explore(bounds);
     expect(r.found).toBeUndefined();
@@ -69,6 +70,12 @@ describe("everything that can happen within small bounds, with the real code", (
       };
     }, { late: 1 });
     expect(found?.broken).toMatch(/^term 2 has two leaders/);
+  });
+
+  it("finds two leaders if a machine trusts whatever is on its disk (D90)", () => {
+    const found = without((m) => void ((m as unknown as { sure: boolean }).sure = true), { old: 1 });
+    expect(found?.broken).toMatch(/^term 2 has two leaders/);
+    expect(found?.story).toContainEqual(expect.stringMatching(/^the old copy takes the place of the directory/));
   });
 
   it("finds a lost entry if anybody gets a vote", () => {

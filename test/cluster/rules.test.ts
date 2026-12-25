@@ -242,7 +242,7 @@ describe("a vote", () => {
 });
 
 describe("the answer of a leader", () => {
-  const ask = (m: Machine, at: { i: number; t: number }, more: object = {}): AskEntries => ({ ...m.member.hello(), what: "entries", nr: "nr", at, commit: 0, joined: true, ...more });
+  const ask = (m: Machine, at: { i: number; t: number }, more: object = {}): AskEntries => ({ ...m.member.hello(), what: "entries", nr: `${m.member.askWho().nr}/0`, at, commit: 0, joined: true, ...more });
 
   it("comes at once if there is news in it, and can wait otherwise", () => {
     const [one, two] = busy(3);
@@ -257,7 +257,7 @@ describe("the answer of a leader", () => {
   it("is no if it does not lead, and says who does", () => {
     const [one, two, last] = three();
     const q = ask(last, last.member.lastEntry());
-    const no = { ...two.member.hello(), what: "next", nr: "nr", kind: "no", why: "machine 2 is not the leader" };
+    const no = { ...two.member.hello(), what: "next", nr: q.nr, kind: "no", why: "machine 2 is not the leader" };
     expect(two.member.answer(q)).toEqual({ ...no, leader: 1 });
     two.member.lose();
     expect(two.member.answer(q)).toEqual({ ...no, leader: undefined });

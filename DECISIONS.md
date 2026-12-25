@@ -1403,3 +1403,34 @@ An operator's cancel for everybody still goes through the book, because it is ab
 | Look through all ids that he has ever used (D68) | these only grow, and almost none of them is still in the book |
 | Make the lists when the first mass cancel comes | that one is the one in the emergency |
 | A tree for the prices | D11: almost everything happens at the best prices, and there the sorted array is hard to beat. Only this command takes out so many at once |
+
+## D90 - A machine that has started again asks the others what it may have forgotten (extends D83 and D84)
+What a machine promises (its votes, and the entries that others have counted) is on its disk before anybody hears of it. That is worth nothing if somebody puts an old copy of its directory back. The
+guide said "never do this", and nothing stopped whoever did it. With the code of D83 machine 1 had confirmed an order with machine 2, an old copy of machine 2 came back, and it voted for
+machine 3, which had never seen the order. It was gone, and nobody was told. In the same way two machines could lead in one term.
+
+A disk can't say that it is old. But every promise was made to one of the two others, and that one has written down what came of it: a candidate its term, before it asked for votes, and whoever has
+counted an entry the entry itself. So nobody has to remember anything new. It only has to be asked:
+
+- **After every start a machine is `unsure`.** It does not vote, does not lead, and what it has does not count, until both others have answered: which term they know, and how far their journals go. It does
+  that by itself, and it takes a moment. Meanwhile it already follows a leader.
+- **Then it is sure, and careful.** It takes the newest term. Unless its own vote in it is still on the disk, it does not vote in this term any more. And it votes only for somebody who has at least as much
+  as the others had, as if it still had that itself, which it may once have had.
+- **The leader begins anew with every start of a follower.** What it had said before does not count for what comes later.
+- **Who does not count as an answer**: a new machine that has not joined yet, for what its place in the cluster had known may be gone; one in quarantine; and an answer to a question from before the start.
+- **It is the same after every start**, also when the disk is the right one, because nobody can tell the difference.
+
+**What it costs.** With all three there: nothing, also after a power cut of all of them. But if one machine is gone, and another one starts again, the last witness is missing. Then the market stands still until
+the operator says that nobody has put an old copy back: `npm run cluster -- trust <machine>`. Before, it would have gone on. A lost order that nobody notices is worse than a question to somebody who
+has to be there anyway, because nobody else chooses a leader (D84).
+
+**What it does not do.** Two old copies at once are two lost disks, and nobody promises anything about these. Whoever says `trust` about an old copy gets what D83 did. And what somebody has changed on a disk
+on purpose is not looked for here.
+
+| Rejected | Why |
+|---|---|
+| A number that grows with every start | a copy that was made since the last start has the same number |
+| A mark in a second place on the same computer | a backup of the whole disk brings that back as well, and it would have to be written with every vote and every entry |
+| The leader remembers how far each follower was | the leader can be the one that is gone, and it does not know for whom the follower has voted |
+| To ask only the one that leads | it may be an old leader that has been cut off. Just then the other one is the one who knows |
+| To treat every start like a new machine | after a power cut of all three nobody could begin |

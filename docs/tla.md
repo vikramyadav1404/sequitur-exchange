@@ -280,6 +280,8 @@ cut the network. A step of the model is one message, one decision of the operato
 | `Restart` | `src/cluster/member.ts` > `open` | only what is on the disk is left |
 | `Replace` | `src/cluster/member.ts` > `open` | the machine has burned, and an empty one takes its place |
 | `Hear` | `src/cluster/member.ts` > `takeWho` | the empty machine hears from another one which term that knows |
+| `PutBack` | `src/cluster/member.ts` > `open` | somebody puts an old copy in the place of a disk, and the machine starts with it |
+| `BeSure` | `src/cluster/member.ts` > `remember` | a machine that has started again hears from another one which term that knows and how far its journal goes |
 | `Lose` | `src/cluster/runner.ts` > `ask` | a message gets lost |
 
 | Must always hold | Meaning |
@@ -287,13 +289,13 @@ cut the network. A step of the model is one message, one decision of the operato
 | `OneLeader` | no term has two leaders |
 | `OneHistory` | no two histories become committed, and what a machine knows to be committed is just that |
 | `CommittedStays` | what was committed is in the journal of every later leader, at the same place |
-| `OnTwoDisks` | what is committed is on two disks, unless a machine has just burned |
+| `OnTwoDisks` | what is committed is on two disks, unless a machine has just burned or has got an old disk |
 | `OrderOnce` | no order is committed twice, however often it was sent |
 | `CommitForward` | as long as a machine runs, what it knows to be committed never becomes less |
 
 | Rule left out | Breaks | Test of the real code |
 |---|---|---|
-| `disk` | `CommittedStays` | `test/cluster/journal.test.ts` > "has the same entries after a power cut, and knows their terms and events" |
+| `disk` | `OnTwoDisks` | `test/cluster/journal.test.ts` > "has the same entries after a power cut, and knows their terms and events" |
 | `two` | `OnTwoDisks` | `test/cluster/member.test.ts` > "is confirmed when it is on two disks, and nobody sees it before that" |
 | `own` | `CommittedStays` | `test/cluster/member.test.ts` > "can't use what somebody had before: entries of an older term are committed only with one of its own" |
 | `one-vote` | `OneLeader` | `test/cluster/member.test.ts` > "is given once in a term, is on the disk before it is given, and goes only to somebody with as much" |
@@ -306,13 +308,20 @@ cut the network. A step of the model is one message, one decision of the operato
 | `empty` | `CommittedStays` | `test/cluster/member.test.ts` > "does not vote or count before it has everything, and first hears from both others which terms there are" |
 | `whole` | `CommittedStays` | `test/cluster/member.test.ts` > "gets the events from the log if the journal does not go back that far, also after a crash in the middle (snapshots of its own, D86)" |
 | `both` | `CommittedStays` | `test/cluster/member.test.ts` > "does not vote or count before it has everything, and first hears from both others which terms there are" |
+| `old` | `OneLeader` | `test/cluster/oldDisk.test.ts` > "does not count before both others have answered: nobody leads with its vote who does not have what it had confirmed" |
+| `again` | `OneLeader` | `test/cluster/oldDisk.test.ts` > "does not vote a second time in a term in which it has voted before" |
+| `floor` | `CommittedStays` | `test/cluster/oldDisk.test.ts` > "does not count before both others have answered: nobody leads with its vote who does not have what it had confirmed" |
+| `start` | `CommittedStays` | `test/cluster/oldDisk.test.ts` > "counts by itself as soon as both others have answered, with everything that is on its disk; what it had said before the start has to be said again" |
+
+Until D90 the rule `disk` broke `CommittedStays`. A machine that has started again asks the others now, so what one of them has not written down is no longer enough to lose a confirmed order. It is on one
+disk only, and the next accident takes it.
 
 The bounds are in `spec/Cluster.cfg`, and `spec/Cluster.bounds.json` has the other ones that are checked, too: two terms, one order, one message on its way at
-a time, and one restart or one burnt machine. One search begins later, in the situation of figure 8 of the Raft paper, because the way there is long.
+a time, and one restart, one burnt machine or one old disk (a copy from the beginning; `npm run cluster:sim -- --all` tries copies of any moment, with the real code). One search begins later, in the situation of figure 8 of the Raft paper, because the way there is long.
 
 What it leaves out: what is in an order and what the engine does with it; time, so it does not say that anything gets done in the end; how a follower finds the
 place from which it has to ask (the model lets it ask from everywhere); that old entries leave the journal and a machine gets them from the log; the claims of names;
-damaged disks; two machines that burn at once; and keys. `npm run cluster:sim` has most of that, with the real code: along single paths, and with `--all` in every
+damaged disks; two machines that burn at once; the word of the operator (`trust`, D90); and keys. `npm run cluster:sim` has most of that, with the real code: along single paths, and with `--all` in every
 order within small bounds. **None of this is a proof.** What needs a third order, a fifth term or two slow messages at once is not looked at here.
 
 ## The fourth model: an order that is changed while others trade with it

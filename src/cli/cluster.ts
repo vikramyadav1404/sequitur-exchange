@@ -3,13 +3,15 @@
 //        npm run cluster -- state [--config <file>]           what the three machines say about themselves
 //        npm run cluster -- lead <1|2|3> [--config <file>]    make this machine the leader
 //            --alone   only if both others are new and empty: for the very first start, and after two machines have burned at once
+//        npm run cluster -- trust <1|2|3> [--config <file>]   the disk of this machine is the newest one that it had: nobody has put an old copy back.
+//            Only needed if it has started again and another machine is gone for good, so that nobody else can say it (D90)
 // The operator's program (D84). It asks and shows; what is allowed, the machines decide themselves. The guide is docs/cluster.md.
 
 import { randomBytes } from "node:crypto";
 import { newCluster, parseConfig, type Address, type ClusterConfig } from "../cluster/config.js";
 import { PeerLinks } from "../cluster/link.js";
 import { NODES, type NodeNr, type State } from "../cluster/member.js";
-import type { LeadReply } from "../cluster/runner.js";
+import type { LeadReply, TrustReply } from "../cluster/runner.js";
 import { joinPath } from "../storage/fs.js";
 import { nodeFs } from "../storage/nodeFs.js";
 import { fail, parseArgs } from "./args.js";
@@ -20,7 +22,8 @@ const [what, which] = args.positional;
 if (what === "init") init();
 else if (what === "state") await state();
 else if (what === "lead") await lead();
-else fail("say what to do: init, state or lead <machine>. See docs/cluster.md");
+else if (what === "trust") await trust();
+else fail("say what to do: init, state, lead <machine> or trust <machine>. See docs/cluster.md");
 
 function init(): void {
   const nodes = (args.flags.get("nodes") ?? "").split(",").map((text): Address => {
@@ -67,7 +70,10 @@ function show(states: readonly (State | string)[]): void {
     const old = s.role === "leader" && s.term < term ? "   (an old one: another machine knows a newer term, so it can't confirm anything)" : "";
     const behind = newest === undefined || newest.last.i === s.last.i ? "" : `, ${newest.last.i - s.last.i} entries behind machine ${newest.node}`;
     const why = s.why === undefined ? "" : `\n           ${s.why}`;
-    console.log(`machine ${k + 1}: ${s.role}${old}   term ${s.term}, last entry ${s.last.i} of term ${s.last.t}, committed ${s.commit}, events ${s.events}${behind}${why}`);
+    // It has started again, and only the others can tell if its directory is an old copy (D90).
+    const unsure = s.role !== "unsure" ? "" : `\n           it does not count until machine ${(s.waitsFor ?? []).join(" and ")} has answered it. Is that one gone for good? docs/cluster.md, "A machine is unsure"`;
+    const less = s.less === undefined ? "" : `\n           another machine had entries up to ${s.less.i} of term ${s.less.t} when it started, so it does not vote for anybody with less`;
+    console.log(`machine ${k + 1}: ${s.role}${old}   term ${s.term}, last entry ${s.last.i} of term ${s.last.t}, committed ${s.commit}, events ${s.events}${behind}${why}${unsure}${less}`);
   });
   const leaders = known.filter((s) => s.role === "leader" && s.term === term);
   const count = known.filter((s) => s.role === "leader" || s.role === "follower").length;
@@ -88,9 +94,23 @@ async function state(): Promise<void> {
   process.exitCode = states.some((s) => typeof s !== "string" && s.role === "leader") ? 0 : 1;
 }
 
-async function lead(): Promise<void> {
+function machine(): NodeNr {
   const nr = Number(which) as NodeNr;
-  if (!NODES.includes(nr)) fail("lead needs the number of a machine: 1, 2 or 3");
+  return NODES.includes(nr) ? nr : fail(`${what} needs the number of a machine: 1, 2 or 3`);
+}
+
+async function trust(): Promise<void> {
+  const nr = machine();
+  const links = new PeerLinks(config());
+  const r = (await links.ask(nr, "/trust", {}, 10_000).catch((e: Error) => fail(e.message))) as TrustReply;
+  console.log(r.why === undefined ? `machine ${nr} counts from now on, with what is on its disk. If that is an old copy after all, confirmed orders can get lost.\n` : `${r.why}\n`);
+  show(await ask(links));
+  links.close();
+  process.exitCode = r.why === undefined ? 0 : 1;
+}
+
+async function lead(): Promise<void> {
+  const nr = machine();
   const links = new PeerLinks(config());
   const r = (await links.ask(nr, "/lead", { alone: args.switches.has("alone") }, 30_000).catch((e: Error) => fail(e.message))) as LeadReply;
   for (const why of new Set(r.why)) console.log(`  ${why}`);

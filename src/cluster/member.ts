@@ -16,6 +16,12 @@
 //
 // On the disk of every machine: `member.json` (which machine this is, the newest term that it knows, and whom it has voted for in it), the journal
 // (src/cluster/journal.ts), and the market itself. NOT on the disk: whether it is the leader. After a restart nobody is.
+//
+// AN OLD DISK (D90). All of this rests on what is on the disk being the newest that this machine has ever written. If somebody puts an old copy of
+// its directory back, it has forgotten votes and entries that others have counted, and nothing on that disk can tell. But whoever has counted a
+// promise of this machine is one of the two others, and has written down what came of it. So after every start a machine is `unsure`: it does not vote,
+// does not lead, and what it has does not count, until both others have said which term they know and how far their journals go. From then on
+// it does not vote in the term that they know, and only for somebody who has at least as much as they had.
 
 import type { Result } from "../domain/types.js";
 import { err, ok } from "../domain/types.js";
@@ -71,8 +77,9 @@ export type Entries = Hello & { readonly what: "next"; readonly nr: string } & (
 /** A piece of the log of a market: committed events, for a machine that does not have them. */
 export type AskLog = Hello & { readonly what: "log"; readonly nr: string; readonly after: number; readonly line: string };
 export type LogPiece = Hello & { readonly what: "piece"; readonly nr: string; readonly lines: readonly string[] | undefined; readonly base: Base; readonly notes: string; readonly check: Check | undefined };
-export type AskWho = Hello & { readonly what: "who" };
-export type Who = Hello & { readonly what: "is"; readonly state: State };
+/** `nr` comes back with the answer. It says which start of the machine has asked. Versions before D90 do not know it. */
+export type AskWho = Hello & { readonly what: "who"; readonly nr?: string };
+export type Who = Hello & { readonly what: "is"; readonly nr?: string; readonly state: State };
 export type Question = AskVote | AskEntries | AskLog | AskWho;
 export type Reply = Vote | Entries | LogPiece | Who;
 
@@ -81,13 +88,17 @@ export type State = {
   readonly node: NodeNr;
   readonly id: string;
   readonly term: number;
-  readonly role: "leader" | "follower" | "joining" | "quarantined";
+  readonly role: "leader" | "follower" | "joining" | "unsure" | "quarantined";
   readonly leader: NodeNr | undefined;
   readonly last: Place;
   readonly commit: number;
   readonly events: number;
   readonly check: Check | undefined;
   readonly why: string | undefined; // why it is in quarantine
+  /** Whom a machine that is unsure has not heard from since its start (D90). Versions before that do not say it. */
+  readonly waitsFor?: readonly NodeNr[];
+  /** So much one of the others had when this machine started, and this one does not have it yet. */
+  readonly less?: Place;
   /** Only the leader knows this: how far the others are. */
   readonly others: readonly { readonly node: NodeNr; readonly has: number; readonly joined: boolean }[];
 };
@@ -130,7 +141,9 @@ const PIECE = 1 << 18;
 const LOG_PIECE = 2_000;
 export const KEEP = 4_096;
 
-type Peer = { readonly id: string; has: number; joined: boolean; readonly whole: number };
+/** `start`: what this start of the machine calls itself. After another one it has to say again what it has, for it could have an old disk (D90). */
+type Peer = { readonly id: string; readonly start: string; has: number; joined: boolean; readonly whole: number };
+export const isBefore = (a: Place, b: Place): boolean => a.t < b.t || (a.t === b.t && a.i < b.i);
 
 export class Member {
   private role: "leader" | "candidate" | "follower" = "follower";
@@ -151,11 +164,17 @@ export class Member {
   private heard = new Map<NodeNr, number>();
   /** For joining: the entry that the leader had when it first heard of this machine. */
   private whole: number | undefined;
+  /** What the others have said since this start about how far their journals go, to a machine that was in the cluster before (rule `old` in docs/tla.md). */
+  private told = new Map<NodeNr, Place>();
+  /** The most of that. This machine may once have had it as well, and others may have counted on that. */
+  private floor: Place | undefined;
 
   private constructor(
     private readonly o: MemberOptions,
     private saved: Saved,
     private journal: Journal,
+    /** Can this machine have forgotten nothing? It can't if its directory was made just now, and otherwise when both others have told it what they know. */
+    private sure: boolean,
   ) {
     this.boot = o.makeId();
     // Only committed entries are in the market, so what is there is committed. Notes behind its last event may come a second time.
@@ -180,7 +199,7 @@ export class Member {
       // The first machine begins behind an entry 1 that nobody can ask for, so the others get its market and its key for the names from the start.
       const journal = Journal.create(o.fs, o.dir, { i: o.first === true ? 1 : 0, t: 0, seq: events });
       const saved: Saved = { v: 1, cluster: o.cluster, node: o.node, id: o.makeId(), term: 0, vote: undefined, joined: o.first === true };
-      const m = new Member(o, saved, journal);
+      const m = new Member(o, saved, journal, true);
       m.save(saved);
       return m;
     }
@@ -191,7 +210,8 @@ export class Member {
     const journal = Journal.open(o.fs, o.dir);
     if (journal === undefined) throw new MemberError(`the journal in ${o.dir} is missing. Empty the directory: then this machine joins like a new one.`);
     if (o.ledger.last() < journal.base().seq) throw new MemberError(`the market in ${o.dir} ends with event ${o.ledger.last()}, but the journal begins behind event ${journal.base().seq}: events are missing. Empty the directory: then this machine joins like a new one.`);
-    const m = new Member(o, saved, journal);
+    // One that has not joined yet asks both others in any case, and then gets everything from a leader.
+    const m = new Member(o, saved, journal, !saved.joined);
     if (journal.cut > 0) o.say?.("cut", { characters: journal.cut, after: journal.last().i });
     m.compareWithMarket();
     return m;
@@ -213,9 +233,10 @@ export class Member {
   state(): State {
     const { ledger, node } = this.o;
     const { id, term, quarantine, joined } = this.saved;
-    const role = quarantine !== undefined ? "quarantined" : !joined ? "joining" : this.role === "leader" ? "leader" : "follower";
+    const role = quarantine !== undefined ? "quarantined" : !joined ? "joining" : !this.sure ? "unsure" : this.role === "leader" ? "leader" : "follower";
+    const about = { ...(this.sure ? {} : { waitsFor: this.waitsFor() }), ...(this.isBelowFloor() ? { less: this.floor as Place } : {}) };
     const others = this.role === "leader" ? [...this.peers].map(([n, p]) => ({ node: n, has: p.has, joined: p.joined })) : [];
-    return { node, id, term, role, leader: this.leader, last: this.journal.last(), commit: this.commit, events: ledger.last(), check: ledger.check(), why: quarantine, others };
+    return { node, id, term, role, leader: this.leader, last: this.journal.last(), commit: this.commit, events: ledger.last(), check: ledger.check(), why: quarantine, ...about, others };
   }
   isLeader(): boolean {
     return this.role === "leader";
@@ -223,6 +244,16 @@ export class Member {
   /** Has the leader applied everything that was there before its term? Only then it knows all refs, ids and names, and may take orders. */
   isReady(): boolean {
     return this.role === "leader" && this.applied >= this.beganAt;
+  }
+  /** Has this machine heard from both others since it started, or did it not have to (D90)? */
+  isSure(): boolean {
+    return this.sure;
+  }
+  private waitsFor(): NodeNr[] {
+    return NODES.filter((n) => n !== this.o.node && !this.told.has(n));
+  }
+  private isBelowFloor(): boolean {
+    return this.floor !== undefined && isBefore(this.journal.last(), this.floor);
   }
   term(): number {
     return this.saved.term;
@@ -249,8 +280,8 @@ export class Member {
   }
   /** What is only in its memory, as a text, for the search that compares situations (src/cluster/explore.ts). `nr`: a question that is on its way. */
   inside(nr: string): string {
-    const { role, leader, commit, applied, peers, beganAt, asks, heard, whole, asked } = this;
-    return JSON.stringify([role, leader, commit, applied, [...peers].sort(), beganAt, asks, [...heard].sort(), whole, asked === nr]);
+    const { role, leader, commit, applied, peers, beganAt, asks, heard, whole, asked, sure, told, floor } = this;
+    return JSON.stringify([role, leader, commit, applied, [...peers].sort(), beganAt, asks, [...heard].sort(), whole, asked === nr, sure || [...told].sort(), floor]);
   }
   leaderNow(): NodeNr | undefined {
     return this.leader;
@@ -294,13 +325,27 @@ export class Member {
    * nobody else can be a leader. What only the two others had is lost then, and only an operator can decide that. Undefined, or why it can't be.
    */
   leadAlone(others: readonly Who[]): string | undefined {
-    const why = this.mayNotCount() ?? (this.role === "leader" ? "this machine is the leader already" : undefined);
+    const why = this.isNoMember() ?? this.isNotDone() ?? (this.role === "leader" ? "this machine is the leader already" : undefined);
     if (why !== undefined) return why;
     others.forEach((w) => this.notice(w));
     const isNew = NODES.filter((n) => n !== this.o.node).every((n) => others.some((w) => w.from === n && w.state.role === "joining"));
     if (!isNew) return "both others have to answer, and to say that they are new. If one of them is not, it can vote";
+    this.trust(); // nobody is left who could know better than this disk
     this.standNow();
     this.lead();
+    return undefined;
+  }
+  /**
+   * The operator says that this disk is the newest one of this machine: nobody has put an old copy there. This is for the day when one of the others
+   * can't say it any more because it is gone. Undefined, or why it can't be.
+   */
+  trust(): string | undefined {
+    const why = this.isNoMember();
+    if (why !== undefined) return why;
+    if (this.sure && this.floor === undefined) return undefined;
+    this.o.say?.("trusted", { without: this.waitsFor(), ...(this.floor === undefined ? {} : { less: this.floor }) });
+    this.floor = undefined;
+    this.beSure();
     return undefined;
   }
   private lead(): void {
@@ -315,14 +360,15 @@ export class Member {
 
   private vote(q: AskVote): Vote {
     const { last } = q;
-    const mine = this.journal.last();
+    // What the others had when this machine started counts like something of its own: it may have been (D90).
+    const mine = this.isBelowFloor() ? (this.floor as Place) : this.journal.last();
     const answer = (why: string): Vote => ({ ...this.hello(), what: "voted", pre: q.pre, yes: why === "", why });
     // A machine that is taking events from another one may vote: what it has promised is in its journal, and that is what counts here. If it did not
     // vote, a power cut at this moment could leave three machines of which none can lead (B42).
     const unable = this.mayNotVote();
     if (unable !== undefined) return answer(unable);
-    const isOlder = last.t < mine.t || (last.t === mine.t && last.i < mine.i);
-    const older = `machine ${this.o.node} has more: up to entry ${mine.i} of term ${mine.t}, and machine ${q.from} up to entry ${last.i} of term ${last.t}`;
+    const isOlder = isBefore(last, mine);
+    const older = `machine ${this.o.node} ${this.isBelowFloor() ? "knows of" : "has"} more: up to entry ${mine.i} of term ${mine.t}, and machine ${q.from} up to entry ${last.i} of term ${last.t}`;
     if (q.pre) return answer(q.term <= this.saved.term ? `machine ${this.o.node} knows term ${this.saved.term} already` : isOlder ? older : "");
     if (q.term < this.saved.term) return answer(`machine ${this.o.node} knows term ${this.saved.term} already`);
     const { vote } = this.saved; // `notice` has taken the term of the question
@@ -333,9 +379,20 @@ export class Member {
   }
 
   private mayNotCount(): string | undefined {
-    return this.mayNotVote() ?? (this.isCatchingUp() ? `machine ${this.o.node} is taking events from another machine and is not done` : undefined);
+    const less = this.isBelowFloor() ? `machine ${this.o.node} has less than another machine had when it started: up to entry ${this.floor?.i} of term ${this.floor?.t}. Choose the one that has it${this.unlessTrusted()}` : undefined;
+    return this.mayNotVote() ?? this.isNotDone() ?? less;
+  }
+  private isNotDone(): string | undefined {
+    return this.isCatchingUp() ? `machine ${this.o.node} is taking events from another machine and is not done` : undefined;
   }
   private mayNotVote(): string | undefined {
+    const unsure = `machine ${this.o.node} has started again and has not heard from machine ${this.waitsFor().join(" and ")} since then, so it can't know if its directory is an old copy${this.unlessTrusted()}`;
+    return this.isNoMember() ?? (this.sure ? undefined : unsure);
+  }
+  private unlessTrusted(): string {
+    return `. If that machine is gone for good, and nobody has put an old copy back: npm run cluster -- trust ${this.o.node}`;
+  }
+  private isNoMember(): string | undefined {
     if (this.saved.quarantine !== undefined) return `machine ${this.o.node} is in quarantine: ${this.saved.quarantine}`;
     if (!this.saved.joined) return `machine ${this.o.node} is new and does not have everything yet`;
     return undefined;
@@ -363,7 +420,8 @@ export class Member {
     if (this.saved.quarantine !== undefined || this.role !== "leader") return { ...head, kind: "no", why: `machine ${this.o.node} is not the leader`, leader: this.leader === this.o.node ? undefined : this.leader };
     if (q.term > this.saved.term) throw new Error("impossible: `notice` has taken the term");
     let p = this.peers.get(q.from);
-    if (p === undefined || p.id !== q.id) this.peers.set(q.from, (p = { id: q.id, has: 0, joined: false, whole: this.journal.last().i }));
+    const start = q.nr.replace(/\/\d+$/, "");
+    if (p === undefined || p.id !== q.id || p.start !== start) this.peers.set(q.from, (p = { id: q.id, start, has: 0, joined: false, whole: this.journal.last().i }));
     const { at } = q;
     const base = this.journal.base();
     if (at.i < base.i || (at.i === base.i && at.t !== base.t)) return { ...head, kind: "base", base };
@@ -406,7 +464,11 @@ export class Member {
   ask(): AskEntries | AskLog | undefined {
     if (this.role === "leader" || this.saved.quarantine !== undefined || !this.knowsBoth()) return undefined;
     this.asks ??= this.journal.last();
-    return { ...this.hello(), what: "entries", nr: this.nextNr(), at: this.asks, commit: this.commit, joined: this.saved.joined };
+    return { ...this.hello(), what: "entries", nr: this.nextNr(), at: this.asks, commit: this.commit, joined: this.saved.joined && this.sure };
+  }
+  /** Who are you, and what do you know? */
+  askWho(): AskWho {
+    return { ...this.hello(), what: "who", nr: this.boot };
   }
   private nextNr(): string {
     return (this.asked = `${this.boot}/${++this.questions}`);
@@ -548,15 +610,36 @@ export class Member {
       case "log":
         return this.log(q);
       case "who":
-        return { ...this.hello(), what: "is", state: this.state() };
+        return { ...this.hello(), what: "is", ...(q.nr === undefined ? {} : { nr: q.nr }), state: this.state() };
     }
   }
 
-  /** What another machine has said about itself. An empty machine needs this from both others. */
+  /** What another machine has said about itself. An empty machine needs this from both others, and so does one that has started again. */
   takeWho(r: Who): void {
     this.notice(r);
     if (!this.saved.joined) this.heard.set(r.from, r.term);
+    if (!this.sure && this.isNoMember() === undefined && (r.nr === undefined || r.nr === this.boot)) this.remember(r);
     if (r.state.role === "leader" && r.term === this.saved.term && this.role !== "leader") this.leader = r.from;
+  }
+
+  /**
+   * Whoever has counted a promise of this machine has written down what came of it: a candidate its term, before it asked for votes, and a leader the
+   * entry that it wanted to have on two disks. So when both have answered, nothing can be missing here that others count on without this machine
+   * knowing of it. A new machine that has not joined, or one in quarantine, can't say that: what its place in the cluster once knew may be gone.
+   */
+  private remember({ from, state }: Who): void {
+    if (state.role === "joining" || state.role === "quarantined") return;
+    this.told.set(from, state.last);
+    if (this.waitsFor().length > 0) return;
+    this.floor = [...this.told.values()].reduce((a, b) => (isBefore(a, b) ? b : a));
+    const less = this.isBelowFloor();
+    this.beSure();
+    this.o.say?.("sure", { term: this.saved.term, last: this.journal.last(), ...(less ? { less: this.floor } : {}) });
+  }
+  /** It may have voted in this term, and have forgotten it. */
+  private beSure(): void {
+    if (this.saved.vote === undefined) this.save({ ...this.saved, vote: "?" });
+    this.sure = true;
   }
 
   /** Every message has the newest term that its sender knows. Whoever hears of a newer one is not the leader any more. That is the fence. */

@@ -16,7 +16,7 @@ const notConfirmed = { ok: false, why: "not confirmed", error: expect.stringMatc
 
 describe("a machine whose others are silent, broken or wrong", () => {
   it("takes orders as long as they ask, however long ago the election was, and does not call confirmed what is only on its own disk", async () => {
-    const { start, three, errors } = await cluster();
+    const { start, three, errors, operator } = await cluster();
     const [one, two, last] = await three();
     const proof = await signIn(one);
     await pause(ALONE_MS + 500);
@@ -29,8 +29,11 @@ describe("a machine whose others are silent, broken or wrong", () => {
     // By now it knows that it is alone, and takes nothing more.
     const alone = { ok: false, why: "no leader", error: expect.stringContaining("the leader can't reach any other machine") };
     expect(await Promise.all([one.runner.desk.submit(asha, buy(100, 3, { ref: "c" }), proof), one.runner.desk.revoke(asha, proof)])).toEqual([alone, alone]);
-    // With one of them back, what was written down counts after all: once, and without "c".
-    start(2);
+    // With one of them back, what was written down counts after all: once, and without "c". But only when it is known that this is no old disk (D90).
+    const back = start(2);
+    await expect.poll(() => back.member.lastEntry(), { timeout: 10_000 }).toEqual(one.member.lastEntry());
+    expect([back.member.state().waitsFor, one.market.who(proof.token), one.market.last()]).toEqual([[3], "Asha", 2]);
+    expect(await operator.ask(2, "/trust", {}, 2_000)).toMatchObject({ state: { role: "follower" } });
     await expect.poll(() => one.market.who(proof.token), { timeout: 10_000 }).toBeUndefined();
     expect(await one.runner.desk.submit(asha, buy(100, 2, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
     expect([one.market.last(), errors]).toEqual([3, []]);

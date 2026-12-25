@@ -73,6 +73,13 @@ describe("a machine at work", () => {
     two.runner.close();
     const again = [start(1), start(2)] as const;
     expect(again.map((m) => m.runner.status().leader)).toEqual([null, null]);
+    // Machine 3 is not there, and both others have started again: only the operator can say that nobody has put an old disk into them (D90).
+    const unsure = "has started again and has not heard from machine 3";
+    await expect.poll(() => again.map((m) => m.member.state().waitsFor), { timeout: 5_000 }).toEqual([[3], [3]]);
+    expect(await lead(1)).toMatchObject({ leader: false, why: [expect.stringContaining(`machine 1 ${unsure}`)] });
+    expect(await operator.ask(1, "/trust", {}, 2_000)).toMatchObject({ state: { role: "follower" } });
+    expect(await lead(1)).toMatchObject({ leader: false, why: expect.arrayContaining([expect.stringContaining(`machine 2 ${unsure}`)]) });
+    expect(await operator.ask(2, "/trust", {}, 2_000)).toMatchObject({ state: { role: "follower" } });
     const gone = await lead(1);
     expect(gone).toMatchObject({ leader: true, ready: true, why: [expect.stringContaining("ECONNREFUSED"), expect.stringContaining("ECONNREFUSED")] }); // machine 3 is not there, and one vote is enough
     await expect.poll(() => said, { timeout: 5_000 }).toContain("2 follows");
@@ -90,10 +97,9 @@ describe("a machine at work", () => {
     expect((await one.runner.desk.submit(asha, buy(100, 1), proof)).ok).toBe(true);
     const behind = start(3);
     behind.member.lose();
-    // It asks before it has had a chance to catch up.
-    const r = behind.member.stand();
-    expect(r.ok).toBe(true);
-    const answers = await Promise.all([1, 2].map((n) => one.member.answer({ ...(r.ok ? r.value : ({} as never)), last: { i: 2, t: 1 } }) as { yes: boolean; why: string }));
+    // It does not even ask before it has heard from the others and has caught up (D90), and if it did, nobody would vote for it.
+    expect(behind.member.stand()).toMatchObject({ ok: false, error: expect.stringContaining("machine 3 has started again") });
+    const answers = [1, 2].map((n) => one.member.answer({ ...behind.member.hello(), what: "vote", term: behind.member.term() + n, last: { i: 2, t: 1 }, pre: true }) as { yes: boolean; why: string });
     expect(answers.every((a) => !a.yes && a.why.includes("machine 1 has more"))).toBe(true);
     await expect.poll(() => behind.ledger.last(), { timeout: 5_000 }).toBe(2);
     expect(await lead(3)).toMatchObject({ leader: true, ready: true });
@@ -139,9 +145,9 @@ describe("a machine at work", () => {
     const vote = { ...h, what: "vote", last: at, pre: true };
     const entries = { ...h, what: "entries", nr: "1", at, commit: 0, joined: true };
     const log = { ...h, what: "log", nr: "1", after: 0, line: "" };
-    for (const q of [vote, entries, log, { ...h, what: "who" }]) expect(await links.ask(1, "/member", q, 3_000)).toMatchObject({ from: 1 });
+    for (const q of [vote, entries, log, { ...h, what: "who" }, { ...h, what: "who", nr: "1" }]) expect(await links.ask(1, "/member", q, 3_000)).toMatchObject({ from: 1 });
     const bad = [
-      null, 5, "who", [], {}, { ...h, what: "x" }, { what: "who" }, { ...h, what: "who", from: "2" }, { ...h, what: "who", id: 5 }, { ...h, what: "who", term: -1 }, { ...h, what: "who", term: 1.5 },
+      null, 5, "who", [], {}, { ...h, what: "x" }, { what: "who" }, { ...h, what: "who", from: "2" }, { ...h, what: "who", id: 5 }, { ...h, what: "who", nr: 5 }, { ...h, what: "who", term: -1 }, { ...h, what: "who", term: 1.5 },
       { ...h, what: "who", term: "1" }, { ...vote, pre: "yes" }, { ...vote, last: undefined }, { ...vote, last: { i: 1 } }, { ...vote, last: { i: "1", t: 0 } }, { ...entries, nr: 1 }, { ...entries, at: null }, { ...entries, at: { i: 1, t: -1 } },
       { ...entries, commit: "0" }, { ...entries, joined: 1 }, { ...log, nr: undefined }, { ...log, after: -1 }, { ...log, line: 5 },
     ];

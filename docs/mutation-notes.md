@@ -734,3 +734,16 @@ Remaining, **equivalent**:
 |---|---|---|
 | `levelIndex.ts` | no prices at all take the same way as some of them | there is nothing to look for and nothing to take out |
 | `levelIndex.ts` | that a price is missing is noticed one step later | it is the same error, and nobody uses the array after it |
+
+## A machine that has started again asks the others what it may have forgotten (D90)
+
+Planted by hand in `member.ts` and `runner.ts`, one at a time, with the tests of the protocol, the runner and the simulator. At first nobody noticed that a machine asked only as long as it had no leader, that the last of three did
+not say with `--alone` that its disk is right, that such a machine could begin in the middle of taking events, or a number in place of a text in the question. There are tests for these now. In the TLA+ model each of the
+four parts of the rule breaks something when it is left out.
+
+Remaining:
+| Where | Mutant | Why |
+|---|---|---|
+| `runner.ts` | the question that waits is not asked again at once when the machine is sure | it is asked again within a second; only the time is different |
+| `runner.ts` | a machine in quarantine goes on asking | the answers change nothing for it |
+| `runner.ts` | another number of tries before the note for the operator | only the time of the note is different |

@@ -16,6 +16,8 @@ export class Machine {
   ledger!: MarketLedger;
   member!: Member;
   desk!: LeaderDesk;
+  /** The two others. */
+  others: readonly Machine[] = [];
   readonly said: string[] = [];
   /** The same with everything that was said about it. */
   readonly lines: object[] = [];
@@ -28,10 +30,11 @@ export class Machine {
     this.member = Member.open({ fs: this.fs, dir: M, ledger: this.ledger, node: this.nr, cluster: "test", makeId: () => `${this.nr}.${++ids}`, first, ...(this.isQuiet ? {} : { say: (what: string, more?: object) => void (this.said.push(what), this.lines.push({ what, ...more })) }), ...(this.keep === undefined ? {} : { keep: this.keep }) });
     this.desk = new LeaderDesk(this.member, this.ledger.market, this.clock);
   }
-  /** A power cut, and a start after it. */
+  /** A power cut, and a start after it. Then it asks both others what they know, as every machine does (D90). */
   restart(): void {
     this.fs.crash();
     this.start();
+    this.hear(...this.others);
   }
   /** Its disk has burned, and an empty machine takes its place. */
   replace(): void {
@@ -79,6 +82,7 @@ export function three(keep?: number | readonly number[], isQuiet = false): [Mach
   const clock = new ManualClock();
   const all = NODES.map((nr) => new Machine(nr, clock, typeof keep === "object" ? keep[nr - 1] : keep, nr === 1, isQuiet)) as [Machine, Machine, Machine];
   const [one, two, last] = all;
+  for (const m of all) m.others = all.filter((o) => o !== m);
   if (one.member.leadAlone([two.who(), last.who()]) !== undefined) throw new Error("the first start");
   two.hear(one, last);
   last.hear(one, two);

@@ -93,6 +93,14 @@ If it stops in the middle, it goes on from there. Its own snapshots are made lik
 
 An empty machine first asks **both** others which terms there are, because it does not know what the one before it has promised. So it can only join if both are there.
 
+### A machine that has started again
+
+It can't know if its folder is the newest one that it has written, or an old copy that somebody has put there. In an old copy votes and entries are missing that the others have counted. So after **every** start a machine is
+`unsure`: it follows, but does not vote, lead or count, until both others have told it which term they know and how far their journals go (D90). That takes a moment. If they had more than it has, it
+votes only for somebody who has that, too.
+
+If one of the others is gone for good, nobody can tell it that, and it waits. Then only a person can know: [a machine is unsure](#a-machine-is-unsure).
+
 ## Security
 
 - **Only machines that know the key get in.** They speak TLS with keys that both sides have (TLS-PSK, with fresh keys for every connection), and every pair of machines
@@ -112,7 +120,7 @@ chosen because certificates need a program that makes them, and somebody who ren
 ## A guide for the operator
 
 `npm run cluster -- state` shows everything that you need. It ends with one line: who leads and if there are enough machines, `NO LEADER`, or `NO QUORUM`.
-Every machine also writes one line of JSON for every change to its error output: `leader`, `ready`, `no leader`, `the leader does not answer`, `dropped`, `quarantine`, ...
+Every machine also writes one line of JSON for every change to its error output: `leader`, `ready`, `no leader`, `the leader does not answer`, `dropped`, `sure`, `not sure`, `trusted`, `quarantine`, ...
 
 ### The first start
 
@@ -131,7 +139,7 @@ Give all of them the same `SEQUITUR_OPERATOR_KEY`. Their clocks have to be right
 | | |
 |---|---|
 | Stop one machine | Ctrl+C or SIGTERM. If it leads, choose another leader first, so that the market does not stand still |
-| Start it again | the same command as before, **without** `--first` |
+| Start it again | the same command as before, **without** `--first`. It counts when both others have answered it. If one of them is gone: [a machine is unsure](#a-machine-is-unsure) |
 | Stop trading for a while | halt the market ([halt.md](halt.md)), not the machines. A halt is confirmed like an order, and the next leader goes on with it |
 | How far is a follower? | `state`: "12 entries behind machine 1". A few are normal while orders come |
 | New version of the program | one machine after the other, the leader last; wait until each one counts again |
@@ -153,9 +161,22 @@ If nothing helps, look if two machines reach each other. A single one can never 
 It says why it does not start: `is damaged`, `events are missing`, `does not know any more what it has promised`.
 
 1. If it was the leader, choose another one.
-2. Copy its folder away if there is anything left. **Never put an old copy back**: such a machine has forgotten what it has promised, and that can cost confirmed orders.
+2. Copy its folder away if there is anything left. **Do not put an old copy back.** Such a machine has forgotten what it has promised. It finds that out by itself as long as both others are there (D90), but an empty folder
+   is always right, and an old copy never is.
 3. Start it with an **empty** folder and its `cluster.json`. It gets everything by itself. Both others have to be there.
 4. Wait until `state` says that it counts. Until then no other machine may be lost.
+
+### A machine is unsure
+
+`state` says `unsure`, and which machine has not answered it. It has started again and can't know if its folder is an old copy.
+
+1. **The other machine is only off or cut off**: bring it back. Then everything goes on by itself.
+2. **It is gone for good**, and you know that nobody has put an old copy into the folder of the one that waits: `npm run cluster -- trust <the one that waits>`. If both that are left have started again, both
+   need it. Then `lead` as usual, and an empty machine in place of the one that is gone.
+3. **It could be an old copy**, or you do not know: do not say `trust`. Confirmed orders could be lost, and nobody would notice. If the third machine never was off, make this one empty and let it join. If you have nothing
+   else, compare the logs of both (`npm run replay -- <copy>/log.ndjson`), and go on with the longer one: [two machines have burned at once](#two-machines-have-burned-at-once).
+
+The same helps if `lead` says that a machine `has less than another machine had when it started`, and the one that had more is gone for good.
 
 ### A machine is in quarantine
 
@@ -196,7 +217,7 @@ that time. Look at it (`npm run replay`), and begin a new cluster with it (`init
 | | |
 |---|---|
 | `npm test` | every rule by itself, 250 seeds of the simulator, all orders of steps within very small bounds, and three machines with real connections |
-| `npm run cluster:sim -- --seeds 10000` | the real protocol, journal, market and engine on simulated disks: power cuts, lost, late and doubled messages, cut networks, full and damaged disks, burnt machines |
+| `npm run cluster:sim -- --seeds 10000` | the real protocol, journal, market and engine on simulated disks: power cuts, lost, late and doubled messages, cut networks, full and damaged disks, burnt machines, old copies of a disk |
 | `npm run cluster:sim -- --all` | every order of steps within small bounds, with the real code of the protocol |
 | `npm run tla` | the protocol as a TLA+ model ([tla.md](tla.md)) |
 

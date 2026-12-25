@@ -1,5 +1,6 @@
 [
   { "MaxRestarts": 1 },
   { "MaxBurnt": 1 },
+  { "MaxOld": 1 },
   { "MaxTerm": 4, "Later": "TRUE" }
 ]

@@ -20,13 +20,14 @@ const BOUNDS: readonly Bounds[] = [
   { orders: 1, terms: 2, burnt: 0, restarts: 0, late: 1 },
   { orders: 1, terms: 3, burnt: 0, restarts: 0, late: 0 },
   { orders: 1, terms: 2, burnt: 1, restarts: 1, late: 0 },
+  { orders: 1, terms: 2, burnt: 0, restarts: 0, late: 0, old: 1 },
 ];
 
 let broken = 0;
 if (args.switches.has("all")) {
   for (const b of BOUNDS) {
     const r = explore(b);
-    console.log(`${b.orders} order(s), ${b.terms} terms, ${b.burnt} burnt, ${b.restarts} restart(s), ${b.late} slow message(s): ${r.situations} situations, ${r.steps} steps, ${r.found === undefined ? "nothing goes wrong" : "BROKEN"}`);
+    console.log(`${b.orders} order(s), ${b.terms} terms, ${b.burnt} burnt, ${b.restarts} restart(s), ${b.late} slow message(s), ${b.old ?? 0} old disk(s): ${r.situations} situations, ${r.steps} steps, ${r.found === undefined ? "nothing goes wrong" : "BROKEN"}`);
     if (r.found === undefined) continue;
     broken++;
     r.found.story.forEach((s, k) => console.log(`${String(k + 1).padStart(3)}. ${s}`));

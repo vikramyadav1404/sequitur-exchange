@@ -341,7 +341,11 @@ describe("a machine that was far behind", () => {
     last.member.take({ ...piece, lines: piece.lines.slice(0, 20) });
     two.replace();
     one.restart();
+    // Machine 2 has burned, so it can't say any more what machine 1 may have promised it. The operator knows that nobody has touched that disk (D90).
+    expect(one.member.stand()).toMatchObject({ ok: false, error: expect.stringContaining("has not heard from machine 2") });
+    expect(one.member.trust()).toBeUndefined();
     expect(last.member.stand()).toMatchObject({ ok: false, error: expect.stringContaining("is not done") });
+    expect(last.member.leadAlone([one.who(), two.who()])).toContain("is not done");
     expect(one.stand(last)).toBe(true);
     last.follow(one);
     expect([one.member.isReady(), last.events()]).toEqual([true, one.events()]);

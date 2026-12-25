@@ -13,10 +13,10 @@
 
 import { crc32 } from "../log/crc32.js";
 import { stateHash } from "../replay/replay.js";
-import { JOURNAL_NAME } from "./journal.js";
+import { JOURNAL_NAME, type Place } from "./journal.js";
 import { LeaderDesk } from "./leaderDesk.js";
 import { MarketLedger } from "./marketLedger.js";
-import { Member, NODES, type NodeNr, type Question, type Reply, type Who } from "./member.js";
+import { isBefore, Member, NODES, type NodeNr, type Question, type Reply, type Who } from "./member.js";
 import { Rand } from "../sim/rand.js";
 import { SimFileSystem } from "../sim/simFs.js";
 import { LOG_NAME } from "../storage/recovery.js";
@@ -55,6 +55,12 @@ class Disk extends SimFileSystem {
 type Machine = {
   readonly nr: NodeNr;
   disk: Disk;
+  /** Somebody has copied its directory once, while it was at work. */
+  copy: Disk | undefined;
+  /** The most that any disk in this place ever had. */
+  most: Place;
+  /** It has an old copy instead of its own disk. Until it has heard from the others and has as much again as was here once, no other disk may get lost. */
+  forgot: Place | undefined;
   ledger: MarketLedger | undefined; // undefined: it is off
   member: Member | undefined;
   desk: LeaderDesk | undefined;
@@ -64,6 +70,7 @@ type Machine = {
   commit: number;
   refused: string | undefined; // why it did not start
   damaged: boolean; // and nobody has noticed it yet
+  wasDamaged: boolean; // this disk: a start that finds nothing can still be followed by one that does
   ran: number; // how many times it was started
 };
 type Message = { readonly from: NodeNr; readonly to: NodeNr; readonly question?: Question; readonly reply?: Reply; readonly due: number };
@@ -79,7 +86,7 @@ export type ClusterOptions = {
   /** For planted mistakes: changes a machine after it was opened. */
   readonly tamper?: (m: Member) => void;
 };
-export const TROUBLES = { crash: 3, power: 1, burn: 1, cut: 3, lose: 8, twice: 5, slow: 12, damage: 1, full: 1, fsync: 2, change: 2, coup: 3, garble: 2 } as const;
+export const TROUBLES = { crash: 3, power: 1, burn: 1, cut: 3, lose: 8, twice: 5, slow: 12, damage: 1, full: 1, fsync: 2, change: 2, coup: 3, garble: 2, old: 2 } as const;
 export type Trouble = keyof typeof TROUBLES;
 
 export type ClusterRun = {
@@ -91,6 +98,8 @@ export type ClusterRun = {
 };
 
 class Broken extends Error {}
+/** An old disk, and before it was whole again another machine that does not start any more: nobody promises anything about two at once. */
+class TwoAtOnce extends Error {}
 
 export class ClusterSim {
   private readonly rand: Rand;
@@ -120,7 +129,7 @@ export class ClusterSim {
     // Every run has less of some kinds of trouble, more of others, and none of a few. With all of it all the time hardly anything would ever get done.
     const drawn = Object.entries(TROUBLES).map(([kind, weight]) => [kind, weight * this.rand.pick([0, 0, 1, 1, 3])]);
     this.weights = { ...(Object.fromEntries(drawn) as Record<Trouble, number>), ...o.trouble };
-    this.machines = NODES.map((nr) => ({ nr, disk: new Disk(), ledger: undefined, member: undefined, desk: undefined, next: "entries", commit: 0, refused: undefined, damaged: false, ran: 0 }));
+    this.machines = NODES.map((nr) => ({ nr, disk: new Disk(), copy: undefined, most: { i: 0, t: 0 }, forgot: undefined, ledger: undefined, member: undefined, desk: undefined, next: "entries", commit: 0, refused: undefined, damaged: false, wasDamaged: false, ran: 0 }));
   }
 
   run(): ClusterRun {
@@ -130,8 +139,9 @@ export class ClusterSim {
       for (let k = 0; k < (this.o.steps ?? 400); k++) this.step();
       this.calmDown();
     } catch (e) {
-      if (!(e instanceof Broken)) throw e;
-      broken = e.message;
+      if (e instanceof TwoAtOnce) this.count("two disks at once");
+      else if (e instanceof Broken) broken = e.message;
+      else throw e;
     }
     return { seed: this.o.seed, broken, events: this.truth.length, confirmed: this.confirmed, happened: this.happened };
   }
@@ -167,6 +177,7 @@ export class ClusterSim {
       m.refused = (e as Error).message;
       this.count("does not start");
       this.tell(`machine ${m.nr} does not start: ${m.refused}`);
+      if (this.machines.some((o) => o !== m && o.forgot !== undefined)) throw new TwoAtOnce();
     }
   }
   private isDiskTrouble(m: Machine, e: unknown): boolean {
@@ -185,7 +196,7 @@ export class ClusterSim {
       work(m.member);
       m.desk?.settle();
     } catch (e) {
-      if (!this.isDiskTrouble(m, e)) throw e instanceof Broken ? e : new Broken(`machine ${m.nr}: ${(e as Error).stack}`);
+      if (!this.isDiskTrouble(m, e)) throw e instanceof Broken || e instanceof TwoAtOnce ? e : new Broken(`machine ${m.nr}: ${(e as Error).stack}`);
       this.count("stopped by its disk");
       this.tell(`machine ${m.nr} stops: ${(e as Error).message}`);
       this.stop(m);
@@ -213,6 +224,9 @@ export class ClusterSim {
       [6, () => this.heal()],
       [w.burn, () => this.burn()],
       [w.damage, () => this.damage()],
+      [w.old * 2, () => this.copyDisk()],
+      [w.old, () => this.putBack()],
+      [w.old + w.burn === 0 ? 0 : 5, () => this.trust()],
       [w.full, () => this.fill()],
       [w.fsync, () => this.rand.pick(this.machines).disk.failFsync(this.rand.int(1, 6))],
     ])();
@@ -242,7 +256,7 @@ export class ClusterSim {
     this.burnt.push(m.disk);
     this.stop(m);
     m.disk = new Disk();
-    m.damaged = false;
+    m.damaged = m.wasDamaged = false;
     m.refused = undefined;
     this.start(m);
   }
@@ -251,8 +265,41 @@ export class ClusterSim {
     return this.machines.every((o) => o === m || (o.refused === undefined && !o.damaged && this.isWhole(o)));
   }
   private isWhole(m: Machine): boolean {
+    if (m.forgot !== undefined) return false;
     if (m.member === undefined) return /"joined":true/.test(m.disk.read(`${DIR}/member.json`) ?? "") && !/"quarantine"/.test(m.disk.read(`${DIR}/member.json`) ?? "");
-    return ["leader", "follower"].includes(m.member.state().role);
+    return ["leader", "follower", "unsure"].includes(m.member.state().role);
+  }
+  private copyDisk(): void {
+    const m = this.rand.pick(this.machines);
+    if (!this.isOn(m) || m.disk.full) return;
+    this.count("copied");
+    m.copy = copyOf(m.disk);
+    m.copy.crash(); // what is durable at this moment
+  }
+  /** An old copy takes the place of the directory. That is a disk that is lost, so the two others have to be whole (D90). */
+  private putBack(): void {
+    const m = this.rand.pick(this.machines);
+    if (m.copy === undefined || m.member === undefined || !this.canLose(m) || this.machines.some((o) => o !== m && o.wasDamaged)) return;
+    this.count("old disk");
+    this.tell(`somebody stops machine ${m.nr} and puts an old copy of its directory back`);
+    m.forgot = m.most;
+    this.burnt.push(m.disk);
+    this.stop(m);
+    m.disk = copyOf(m.copy);
+    this.start(m);
+  }
+  /**
+   * What the guide says about a machine that waits for another one which is gone: an empty one is in its place, or nobody has what it has heard of.
+   * The operator knows that he has put no old copy back.
+   */
+  private trust(): void {
+    const isGone = this.machines.some((m) => m.member?.state().role === "joining");
+    const has = (p: Place): boolean => this.machines.some((m) => m.member !== undefined && !isBefore(m.member.lastEntry(), p));
+    for (const m of this.machines) {
+      const s = m.member?.state();
+      if (m.forgot !== undefined || s === undefined || !((s.role === "unsure" && isGone) || (s.less !== undefined && !has(s.less) && this.machines.every((o) => this.isOn(o))))) continue;
+      this.does(m, (member) => void member.trust());
+    }
   }
   private burn(): void {
     const m = this.rand.pick(this.machines);
@@ -269,7 +316,7 @@ export class ClusterSim {
     if (text === "") return;
     const at = this.rand.int(0, text.length - 1);
     this.count("damaged");
-    m.damaged = true;
+    m.damaged = m.wasDamaged = true;
     this.tell(`machine ${m.nr}: byte ${at} of ${path} changes`);
     m.disk.corrupt(path, at, String.fromCharCode(text.charCodeAt(at) ^ (1 << this.rand.int(0, 6))));
     this.start(m);
@@ -355,9 +402,10 @@ export class ClusterSim {
   private askNext(m: Machine, member: Member): void {
     if (member.quarantined() !== undefined) return;
     const leader = member.leaderNow();
+    if (!member.isSure()) for (const o of NODES) if (o !== m.nr) this.send({ from: m.nr, to: o, question: member.askWho() });
     const q = leader === undefined || leader === m.nr ? undefined : m.next === "log" ? member.askLog() : member.ask();
     if (q !== undefined && this.rand.chance(this.calm ? 100 : 90)) return this.send({ from: m.nr, to: leader as NodeNr, question: q });
-    for (const o of NODES) if (o !== m.nr) this.send({ from: m.nr, to: o, question: { ...member.hello(), what: "who" } });
+    for (const o of NODES) if (o !== m.nr) this.send({ from: m.nr, to: o, question: member.askWho() });
   }
 
   // ---------- the operator ----------
@@ -474,6 +522,8 @@ export class ClusterSim {
     const { member, ledger } = m;
     if (member === undefined || ledger === undefined) return;
     const last = ledger.last();
+    if (isBefore(m.most, member.lastEntry())) m.most = member.lastEntry();
+    if (m.forgot !== undefined && member.isSure() && !isBefore(member.lastEntry(), m.forgot)) m.forgot = undefined;
     for (let seq = (this.checked.get(m.nr) ?? 0) + 1; seq <= last; seq++) {
       const line = ledger.line(seq);
       const known = this.truth[seq - 1];
@@ -523,10 +573,11 @@ export class ClusterSim {
     let round = 0;
     this.settleDown(isDone, "the end", () => {
       for (const m of this.machines) if (!this.isOn(m)) this.powerOn(m);
+      this.trust();
       const leading = this.machines.some((m) => m.member?.isLeader() === true && m.member.term() === Math.max(...this.machines.map((x) => x.member?.term() ?? 0)));
       if (!leading && round++ % 6 === 0) {
         // The operator's program: ask the machine with the newest log first.
-        const best = this.machines.filter((m) => m.member !== undefined && this.isWhole(m)).sort((a, b) => {
+        const best = this.machines.filter((m) => ["leader", "follower"].includes(m.member?.state().role ?? "")).sort((a, b) => {
           const [x, y] = [a, b].map((m) => (m.member as Member).lastEntry()) as [{ i: number; t: number }, { i: number; t: number }];
           return y.t - x.t || y.i - x.i;
         })[0];
@@ -566,6 +617,8 @@ export class ClusterSim {
     this.o.log?.(`${String(this.now).padStart(6)}  ${line}`);
   }
 }
+
+const copyOf = (disk: Disk): Disk => Object.assign(new Disk(), disk.copy());
 
 /** What goes through a network is text. */
 const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;

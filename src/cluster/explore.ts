@@ -8,7 +8,8 @@
 import { createHash } from "node:crypto";
 import { encodeEvent } from "../log/eventLog.js";
 import type { SequencedEvent } from "../domain/types.js";
-import { Member, NODES, type Entries, type Ledger, type LogPiece, type NodeNr, type Question, type Reply, type Vote } from "./member.js";
+import type { Place } from "./journal.js";
+import { isBefore, Member, NODES, type Entries, type Ledger, type LogPiece, type NodeNr, type Question, type Reply, type Vote, type Who } from "./member.js";
 import { MemoryFileSystem } from "../storage/fs.js";
 
 export type Bounds = {
@@ -17,6 +18,7 @@ export type Bounds = {
   readonly burnt: number; // one after the other: the next one burns only when the new machine has everything
   readonly restarts: number;
   readonly late: number; // slow messages, one at a time
+  readonly old?: number; // machines that come back with an old copy of their disk, one after the other (D90)
 };
 export type Exploration = { readonly found: { readonly broken: string; readonly story: readonly string[] } | undefined; readonly situations: number; readonly steps: number; readonly depth: number };
 
@@ -61,6 +63,10 @@ class Lines implements Ledger {
 type Slow = { readonly from: NodeNr; readonly to: NodeNr; readonly question?: Question; readonly reply?: Reply };
 type World = {
   readonly disks: MemoryFileSystem[];
+  /** The one copy that somebody has made, of the directory of one machine. */
+  copy: { readonly nr: NodeNr; readonly disk: MemoryFileSystem } | undefined;
+  /** What a machine with an old disk had before. As long as it has less, no other disk may get lost: the promise is about one of them. */
+  forgot: (Place & { readonly nr: NodeNr }) | undefined;
   readonly members: Member[];
   readonly lives: number[];
   readonly starts: number[];
@@ -72,6 +78,7 @@ type World = {
   burnt: number;
   restarts: number;
   late: number;
+  old: number;
 };
 type Step = { readonly text: string; readonly does: (w: World) => void };
 
@@ -129,7 +136,7 @@ function open(w: World, nr: NodeNr, first: boolean, tamper: (m: Member) => void)
 }
 
 function begin(tamper: (m: Member) => void): World {
-  const w: World = { disks: NODES.map(() => new MemoryFileSystem()), members: [], lives: [0, 0, 0], starts: [0, 0, 0], slow: undefined, committed: [], leaders: new Map([[1, "1.0"]]), sent: 0, burnt: 0, restarts: 0, late: 0 };
+  const w: World = { disks: NODES.map(() => new MemoryFileSystem()), copy: undefined, forgot: undefined, old: 0, members: [], lives: [0, 0, 0], starts: [0, 0, 0], slow: undefined, committed: [], leaders: new Map([[1, "1.0"]]), sent: 0, burnt: 0, restarts: 0, late: 0 };
   for (const nr of NODES) open(w, nr, nr === 1, tamper);
   const [one, two, three] = w.members as [Member, Member, Member];
   const who = (m: Member) => m.answer({ ...one.hello(), what: "who" }) as Extract<Reply, { what: "is" }>;
@@ -162,7 +169,7 @@ function* possible(w: World, max: Bounds, tamper: (m: Member) => void): Generato
     const m = at(w, nr);
     const s = m.state();
     if (s.role === "leader" && w.sent < max.orders) yield { text: `order ${w.sent + 1} comes to ${name(m)} (leader of term ${s.term})`, does: (x) => order(x, at(x, nr)) };
-    if (["leader", "follower"].includes(s.role) && s.term < max.terms) {
+    if (["leader", "follower"].includes(s.role) && s.less === undefined && s.term < max.terms) {
       yield { text: `${name(m)} stands for election in term ${s.term + 1}, and nobody hears it`, does: (x) => void at(x, nr).standNow() };
       for (const v of others(nr)) {
         const [text, vote] = [`${name(m)} stands for election in term ${s.term + 1} and asks machine ${v}`, (x: World) => at(x, v).answer(at(x, nr).standNow()) as Vote] as const;
@@ -172,6 +179,7 @@ function* possible(w: World, max: Bounds, tamper: (m: Member) => void): Generato
       }
     }
     for (const o of others(nr)) {
+      if (s.role === "unsure" && s.waitsFor?.includes(o)) yield { text: `${name(m)} has started again, and asks machine ${o} what it knows`, does: (x) => at(x, nr).takeWho(at(x, o).answer(at(x, nr).askWho()) as Who) };
       if (s.role === "joining") yield { text: `the new ${name(m)} asks machine ${o} which term it knows`, does: (x) => at(x, nr).takeWho(at(x, o).answer({ ...at(x, nr).hello(), what: "who" }) as Extract<Reply, { what: "is" }>) };
       const l = at(w, o).state();
       if (l.role !== "leader" || s.role === "leader") continue;
@@ -191,7 +199,15 @@ function* possible(w: World, max: Bounds, tamper: (m: Member) => void): Generato
       (x.disks[nr - 1] as MemoryFileSystem).crash();
       open(x, nr, false, tamper);
     } };
-    if (w.burnt < max.burnt && w.members.every((o) => o.state().role !== "joining")) yield { text: `${name(m)} burns, and an empty machine takes its place`, does: (x) => {
+    if (w.old < (max.old ?? 0) && w.copy === undefined) yield { text: `somebody copies the directory of ${name(m)}`, does: (x) => void (x.copy = { nr, disk: (x.disks[nr - 1] as MemoryFileSystem).copy() }) };
+    if (w.old < (max.old ?? 0) && w.copy?.nr === nr && allWhole(w)) yield { text: `the old copy takes the place of the directory of ${name(m)}, and it starts again`, does: (x) => {
+      x.old++;
+      x.forgot = { ...at(x, nr).lastEntry(), nr };
+      x.disks[nr - 1] = (x.copy as { disk: MemoryFileSystem }).disk;
+      x.copy = undefined;
+      open(x, nr, false, tamper);
+    } };
+    if (w.burnt < max.burnt && w.forgot === undefined && w.members.every((o) => o.state().role !== "joining")) yield { text: `${name(m)} burns, and an empty machine takes its place`, does: (x) => {
       x.burnt++;
       x.lives[nr - 1] = (x.lives[nr - 1] as number) + 1;
       x.disks[nr - 1] = new MemoryFileSystem();
@@ -210,6 +226,7 @@ function* possible(w: World, max: Bounds, tamper: (m: Member) => void): Generato
   } };
 }
 const others = (nr: NodeNr): NodeNr[] => NODES.filter((n) => n !== nr);
+const allWhole = (w: World): boolean => w.forgot === undefined && w.members.every((m) => ["leader", "follower"].includes(m.state().role));
 
 function order(w: World, m: Member): void {
   const seq = m.lastEvent() + 1;
@@ -250,6 +267,8 @@ function note(w: World): string | undefined {
 function wrong(w: World): string | undefined {
   const differs = note(w);
   if (differs !== undefined) return differs;
+  const old = w.forgot === undefined ? undefined : (w.members[w.forgot.nr - 1] as Member);
+  if (old?.isSure() === true && !isBefore(old.lastEntry(), w.forgot as Place)) w.forgot = undefined;
   for (const m of w.members) {
     const s = m.state();
     if (s.why !== undefined) return `${name(m)} is in quarantine: ${s.why}`;
@@ -287,7 +306,8 @@ function key(w: World): string {
   const slow = w.slow === undefined ? "" : JSON.stringify(w.slow, (k, v: unknown) => (k === "nr" ? "" : v));
   const text = [
     ...w.members.map((m, k) => `${m.inside(nr)}|${w.disks[k]?.read(`${DIR}/member.json`)}|${w.disks[k]?.read(`${DIR}/journal.ndjson`)}`),
-    slow, JSON.stringify(w.committed), [...w.leaders].join(), w.sent, w.burnt, w.restarts, w.late,
+    slow, JSON.stringify(w.committed), [...w.leaders].join(), w.sent, w.burnt, w.restarts, w.late, w.old, JSON.stringify(w.forgot),
+    w.copy === undefined ? "" : `${w.copy.nr}|${w.copy.disk.read(`${DIR}/member.json`)}|${w.copy.disk.read(`${DIR}/journal.ndjson`)}`,
   ].join("\n");
   return createHash("sha256").update(text).digest("base64").slice(0, 24);
 }

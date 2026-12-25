@@ -35,6 +35,8 @@ export type RunnerOptions = {
 
 /** What the operator's program hears when it has asked a machine to lead. */
 export type LeadReply = { readonly leader: boolean; readonly ready: boolean; readonly why: readonly string[]; readonly state: State };
+/** The same when it has said that the disk of a machine is the newest one (D90). `why`: why that does not help. */
+export type TrustReply = { readonly why: string | undefined; readonly state: State };
 
 export class Runner {
   readonly server: Server;
@@ -65,6 +67,7 @@ export class Runner {
     const { host, port } = this.o.config.nodes[this.me];
     this.server.listen(port, host);
     void this.work().catch(this.o.onError);
+    void this.findOut().catch(this.o.onError);
   }
   close(): void {
     this.stop.abort();
@@ -85,6 +88,7 @@ export class Runner {
     try {
       const before = this.o.member.isReady();
       const term = this.o.member.term();
+      const sure = this.o.member.isSure();
       const result = work(this.o.member);
       if (!before && this.o.member.isReady()) {
         this.o.say("ready", { term: this.o.member.term() });
@@ -92,7 +96,8 @@ export class Runner {
       }
       this.leaderDesk.settle();
       this.wake();
-      if (this.o.member.term() !== term) this.asking?.abort(); // the one that it is asking is not the leader any more, and maybe it never answers
+      // The one that it is asking is not the leader any more, and maybe it never answers. Or what this machine has counts from now on.
+      if (this.o.member.term() !== term || this.o.member.isSure() !== sure) this.asking?.abort();
       return result;
     } catch (e) {
       this.o.onError(e);
@@ -126,6 +131,7 @@ export class Runner {
     if (path === "/state") return this.o.member.state();
     if (from === "operator") {
       if (path === "/lead") return this.lead((body as { alone?: unknown }).alone === true);
+      if (path === "/trust") return { why: this.does((m) => m.trust()), state: this.o.member.state() } satisfies TrustReply;
       throw new Error("the operator can't ask for this");
     }
     if (path === "/member") {
@@ -208,10 +214,21 @@ export class Runner {
     }
   }
 
+  /** A machine that has started again asks both others, besides everything else that it does, until both have answered (D90). */
+  private async findOut(): Promise<void> {
+    const isDone = (): boolean => this.stop.signal.aborted || this.o.member.isSure() || this.o.member.quarantined() !== undefined;
+    for (let n = 1; !isDone(); n++) {
+      await this.whoIsThere();
+      if (isDone()) return;
+      if (n === 20) this.o.say("not sure", { waitsFor: this.o.member.state().waitsFor });
+      await this.pause(PAUSE_MS);
+    }
+  }
+
   private async whoIsThere(): Promise<void> {
     // One of them may be there and never answer, so this does not wait for him if the other one has said who leads.
     await soon(NODES.filter((n) => n !== this.me).map(async (n) => {
-      const r = await this.links.ask(n, "/member", { ...this.o.member.hello(), what: "who" }, 1_500, this.stop.signal).catch(() => undefined) as WhoReply | undefined;
+      const r = await this.links.ask(n, "/member", this.o.member.askWho(), 1_500, this.stop.signal).catch(() => undefined) as WhoReply | undefined;
       if (r !== undefined && r.from === n) this.does((m) => m.takeWho(r));
       return this.o.member.leaderNow() !== undefined;
     }));
@@ -232,7 +249,7 @@ export class Runner {
     const others = NODES.filter((n) => n !== this.me);
     this.o.say("asked to lead", { alone });
     if (alone) {
-      const all = await Promise.all(others.map((n) => this.links.ask(n, "/member", { ...this.o.member.hello(), what: "who" }, ANSWER_MS).catch((e: Error) => void why.push(e.message))));
+      const all = await Promise.all(others.map((n) => this.links.ask(n, "/member", this.o.member.askWho(), ANSWER_MS).catch((e: Error) => void why.push(e.message))));
       const no = this.does((m) => m.leadAlone(all.filter((w) => w !== undefined) as WhoReply[]));
       if (no !== undefined) why.push(no);
     } else {
@@ -316,7 +333,7 @@ function isQuestion(q: Question): boolean {
   if (typeof q !== "object" || q === null || !NODES.includes(q.from) || typeof q.id !== "string" || !isNr(q.term)) return false;
   switch (q.what) {
     case "who":
-      return true;
+      return q.nr === undefined || typeof q.nr === "string";
     case "vote":
       return isPlace(q.last) && typeof q.pre === "boolean";
     case "entries":
