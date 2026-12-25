@@ -210,7 +210,7 @@ describe("requests that are not right", () => {
       L({ price: "90" }), L({ price: null }), L({ price: true }), L({ price: [90] }), L({ price: {} }), L({ price: 0 }), L({ price: -1 }), L({ price: 1.5 }), L({ price: 2 ** 53 }), L({ qty: 0 }), L({ qty: -5 }), L({ qty: 1e21 }),
       '{"type":"NewLimit","side":"Buy","price":1e999,"qty":1}', '{"type":"NewLimit","side":"Buy","price":90,"qty":9007199254740993}', '{"type":"NewLimit","side":"Buy","price":90,"qty":1,"qty":77}', '{"type":"NewLimit","type":"Cancel","orderId":1}',
       L({ extra: 1 }), L({ postOnly: "yes" }), L({ postOnly: false }), L({ stp: "None" }), L({ participant: "Ravi" }), L({ orderId: 5 }), L({ seq: 9 }), L({ crc: "00000000" }),
-      { type: "Cancel" }, { type: "Cancel", orderId: "1" }, { type: "Cancel", orderId: -1 }, { type: "Cancel", orderId: 1.5 }, { type: "Cancel", orderId: 1, side: "Buy" }, { type: "Amend", orderId: 1 }, { type: "Amend", orderId: 1, newQty: 0 },
+      { type: "Cancel" }, { type: "Cancel", orderId: "1" }, { type: "Cancel", orderId: -1 }, { type: "Cancel", orderId: 1.5 }, { type: "Cancel", orderId: 1, side: "Buy" }, { type: "Amend", orderId: 1 }, { type: "Amend", orderId: 1, newTotalQty: 0 }, { type: "Amend", orderId: 1, newQty: 1 }, { type: "Amend", orderId: 1, newTotalQty: 1, newQty: 1 },
       L({ ref: "" }), L({ ref: "a".repeat(33) }), L({ ref: "a b" }), L({ ref: "../x" }), L({ ref: 7 }), L({ ref: null }), L({ ref: { a: 1 } }), L({ ref: "a\n" }), L({ ref: "\u00e4" }),
     ];
     for (const body of bodies) {
@@ -243,14 +243,14 @@ describe("requests that are not right", () => {
     const { market, clock, port, token, errors } = await start({ limits: { requests: plenty, orders: plenty } });
     const rand = new Rand(20261224);
     const odd = [0, -1, 1, 2, 90, 100, 101, 1.5, 1e21, 2 ** 53, null, true, "", "1", "Buy", "Sell", "Asha", "House maker", [], {}, [1], "a".repeat(40), "\u0000", "NewLimit", "CancelBoth"];
-    const names = ["type", "orderId", "participant", "side", "price", "qty", "newPrice", "newQty", "stp", "postOnly", "ref", "seq", "config", "to", "constructor", "__proto__"];
+    const names = ["type", "orderId", "participant", "side", "price", "qty", "newPrice", "newTotalQty", "newQty", "stp", "postOnly", "ref", "seq", "config", "to", "constructor", "__proto__"];
     const types = ["NewLimit", "NewMarket", "NewIOC", "NewFOK", "Cancel", "Amend", "ConfigSet", "PhaseChange", "x"];
     let accepted = 0;
     for (let i = 0; i < 4_000; i++) {
       // Mostly a good command, of which every other one gets a few fields that are wrong.
       const type = rand.pick(types);
       const order = { type, side: rand.pick(["Buy", "Sell"]), qty: rand.int(1, 20), ...(type === "NewMarket" ? {} : { price: rand.int(80, 120) }) };
-      const mine = { type, orderId: rand.int(1, market.last()), ...(type === "Amend" ? { newQty: rand.int(1, 20) } : {}) };
+      const mine = { type, orderId: rand.int(1, market.last()), ...(type === "Amend" ? { newTotalQty: rand.int(1, 20) } : {}) };
       const command: Record<string, unknown> = rand.chance(5) ? {} : ["Cancel", "Amend"].includes(type) ? mine : order;
       for (let k = rand.chance(50) ? rand.int(1, 3) : 0; k > 0; k--) command[rand.pick(names)] = rand.pick(odd);
       if (rand.chance(10)) delete command[rand.pick(names)];

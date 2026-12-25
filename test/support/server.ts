@@ -26,6 +26,10 @@ export function join(market: Market, name: string): { who: ParticipantId; token:
 
 /** A command as its trader would send it. `ids` maps the order ids of the generator to the ones of the server. */
 export function bodyOf(c: Command, ids: ReadonlyMap<number, number>): object {
+  if (c.type === "Amend" && c.newQty !== undefined) {
+    const { newQty, ...rest } = c;
+    return { ...rest, orderId: ids.get(c.orderId) ?? 0, newTotalQty: newQty }; // nobody can send what is in older logs (D87)
+  }
   if (c.type === "Cancel" || c.type === "Amend") return { ...c, orderId: ids.get(c.orderId) ?? 0 };
   const { orderId: _id, participant: _who, ...rest } = c;
   return rest;

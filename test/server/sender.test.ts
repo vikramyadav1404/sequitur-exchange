@@ -147,7 +147,7 @@ async function live(clicks: readonly Click[], change: Change = {}) {
   const all = (async () => {
     for (const [i, { wait, kind, fates, log, powerCut }] of clicks.entries()) {
       await clock.sleep(wait);
-      const command = kind === "bad" ? buy(0, 1) : kind === "amend" ? { type: "Amend", orderId: 1, newQty: 1 + (i % 9) } : buy(60 + i, 1);
+      const command = kind === "bad" ? buy(0, 1) : kind === "amend" ? { type: "Amend", orderId: 1, newTotalQty: 1 + (i % 9) } : buy(60 + i, 1);
       const message = compose(command);
       const own = message.ref;
       if (powerCut !== undefined) {

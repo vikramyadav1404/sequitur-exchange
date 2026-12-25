@@ -24,7 +24,7 @@ describe("a command that comes again", () => {
       [{ type: "NewIOC", side: "Buy", price: 9, qty: 1 }],
       [{ type: "NewFOK", side: "Buy", price: 9, qty: 1 }],
       [{ type: "NewMarket", side: "Buy", qty: 2 }],
-      [{ type: "Amend", orderId: 1, newQty: 4 }],
+      [{ type: "Amend", orderId: 1, newTotalQty: 4 }],
       [{ type: "Cancel", orderId: 1 }],
       [{ type: "ConfigSet", config: { maxOrderQty: 50 } }, true],
       [{ type: "PhaseChange", to: "Closed" }, true],
@@ -50,14 +50,14 @@ describe("a command that comes again", () => {
       const m = openMarket();
       const [asha, ravi] = [join(m, "Asha").who, join(m, "Ravi").who];
       m.submit(asha, buy(100, 10));
-      const amend = { type: "Amend", orderId: 1, newQty: 5, ...ref };
+      const amend = { type: "Amend", orderId: 1, newTotalQty: 5, ...ref };
       m.submit(asha, amend);
       m.submit(ravi, sell(100, 4));
       m.submit(asha, amend);
       return m.book().bids[0]?.orders[0]?.qty;
     };
     expect(left({ ref: "a" })).toBe(1); // 5 wanted, 4 of them sold
-    expect(left({})).toBe(5); // the second one brings 4 lots back
+    expect(left({})).toBe(1); // also without a ref: 5 lots are the whole order, so the second amend changes nothing (D87)
   });
 
   it("another command with the same ref is refused, but a ref of somebody else is free, and so is the one of a refused command", () => {

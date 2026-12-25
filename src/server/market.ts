@@ -100,6 +100,8 @@ const CONTROL: readonly unknown[] = ["PhaseChange", "ConfigSet"];
 /** All operators together count as one more sender. No trader can have this name. */
 const OPERATOR = "";
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+/** It said what should be left. If the order was filled while the amend was on its way, that was more than its sender wanted. */
+const OLD_QTY = "newQty is not taken any more: send newTotalQty, the whole order with what it has filled. A page that sends it is an old one, so load it again";
 
 /** Would `body` give this command? A new order has got its orderId and participant from the server. */
 function isSame(first: EngineCommand, body: Record<string, unknown>): boolean {
@@ -430,6 +432,8 @@ export class Market {
       if (owner === undefined) return refuse("unknown order", `there is no order ${JSON.stringify(body["orderId"])}`);
       if (owner !== who) return refuse("not allowed", `order ${JSON.stringify(body["orderId"])} belongs to somebody else`);
     }
+    // D87. The log reader takes it, for logs that are older.
+    if (body["type"] === "Amend" && "newQty" in body) return refuse("bad request", OLD_QTY);
     const command = parseCommand(raw);
     if (!command.ok) return refuse("bad request", command.error);
     return { ok: true, value: { command: command.value, ref: own?.value, sender, newId: raw !== body } };

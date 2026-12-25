@@ -105,7 +105,7 @@ describe("a market that is opened again", () => {
         const own = m.last();
         send(who, buy(90 + round, 5, { ref: `new-${who}-${round}` }));
         const orderId = orders;
-        send(who, { type: "Amend", orderId, newQty: 3, ref: `amend-${who}-${round}` });
+        send(who, { type: "Amend", orderId, newTotalQty: 3, ref: `amend-${who}-${round}` });
         send(who, { type: "Amend", orderId, newPrice: Number.MAX_SAFE_INTEGER, ref: `far-${who}-${round}` }); // too long a number for the short way
         // Orders that never have an owner in the book: nobody sells for so little, and from the second round on that many lots are refused.
         send(who, { type: "NewFOK", side: "Buy", price: 1, qty: 1, ref: `fok-${who}-${round}` });

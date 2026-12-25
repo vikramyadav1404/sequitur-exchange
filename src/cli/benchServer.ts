@@ -145,7 +145,7 @@ async function orders(root: string): Promise<void> {
       const old = kind === "change" || kind === "cancel" ? mine.shift() : undefined;
       let reply: Reply;
       if (kind === "status") reply = await ask(port, "GET", "/api/status");
-      else if (old !== undefined) reply = await ask(port, "POST", `/api/orders?after=${at.after}&crc=${at.crc}`, old.token, { type: kind === "change" ? "Amend" : "Cancel", orderId: old.id, ...(kind === "change" ? { newQty: 1 } : {}), ref: `b${ref++}` });
+      else if (old !== undefined) reply = await ask(port, "POST", `/api/orders?after=${at.after}&crc=${at.crc}`, old.token, { type: kind === "change" ? "Amend" : "Cancel", orderId: old.id, ...(kind === "change" ? { newTotalQty: 1 } : {}), ref: `b${ref++}` });
       else {
         const rests = request !== "trade";
         const own = `b${ref++}`;

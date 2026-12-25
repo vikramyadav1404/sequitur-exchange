@@ -145,11 +145,11 @@ describe("commands", () => {
     const ravi = join(m, "Ravi").who;
     m.submit(asha, buy(100, 5));
     expect(m.submit(ravi, { type: "Cancel", orderId: 1 })).toEqual({ ok: false, why: "not allowed", error: "order 1 belongs to somebody else" });
-    expect(why(m.submit(ravi, { type: "Amend", orderId: 1, newQty: 1 }))).toBe("not allowed");
+    expect(why(m.submit(ravi, { type: "Amend", orderId: 1, newTotalQty: 1 }))).toBe("not allowed");
     expect(m.submit(ravi, { type: "Cancel", orderId: 2 })).toEqual({ ok: false, why: "unknown order", error: "there is no order 2" });
     expect(why(m.submit(asha, { type: "Cancel", orderId: "1" }))).toBe("unknown order");
     expect(m.last()).toBe(2); // nothing of this is in the log
-    expect(m.submit(asha, { type: "Amend", orderId: 1, newQty: 4 }).ok).toBe(true);
+    expect(m.submit(asha, { type: "Amend", orderId: 1, newTotalQty: 4 }).ok).toBe(true);
     expect(m.submit(asha, { type: "Cancel", orderId: 1 }).ok).toBe(true);
     expect(m.submit(asha, { type: "Cancel", orderId: 1 }).ok).toBe(true); // hers, but gone: that is the engine's answer
     expect(replay(m).outputs.slice(2).map(types)).toEqual([["Amended"], ["Cancelled"], ["unknown orderId"]]);
