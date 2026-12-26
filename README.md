@@ -113,12 +113,10 @@ flowchart LR
   Q --> L[("Event log<br/>CRC-32, fsync")]
   L --> E["Engine<br/>phase, risk,<br/>order book"]
   L <--> C["Followers<br/>cluster mode"]
-  L --> R["Recovery<br/>snapshot + replay"]
-  R --> E
-  E --> M["Market data<br/>L2, L3"]
-  E --> P["Positions<br/>and PnL"]
-  E --> N[("Snapshots")]
-  N -.-> R
+  L --> R["Recovery<br/>newest snapshot,<br/>then replay"]
+  L ~~~ X[" "]
+  R <-. snapshots .-> E
+  E --> M["Market data L2, L3<br/>positions, PnL"]
 
   classDef input fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#0B1F44
   classDef log fill:#EDE9FE,stroke:#7C3AED,stroke-width:2px,color:#24124D
@@ -126,10 +124,11 @@ flowchart LR
   classDef feed fill:#DCFCE7,stroke:#16A34A,stroke-width:2px,color:#052E16
   classDef replay fill:#FEF9C3,stroke:#CA8A04,stroke-width:2px,color:#422006
   class T,S,Q input
-  class L,N,C log
+  class L,C log
   class E core
-  class M,P feed
+  class M feed
   class R replay
+  style X fill:none,stroke:none
 ```
 
 1. **Input.** The server identifies the sender, applies per-client limits and recognises a retried order.
