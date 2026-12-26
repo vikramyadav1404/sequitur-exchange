@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "./components/Bits.js";
 import { Password } from "./components/Password.js";
 import { findServer, invitation, join, operatorKey, RemoteSession, type Accounts, type Given } from "./exchange/remote.js";
@@ -124,6 +124,11 @@ export function App() {
   const [server, setServer] = useState<Accounts | false | undefined>(); // undefined: not known yet
   useEffect(() => void findServer().then(setServer), []);
   const shared = server === undefined ? undefined : server !== false;
+
+  // Another view begins at its top, and not where the last one was scrolled to.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [trader, tab]);
 
   const enter = (name: string | undefined, why?: string) => {
     setInvited(undefined);
