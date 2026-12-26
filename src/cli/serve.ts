@@ -1,10 +1,12 @@
-// Usage: npm run serve [-- --port <n>] [--lan] [--dir <dir>] [--no-house] [--seed <n>] [--durability per-event|batch:N|none]
+// Usage: npm run serve [-- --port <n>] [--lan] [--dir <dir>] [--no-house] [--seed <n>] [--durability per-event|group|batch:N|none]
 // Runs one market for everybody who opens the page (D58): the web app and its API on http://localhost:8080. The market is
 // kept in --dir (default data/market, a durable exchange directory, D39-D41), so it goes on where it was after a restart.
 //   --lan        also for other devices in this network; without it only this computer can connect
 //   --name <n>   a name under which others reach this server, as in the address of the page (more than one: a,b)
 //   --proxy      there is a proxy or tunnel in front of it, which speaks TLS and says in x-forwarded-for who is calling
 //   --host <a>   listen on this address; a host in the internet usually wants 0.0.0.0, and then --name, too
+//   --durability group  orders that come at the same moment share one fsync. All of them are on the disk before anybody hears of them, but after a
+//                power cut the start may ask the operator (D98)
 //   --public-data  everybody can read prices, quantities and trades at /api/market, without a name and without seeing whose they are (D96)
 //   --public-log everybody can read the log, not only who has a name. It says who sent every order
 //   --accounts <who>  who gets a new name (D95). "open": whoever comes, and a password is his choice; "password": whoever sets one; "operator": only

@@ -44,10 +44,10 @@ export function intFlag(args: Args, name: string): number | undefined {
 export function durabilityFlag(args: Args): Durability | undefined {
   const v = args.flags.get("durability");
   if (v === undefined) return undefined;
-  if (v === "per-event" || v === "none") return { kind: v };
+  if (v === "per-event" || v === "group" || v === "none") return { kind: v };
   const m = /^batch:(\d+)$/.exec(v);
   if (m !== null && Number(m[1]) > 0) return { kind: "batch", every: Number(m[1]) };
-  return fail(`--durability must be none, per-event or batch:N, got ${v}`);
+  return fail(`--durability must be none, per-event, group or batch:N, got ${v}`);
 }
 
 /** A file that a program is told to write from its beginning. The log of a market would be empty then, so it is refused. */

@@ -1,4 +1,4 @@
-// Usage: npm run bench:server [-- --seconds <n>] [--rates 100,500,1000,2000] [--clients 1,100,500] [--history <events>] [--dir <empty dir>] [--fsync per-event|batch:N|none]
+// Usage: npm run bench:server [-- --seconds <n>] [--rates 100,500,1000,2000] [--clients 1,100,500] [--history <events>] [--dir <empty dir>] [--fsync per-event|group|batch:N|none]
 //                                [--mix usual|trades|cancels|changes]
 // Measures the server over HTTP, on a real disk: the requests come from this process, the server runs in another one.
 //   orders   new orders, changes and cancels at fixed rates. The time of a request begins when it was due, so a server that stands still
