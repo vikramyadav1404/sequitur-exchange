@@ -195,7 +195,8 @@ setInterval(() => {
   limited.clear();
 }, 60_000).unref();
 
-// Node starts its debugger at this signal, and the debugger can do everything that this process can.
+// Node starts its debugger at this signal, and the debugger can do everything that this process can. On Windows it is no signal, and no program can turn it down.
+// Only Node can, with --disable-sigusr1. `npm run serve` starts it with that (B53).
 if (process.platform !== "win32") process.on("SIGUSR1", () => {});
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -263,7 +264,7 @@ function operatorLine(): string {
   const file = joinPath(dir, "operator.link");
   nodeFs.create(file);
   nodeFs.append(file, `${link}\n`);
-  return `the link is in ${file}, which only you can read`;
+  return `the link is in ${file}, which ${process.platform === "win32" ? "everybody can read who may read this folder" : "only you can read"}`;
 }
 
 function makeKey(): string {

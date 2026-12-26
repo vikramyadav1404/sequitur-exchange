@@ -530,7 +530,7 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | N66 | x-forwarded-for is only believed if a proxy was announced (D77) | `test/server/attacks.test.ts` > "without a proxy that was announced, x-forwarded-for is not believed" |
 | N67 | The server does not start with settings that are missing or make no sense (D77) | `test/cli/serveSafely.test.ts` > "without what it needs the server does not start, makes no market, and does not repeat a secret" |
 | N68 | No secret is printed or can be read by others (B36) | `test/cli/serveSafely.test.ts` > "is in none of the lines that the server prints, and in no file that others can read" |
-| N69 | Nothing is written through a link that somebody else has made (D77) | `test/cli/serveSafely.test.ts` > "nothing is written through a link that somebody has put there" |
+| N69 | Nothing is written through a link that somebody else has made (D77, B52) | `test/cli/serveSafely.test.ts` > "nothing is written through a link that somebody has put there" |
 | N70 | Too many connections do not take the files of the market (B33) | `test/cli/serveSafely.test.ts` > "too many connections are closed, and the market goes on: orders, snapshots and a restart (B33)" |
 | N71 | Every ref is known for ever, also after a restart, whoever sent it and with what command (D80) | `test/server/refTable.test.ts` > "knows every ref of every kind of command, whoever sent it and whether a snapshot has it or not%s" |
 | N72 | Refs with the same hash are told apart by the log (D80) | `test/server/refTable.test.ts` > "asks for every command with the same hash, and the newest one that is right counts" |
@@ -606,6 +606,7 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | N142 | It is closed unless the operator wants it (D96) | `test/server/publicData.test.ts` > "is closed unless the operator wants it" |
 | N143 | Whoever waits for it takes no place from a trader (D96) | `test/server/publicData.test.ts` > "only so many can wait, one address has less, and that takes no place from the traders" |
 | N144 | The real program shows it only with `--public-data` (D96) | `test/cli/serveSafely.test.ts` > "is there for everybody only with --public-data, on a server that others can reach, too" |
+| N145 | Nobody can open the debugger of a server from outside, also on Windows (B53) | `test/cli/serveSafely.test.ts` > "the debugger does not open when somebody sends its signal ($way)" |
 | N17 | A request that makes no sense, or that ends in the middle, does no harm | `test/server/http.test.ts` > "a request that makes no sense, or that ends in the middle, does no harm" |
 | N18 | The house keeps orders on both sides and sends nothing that the engine refuses | `test/server/house.test.ts` > "keeps a two-sided market for a long time, with trades, a moving price, and no order that is refused" |
 | N19 | The house leaves the orders of the others alone | `test/server/house.test.ts` > "puts its own orders next to the ones of the others, and does not touch theirs" |

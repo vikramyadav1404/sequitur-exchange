@@ -1,6 +1,6 @@
 // The durable exchange on the real file system (D37): the same steps as on the in-memory one.
 
-import { appendFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { nodeFs } from "../../src/storage/nodeFs.js";
 import { DamagedLogError, LOG_NAME, recover } from "../../src/storage/recovery.js";
 import { snapshotName } from "../../src/storage/snapshot.js";
 import { buy, sell } from "../support/builders.js";
+import { linkToFile, linkToFolder, WINDOWS } from "../support/links.js";
 
 const root = mkdtempSync(join(tmpdir(), "seq-nodefs-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -106,9 +107,42 @@ describe("nodeFs", () => {
     linkSync(a, b);
     expect([nodeFs.hasOtherName(a), nodeFs.hasOtherName(b)]).toEqual([true, true]);
     rmSync(b);
-    if (process.platform !== "win32") {
-      symlinkSync(a, c);
-      expect([nodeFs.hasOtherName(a), nodeFs.hasOtherName(c)]).toEqual([false, true]); // the link knows its target, not the other way round
+    if (WINDOWS) {
+      mkdirSync(b);
+      linkToFolder(b, c); // everybody can make this one; the one to a file has a test of its own
+    } else symlinkSync(a, c);
+    expect([nodeFs.hasOtherName(a), nodeFs.hasOtherName(c)]).toEqual([false, true]); // the link knows its target, not the other way round
+    unlinkSync(c);
+  });
+
+  it("hasOtherName finds a symbolic link to a file, also on Windows", (test) => {
+    const [file, link] = [join(root, "file"), join(root, "link")];
+    writeFileSync(file, "");
+    linkToFile(test, file, link);
+    expect([nodeFs.hasOtherName(file), nodeFs.hasOtherName(link)]).toEqual([false, true]);
+  });
+
+  it("a new file never goes through a link, also where the system has no flag for that, as on Windows (B52)", async () => {
+    vi.resetModules();
+    vi.doMock("node:fs", async (original) => {
+      const real = await original<typeof import("node:fs")>();
+      return { ...real, constants: { ...real.constants, O_NOFOLLOW: undefined } };
+    });
+    const { nodeFs: withoutFlag } = await import("../../src/storage/nodeFs.js");
+    vi.doUnmock("node:fs");
+    const [folder, link, source] = [join(root, "behind"), join(root, "in-the-way"), join(root, "source")];
+    mkdirSync(folder);
+    writeFileSync(source, "abc");
+    linkToFolder(folder, link);
+    for (const fs of [nodeFs, withoutFlag]) {
+      expect(() => fs.create(link)).toThrow("ELOOP");
+      expect(() => fs.copyEnd(source, 0, link)).toThrow("ELOOP");
+      const own = join(folder, "own");
+      fs.create(own);
+      fs.copyEnd(source, 1, own); // a file that is there and is no link is written anew
+      expect([readdirSync(folder), readFileSync(own, "utf8")]).toEqual([["own"], "bc"]);
+      rmSync(own);
     }
+    unlinkSync(link);
   });
 });

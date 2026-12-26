@@ -525,6 +525,26 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: it asks what kind of thing the path is, and Node says what folder a file is in. In the tests a program that breaks down is an error now, whatever exit code was expected.
 - **Covered by**: `test/cli/programs.test.ts` > "`chain` takes the folder of a market or the log in it, and finds the heads next to it either way (B51)".
 
+## B52 - REAL: on Windows a new file was written through a link
+- **Found by**: asking which of the tests that were skipped on Windows could run there. This one can, and it failed.
+- **Counterexample**: `link` is a symbolic link to another file of the same user. The program makes a new file with the name `link`. There was no error, and the other file was empty. If the link leads to nothing,
+  a new file came into being in that place.
+- **Root cause**: the system refuses that if the program opens the file with O_NOFOLLOW. Node does not have this flag on Windows, and then the program left it out without a word.
+- **Why no test had noticed**: it was skipped on Windows together with the ones about modes, with the reason that Windows has no modes. SPEC.md promised it for every system (N69).
+- **Fix**: where the flag does not exist the program looks first and refuses a link. Between the look and the opening there is a moment that this does not cover; docs/security.md says so.
+- **Covered by**: `test/storage/nodeFs.test.ts` > "a new file never goes through a link, also where the system has no flag for that, as on Windows (B52)", which every system can run, and
+  `test/cli/serveSafely.test.ts` > "nothing is written through a link that somebody has put there".
+
+## B53 - REAL: on Windows every program of the same user could open the debugger of the server
+- **Found by**: the same question. The test was skipped because "Windows has no SIGUSR1".
+- **Counterexample**: `node -e "process._debugProcess(<pid of the server>)"`. Node printed "Debugger listening on ws://127.0.0.1:9229/...". From then on whoever can use this computer, also another user, can
+  do everything that the server can: the debugger asks nobody for a key.
+- **Root cause**: the program takes the signal away from Node, and on Windows Node does not wait for a signal but for a thread that another program starts in it. A program can't turn that off for itself.
+- **Fix**: `npm run serve` starts Node with `--disable-sigusr1`, which closes it on every system. On Linux and macOS the program still takes the signal, so there it does not matter how it is started.
+- **What is left**: whoever starts `node dist/cli/serve.js` himself on Windows has to give the flag, too. docs/security.md says so.
+- **Covered by**: `test/cli/serveSafely.test.ts` > "the debugger does not open when somebody sends its signal ($way)". It takes the flags from `package.json`, and shows with a second program that the
+  debugger does open without them.
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands

@@ -31,8 +31,8 @@ const PIECE = 1 << 20;
  */
 const PRIVATE_FILE = 0o600;
 const PRIVATE_DIR = 0o700;
-/** Do not write through a symbolic link that somebody has put in the place of a new file. (0 where there is no such flag.) */
-const NO_LINK = constants.O_NOFOLLOW ?? 0;
+/** Do not write through a symbolic link that somebody has put in the place of a new file. Windows has no such flag. */
+const NO_LINK: number | undefined = constants.O_NOFOLLOW;
 
 /** Can other users of this computer read it? False on Windows, where the file system does not say it in this way. */
 export const othersCanRead = (path: string): boolean => {
@@ -56,6 +56,17 @@ function withFile<T>(path: string, flags: string | number, work: (fd: number) =>
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * A new file, or an empty one in the place of the one that is there, but never through a link. Without the flag the program looks before it opens the file (B52).
+ * So it finds every link that is there already, but not one that somebody makes in the moment between the two.
+ */
+function withNewFile<T>(path: string, work: (fd: number) => T): T {
+  if (NO_LINK === undefined && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw Object.assign(new Error(`ELOOP: ${path} is a link, and no new file is made through one`), { code: "ELOOP" });
+  }
+  return withFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (NO_LINK ?? 0), work);
 }
 
 function openFile(fd: number): OpenFile {
@@ -90,7 +101,7 @@ function byteLength(path: string, length: number): number {
 export const nodeFs: FileSystem = {
   read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
   reading: (path, work) => (existsSync(path) ? withFile(path, "r", (fd) => work(openFile(fd))) : undefined),
-  create: (path) => withFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NO_LINK, () => {}),
+  create: (path) => withNewFile(path, () => {}),
   append: (path, data, at) =>
     // Not with the flag "a": it would make a new file if somebody has deleted this one, and a log would go on without its beginning.
     withFile(path, constants.O_WRONLY | constants.O_APPEND, (fd) => {
@@ -118,7 +129,7 @@ export const nodeFs: FileSystem = {
     const first = byteLength(from, start);
     withFile(from, "r", (fd) => {
       const file = openFile(fd);
-      withFile(to, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NO_LINK, (copy) => {
+      withNewFile(to, (copy) => {
         for (let at = first; at < file.size; at += PIECE) writeFileSync(copy, file.read(at, at + PIECE));
       });
     });

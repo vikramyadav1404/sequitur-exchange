@@ -3,19 +3,22 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { nodeFs, othersCanRead } from "../../src/storage/nodeFs.js";
+import { linkToFile } from "../support/links.js";
 import { start, stop as end, type Started as Program } from "../support/programs.js";
 
 // Most of the time here goes into starting programs, some of them more than twenty times in one test. How long one start takes is up to the computer: on a Windows
 // laptop this file has needed many times as long as on Linux. The limit is only there to end a test that hangs.
 vi.setConfig({ testTimeout: 300_000 });
 
-const posix = process.platform !== "win32"; // Windows has no modes, no ulimit and no SIGUSR1
+// Windows has no modes: who may read a file is up to the folder, and the program can neither say nor see it (docs/security.md, "Files"). So whatever is about modes here
+// is only looked at on the other systems. Windows has no `ulimit` either.
+const posix = process.platform !== "win32";
 const root = mkdtempSync(join(tmpdir(), "seq-safely-"));
 const program = join(root, "dist/cli/serve.js");
 const running = new Set<ChildProcess>();
@@ -51,9 +54,9 @@ let n = 0;
 const newDir = (): string => join(root, `market${++n}`);
 type Started = { process: ChildProcess; printed: () => string; port: number; get: (path: string, headers?: Record<string, string>) => Promise<Response>; post: (path: string, body: object, token?: string) => Promise<Response> };
 
-async function serve(dir: string, args: string[] = [], more: { env?: Record<string, string>; files?: number } = {}): Promise<Started> {
+async function serve(dir: string, args: string[] = [], more: { env?: Record<string, string>; files?: number; node?: string[] } = {}): Promise<Started> {
   const port = await freePort();
-  const all = [program, "--dir", dir, "--port", String(port), "--no-house", ...args];
+  const all = [...(more.node ?? []), program, "--dir", dir, "--port", String(port), "--no-house", ...args];
   const vars = { ...env, ...more.env };
   const p = more.files === undefined ? start(all, vars) : (spawn("sh", ["-c", `ulimit -n ${more.files} && exec "$0" "$@"`, process.execPath, ...all], { stdio: ["ignore", "pipe", "pipe"], env: vars }) as Program);
   running.add(p);
@@ -279,30 +282,59 @@ describe("what is secret", () => {
   });
 });
 
-describe.runIf(posix)("the files", () => {
-  it("nothing is written through a link that somebody has put there", () => {
+describe("the files", () => {
+  it("nothing is written through a link that somebody has put there", (test) => {
     const dir = newDir();
     mkdirSync(dir);
     const victim = join(dir, "victim");
     writeFileSync(victim, "untouched");
-    symlinkSync(victim, join(dir, "link"));
-    symlinkSync(join(dir, "nowhere"), join(dir, "dangling"));
+    linkToFile(test, victim, join(dir, "link"));
+    linkToFile(test, join(dir, "nowhere"), join(dir, "dangling"));
     expect(() => nodeFs.create(join(dir, "link"))).toThrow("ELOOP");
     expect(() => nodeFs.create(join(dir, "dangling"))).toThrow("ELOOP");
     expect([readFileSync(victim, "utf8"), existsSync(join(dir, "nowhere"))]).toEqual(["untouched", false]);
     nodeFs.create(join(dir, "own"));
-    expect([mode(join(dir, "own")), othersCanRead(join(dir, "own")), othersCanRead(victim), othersCanRead(join(dir, "none"))]).toEqual(["600", false, true, false]);
+    if (posix) expect([mode(join(dir, "own")), othersCanRead(join(dir, "own")), othersCanRead(victim), othersCanRead(join(dir, "none"))]).toEqual(["600", false, true, false]);
   });
 
-  it("the debugger does not open when somebody sends its signal", async () => {
-    const s = await serve(newDir());
-    s.process.kill("SIGUSR1");
-    await new Promise((r) => setTimeout(r, 300));
-    expect(s.printed()).not.toContain("Debugger");
+  // On Linux and macOS the program itself takes care of that. On Windows no program can, only Node itself with a flag, and `npm run serve` gives it (B53).
+  it.each([...(posix ? [{ way: "dist/cli/serve.js", node: [] }] : []), { way: "npm run serve", node: flagsOfServe() }])("the debugger does not open when somebody sends its signal ($way)", async ({ node }) => {
+    const anyPort = "--inspect-port=0"; // the usual port could be taken, and then nothing would open and nobody would know why
+    const s = await serve(newDir(), [], { node: [anyPort, ...node] });
+    openDebugger(s.process);
+    // Another program gets the same. When its debugger is open, this one has had more than enough time.
+    const other = start([anyPort, "-e", "setInterval(() => {}, 1000); console.log('up')"], env);
+    running.add(other);
+    let said = "";
+    for (const from of [other.stdout, other.stderr]) from.on("data", (d) => (said += String(d)));
+    await expect.poll(() => said, { timeout: 60_000 }).toContain("up");
+    openDebugger(other);
+    await expect.poll(() => said, { timeout: 60_000 }).toContain("Debugger listening on");
+    expect(s.printed()).not.toMatch(/debugger|inspector/i);
     expect((await s.get("/api/status")).status).toBe(200);
   });
 });
 
+/** The flags that `npm run serve` gives to Node. */
+function flagsOfServe(): string[] {
+  const { serve } = (JSON.parse(readFileSync("package.json", "utf8")) as { scripts: { serve: string } }).scripts;
+  return (/ node (.*)dist\/cli\/serve\.js$/.exec(serve)?.[1] as string).split(" ").filter((flag) => flag !== "");
+}
+
+/** Ask a running Node to open its debugger: with a signal, and on Windows, where there is none, with the function that Node has for it. */
+function openDebugger(p: ChildProcess): void {
+  if (posix) p.kill("SIGUSR1");
+  else {
+    try {
+      (process as unknown as { _debugProcess(pid: number): void })._debugProcess(p.pid as number);
+    } catch {
+      // The other program does not take this. That the function works is seen with the second program.
+    }
+  }
+}
+
+// Windows has no number of open files that somebody could set for a process, and a connection there does not take one from the files. So this can't be brought about.
+// That the server has only so many connections is tried on Windows, too: test/server/attacks.test.ts, "one address gets only a part of them".
 describe.runIf(posix)("a system that allows few open files", () => {
   it("too many connections are closed, and the market goes on: orders, snapshots and a restart (B33)", async () => {
     const dir = newDir();

@@ -19,7 +19,7 @@
     "bench:server": "npm run build --silent && node dist/cli/benchServer.js",
     "bench:large": "npm run build --silent && node dist/cli/benchLarge.js",
     "sim": "npm run build --silent && node dist/cli/sim.js",
-    "serve": "npm run serve:build --silent && node dist/cli/serve.js",
+    "serve": "npm run serve:build --silent && node --disable-sigusr1 dist/cli/serve.js",
     "serve:build": "npm run build --silent && npm run build:single --prefix web --silent",
     "cluster": "npm run build --silent && node dist/cli/cluster.js",
     "cluster:sim": "npm run build --silent && node dist/cli/clusterSim.js",

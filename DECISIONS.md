@@ -1099,7 +1099,8 @@ Before, only the commands of one trader were counted. One client could take the 
 - **Settings are checked before anything is opened** (`src/server/config.ts`), and one that is missing stops the start. A warning that nobody reads
   is not a setting.
 - **What a server that others can reach has to have**: a name or `--lan`, a ref with every command, a key for the operator that can't be guessed.
-- **Files are for their owner only**: 0600 and 0700, and O_NOFOLLOW for new ones. On Windows the folder decides.
+- **Files are for their owner only**: 0600 and 0700, and O_NOFOLLOW for new ones. On Windows the folder decides. (There is no O_NOFOLLOW there either, so the program looks for a link
+  before it opens a new file, since B52. What is weaker there is in [docs/security.md](docs/security.md#files).)
 - **A content security policy with hashes** of the scripts in the page. They are computed at the start, so a new build needs no change here.
 
 | Rejected | Why |

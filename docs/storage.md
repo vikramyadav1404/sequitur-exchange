@@ -137,7 +137,8 @@ its next command, before it writes.) After a crash there is nothing to clean up.
 
 All of this was tried on Linux with ext4 only: with real processes, `kill -9`, links, mounts, namespaces like the ones of a second
 container, a full disk, and system calls that were made to fail. No computer with a disk of its own has lost its power in a test. One virtual
-machine was switched off without a shutdown, once ([cluster.md](cluster.md#on-three-separate-virtual-machines)). Windows and macOS were not tried. What stands
+machine was switched off without a shutdown, once ([cluster.md](cluster.md#on-three-separate-virtual-machines)). On Windows the tests have run,
+and nothing else was tried: no full disk and no power cut. macOS was not tried at all. What stands
 here about them was read, and "?" means that nobody has looked it up.
 
 | Assumption | Who needs it | Linux | macOS | Windows | If it is wrong |

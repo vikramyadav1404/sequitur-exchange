@@ -1,7 +1,7 @@
 # Security: who can do what to a market, and what stops them
 
 For somebody who lets others into a market (`npm run serve`), and for somebody who wants to know what was thought of. The decisions are D75 to
-D77, D91 and D95 to D97 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N144 in [SPEC.md](../SPEC.md). Nobody from outside has examined
+D77, D91 and D95 to D97 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N145 in [SPEC.md](../SPEC.md). Nobody from outside has examined
 this. The tests show that certain attacks do not work. They can't show that there are no others.
 
 ## Where trust ends
@@ -165,7 +165,16 @@ snapshots, the traders of the house and the operator's stop do not go through HT
 New files are 0600 and new directories 0700: only for the user who runs the server. The key file and the lock of an older version are made so at the
 next start, with a note about the key. Nothing is written through a symbolic link in the place of a new file. No request can name a file: the
 only thing that is served is the page, and it is read once at the start. The debugger of Node does not start on a signal.
-On Windows a file has the rights of the folder it is in. Your own user folder is private; a folder like `C:\market` is not.
+
+**On Windows some of this is weaker, and some of it is not there:**
+
+| What | On Windows |
+|---|---|
+| Only you can read the files | **The program does not take care of that.** Windows does not know the numbers 0600 and 0700. A file has the rights of the folder it is in. Your own user folder is private; a folder like `C:\market` is not |
+| The start notices that others could read a key | **No.** There is no note about `names.key`, and a machine of a cluster starts although others can read its `cluster.json`. Look yourself: `icacls <folder>` says who may read it |
+| Nothing is written through a link in the place of a new file | The program looks for a link before it opens the file, because the flag with which Linux does both at once does not exist there (B52). Every link that is there already is found. One that somebody makes in the moment between the two is not. For that he has to have the right to write in the folder, and to be an administrator or to have Developer Mode |
+| The debugger does not start | A program of the same user can ask Node for it there without a signal. `npm run serve` starts Node with `--disable-sigusr1`, and then it can't (B53). Whoever starts `dist/cli/serve.js` himself has to give Node this flag: `node --disable-sigusr1 dist/cli/serve.js`. Without it a debugger that is open can be reached by every user of this computer |
+| A new name in a folder is still there after a power cut | There is no call for that ([storage.md](storage.md#what-is-taken-for-granted)) |
 
 | Secret | Where | If somebody has read it |
 |---|---|---|
@@ -246,4 +255,4 @@ does not start if other users can read it.
 - **An older version of this program** does not know the new tokens, claims and pseudonyms. One from before D95 does not know passwords either: with the first thing that it changes about a name the password is gone. On a market that this version has used, it would take every name with a
   command for taken, and no token for good. The market itself is not touched by that.
 - Tried with nginx and TLS in front of it on one computer. Not tried: a real attack over a network, a tunnel with these settings, and the file
-  rights on Windows and macOS.
+  rights on Windows and macOS. That a link and the debugger are stopped on Windows was tried with Node for Windows.
