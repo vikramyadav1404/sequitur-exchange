@@ -69,7 +69,7 @@ somebody has sent. But together they show how much is traded, so they are not fo
 | `sequitur_rejections_total` | what the engine refuses, by `reason`. If there are many at once, a trader's program is wrong, or a limit is |
 | `sequitur_trades_total`, `sequitur_traded_lots_total` | what is traded |
 | `sequitur_order_seconds` | how long a sender waits for the answer. This is what a trader feels |
-| `sequitur_fsync_seconds` | how long the disk needs. If orders become slow, look here first: every order waits for it once |
+| `sequitur_fsync_seconds` | how long the disk needs. If orders become slow, look here first: every order waits for it once. If it is long and many orders come, see `--durability group` |
 | `sequitur_http_requests_total` | by `route` and `code`. 5xx: something is wrong here. 429: somebody sends too much |
 | `sequitur_limits_total` | who was turned away because of which `limit` ([security.md](security.md)) |
 | `sequitur_events_total`, `sequitur_log_bytes` | how long the log is. It only grows, so watch the disk |

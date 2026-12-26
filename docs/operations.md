@@ -26,6 +26,7 @@ auction, halt the market, cancel the orders of one trader or of everyone, and di
 | `--name <name>`, `--proxy` | the public name of the server, and that a proxy or tunnel with TLS is in front of it |
 | `--accounts open\|password\|operator` | who gets a new name ([passwords](security.md#passwords)) |
 | `--public-data` | prices, quantities and trades for everyone, without a login ([who can see what](security.md#who-can-see-what)) |
+| `--durability group` | orders that arrive at the same moment share one `fsync`. Faster on a slow disk; after a power cut the start may ask for a decision (D98) |
 | `--no-house` | without the two traders of the server itself |
 | `--cluster <file>` | this is one of three machines ([cluster.md](cluster.md)) |
 

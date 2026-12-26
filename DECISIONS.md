@@ -1624,3 +1624,23 @@ changed places, or if there was one more.
 | To put the head into the snapshots | they are deleted now and then, and a market can do without them |
 | To send heads to somebody else, for example a public log | a service that has to be there, and somebody who has to look. The line that is printed can go anywhere |
 | A Merkle tree | it can prove that one event is in the log without showing the others. Here everybody has the whole log |
+
+## D98 - Orders that arrive at the same moment can share one fsync (extends D39 and D63)
+With `per-event` every order has an fsync of its own, and the process stands still while it runs. On a disk that needs a few milliseconds for it, that is the limit of the whole server, and not the matching
+([measured](docs/development.md#one-measurement)). `--durability group` lets all commands that wait at the same moment share one.
+
+- **Nothing is confirmed earlier.** The commands of a group are checked, written and applied one after the other, then comes the fsync, and only then does anybody get an answer or news. All of it is one piece of work without a pause, so
+  no other request can see the state in between. If the fsync fails, nobody of the group gets a yes, and the exchange stops (D39).
+- **No timer.** A command that comes alone does not wait for others. While one fsync runs, the next requests pile up by themselves, and they are the next group. At most 1,000 commands are in one.
+- **The log is the same.** The same commands give the same bytes as with `per-event`, so replay, recovery, the OCaml engine and the hash chain do not know the difference.
+- **What came first stays first.** Whatever else changes a trader (new tokens, a password, the timer) first writes the group that waits. So an order can't get into the log after its trader has taken back the token that it came with.
+- **It is off by default, because of what a power cut can leave.** With one record at a time, an unfinished write is easy to know, and recovery cuts it off without asking (D63). A group is a longer write. If its end is missing, that is still
+  so. But some file systems can keep a later sector and lose an earlier one, or leave more zeros than one record has. Recovery can't tell that from damage, so it refuses, and the operator has to say `--accept-loss`. No confirmed order is
+  lost by that, but the market does not open by itself. The rule of D63 stays as it is: a wrong alarm costs a question, a wrong cut costs events.
+
+| Rejected | Why |
+|---|---|
+| To take every unfinished group for the end of the log | a wiped piece of confirmed events would look the same, and would be cut off without a word |
+| To wait a moment for more orders | every order would be slower when there is little to do |
+| `batch:N` for this | it confirms orders before they are on the disk |
+| The same in a cluster | the leader writes its journal and its log, and two machines have to agree. That needs a design of its own |

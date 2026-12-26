@@ -167,7 +167,7 @@ macOS was not tried at all. What this table says about those two systems comes f
 | `rename` replaces a file as a whole | snapshots, `log.cut-*` | yes | ? | not promised | half a file under a real name. A snapshot shows it by its hash |
 | A sector of 512 bytes is written as a whole or not at all | telling an unfinished write from damage | usual | usual | usual | a start is refused although nothing was lost |
 | Bytes that were not written read as zeros | the same | yes | ? | ? | the same |
-| With `batch:N` and `none`, later records do not reach the disk before earlier ones | the same | usual | ? | ? | a start is refused although nothing was lost that was promised |
+| With `group`, `batch:N` and `none`, later records do not reach the disk before earlier ones | the same | usual | ? | ? | a start is refused although nothing was lost that was promised |
 | A lock ends with its process | the market lock | yes (fcntl) | yes (fcntl) | yes (LockFileEx), but it can take a moment, so a start waits for up to a second | the next start is refused |
 | Nobody in the same process opens and closes `market.lock` in another way | the market lock | needed | needed | not needed | the lock is gone without a sign |
 | The directory is on a local disk | the market lock, `fsync` | with NFS it depends on the server | the same | the same | two servers on one market. The check of the length finds the second one when it writes |

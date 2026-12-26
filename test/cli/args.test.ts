@@ -36,7 +36,7 @@ describe("parseArgs", () => {
     for (const kind of ["none", "per-event"]) expect(flag("--durability", kind)).toEqual({ kind });
     expect(flag("--durability", "batch:64")).toEqual({ kind: "batch", every: 64 });
     for (const bad of ["batch:0", "batch:", "batch:2x", "xbatch:2", "always"]) {
-      expect(failure(() => flag("--durability", bad))).toBe(`error: --durability must be none, per-event or batch:N, got ${bad}\n`);
+      expect(failure(() => flag("--durability", bad))).toBe(`error: --durability must be none, per-event, group or batch:N, got ${bad}\n`);
     }
   });
 

@@ -304,6 +304,7 @@ class Run {
     const d = this.plan.durability;
     switch (d.kind) {
       case "per-event":
+      case "group":
         return this.acknowledged;
       case "batch":
         return Math.max(this.flushed, this.acknowledged - (d.every - 1));

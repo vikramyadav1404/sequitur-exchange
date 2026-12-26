@@ -228,7 +228,7 @@ export class Market {
     const exchange = DurableExchange.open(o.fs, o.dir, o.clock, { durability, snapshotEvery, snapshotGrowth, chain: true, follow, answered: (event, outputs) => answers.keep(event, outputs) });
     const used = [...exchange.current().book.participants()].filter((name) => !isNobody(name));
     const names = Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
-    const market = new Market(exchange, names, o.clock, history, commands, answers, o.onEvent);
+    const market = new Market(exchange, names, o.clock, history, commands, answers, durability, o.onEvent);
     if (o.inCluster === true) {
       market.openNames = (used) => Names.open(o.fs, o.dir, o.makeKey, used, () => o.clock.now(), o.random);
       market.reserveNames(names.kept());
@@ -244,6 +244,7 @@ export class Market {
     private readonly history: History,
     private readonly commands: Commands,
     private readonly answers: Answers,
+    private readonly durability: Durability,
     private readonly onEvent: MarketOptions["onEvent"],
   ) {
     const { book } = exchange.current();
@@ -407,6 +408,44 @@ export class Market {
    * answer is the seq of the first one, whatever has changed since then (D59).
    */
   submit(who: ParticipantId, sent: unknown, operator = false): Answer<number> {
+    const last = this.last();
+    const answer = this.enter(who, sent, operator);
+    if (this.last() > last) this.wakeAll();
+    return answer;
+  }
+
+  /** May commands that wait at the same moment share one fsync (D98)? */
+  inGroups(): boolean {
+    return this.durability.kind === "group";
+  }
+
+  /**
+   * The same for many, one after the other, with one fsync at the end (D98). When this returns, all of them are on the disk, and before that nobody
+   * can hear of any. If the disk fails, this throws, and nobody knows which of them are there: then none is confirmed. A command that fails
+   * because of a mistake in this program is given back as an error, and the others go on.
+   */
+  submitAll(commands: readonly { readonly who: ParticipantId; readonly sent: unknown; readonly operator: boolean }[]): (Answer<number> | Error)[] {
+    const last = this.last();
+    const answers = this.write(() => {
+      const list: (Answer<number> | Error)[] = [];
+      this.exchange.submitTogether(() => {
+        for (const { who, sent, operator } of commands) {
+          try {
+            list.push(this.enter(who, sent, operator));
+          } catch (e) {
+            if (this.failed) throw e;
+            list.push(e instanceof Error ? e : new Error(String(e)));
+          }
+        }
+      });
+      return list;
+    });
+    if (this.last() > last) this.wakeAll();
+    return answers;
+  }
+
+  /** Check a command, and write it down if it is good. The ones who wait are not told yet. */
+  private enter(who: ParticipantId, sent: unknown, operator: boolean): Answer<number> {
     const p = this.prepare(who, sent, operator);
     if (!p.ok) return p;
     if ("known" in p.value) return { ok: true, value: p.value.known };
@@ -417,7 +456,6 @@ export class Market {
       this.took(event, outputs);
       return event.seq;
     });
-    this.wakeAll();
     return { ok: true, value: seq };
   }
 
