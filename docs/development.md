@@ -91,8 +91,26 @@ How `npm run bench` works (`src/bench/workload.ts`, `src/cli/bench.ts`):
   program prints p50, p99 and maximum per run and over all runs, with the CPU model, core count, operating system and Node version.
 - Only the book is timed: no sequencer, log, feed or risk gate.
 
-The numbers depend on the machine, the Node version and whatever else is running, so none are published here. Run it yourself, and compare
+The numbers depend on the machine, the Node version and whatever else is running. Run it yourself, and compare
 only results from the same machine. The timer's own cost is part of every sample, and the maximum is usually a garbage-collection pause.
+
+### One measurement
+
+One laptop on 27 December 2026: AMD Ryzen 7 5825U, 8 GB of memory, Windows 11, Node 26.15.0. It says how this laptop behaves, not how fast
+Sequitur is elsewhere.
+
+- **The book alone** (`npm run bench`, five runs, 1,000,000 commands): p50 0.4 µs, p99 2 µs, longest 20.6 ms.
+- **The server** (`npm run bench:server`), time until a cancel is confirmed:
+
+| Requests a second | `fsync` for every order (the default) | without `fsync` |
+|---|---|---|
+| 100 | p50 8.6 ms, p99 19 ms | not recorded |
+| 500 | p50 80 ms, p99 505 ms | p50 7.4 ms, p99 45 ms |
+
+So at 500 requests a second the wait for the disk decides, not the matching. Without `fsync`, confirmed orders can be lost in a power cut:
+that column only shows where the time goes. Each server figure is from a single run of 5 seconds, with client and server on the same laptop
+and the server's request limits lifted. At 1,000 requests a second the benchmark stopped with a refused connection, so there is no figure
+for that.
 
 ## The web app
 
