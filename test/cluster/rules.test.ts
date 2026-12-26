@@ -9,7 +9,7 @@ import { crc32 } from "../../src/log/crc32.js";
 import { Market } from "../../src/server/market.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { M, Machine, three } from "../support/machines.js";
-import { buy, ManualClock, sell } from "../support/server.js";
+import { buy, ManualClock } from "../support/server.js";
 
 const put = (m: Machine, name: string, text: string): void => {
   m.fs.create(`${M}/${name}`);
@@ -147,7 +147,7 @@ describe("a start", () => {
   });
 
   it("right after the first one goes on as the same machine, also after a power cut", () => {
-    const [one, two, last] = three();
+    const [, , last] = three();
     last.replace();
     const { id } = last.member.hello();
     last.restart();

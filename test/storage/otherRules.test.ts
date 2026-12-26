@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { initialState, stepAndCompare, stepInPlace } from "../../src/engine/engine.js";
-import { afterRecord, EMPTY_LOG, encodeEvent, scanLog } from "../../src/log/eventLog.js";
+import { afterRecord, EMPTY_LOG, encodeEvent } from "../../src/log/eventLog.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { amendMix } from "../../src/sim/amendMix.js";

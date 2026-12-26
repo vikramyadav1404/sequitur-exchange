@@ -46,7 +46,6 @@ import {
   type OrderId,
   type ParticipantId,
   type Price,
-  type Qty,
   type Result,
   type SeqNo,
   type SequencedEvent,
