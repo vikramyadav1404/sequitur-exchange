@@ -160,11 +160,12 @@ export class GrowingEnd {
 }
 
 /** When the log file is fsync'ed (D39). Any fsync error is fatal: it is thrown, never retried. */
-export type Durability = { readonly kind: "none" } | { readonly kind: "per-event" } | { readonly kind: "batch"; readonly every: number };
+export type Durability = { readonly kind: "none" } | { readonly kind: "per-event" } | { readonly kind: "group" } | { readonly kind: "batch"; readonly every: number };
 
 /**
  * Appends each event to a file through a FileSystem. Never rewrites existing lines.
  * With "per-event", an event is durable before `append` returns (so before the engine applies it).
+ * "group" is the same, but commands that wait at the same moment may share one fsync (`together`, D98). None of them is confirmed before it.
  * With "batch", every `every`-th append (and `flush()`) fsyncs; a crash can lose the unsynced tail.
  * If it knows where the log ends, it writes only there: a file with another length has a second writer (D64).
  */
@@ -192,7 +193,7 @@ export class FileLogWriter implements LogWriter {
     this.follower?.add(`${line}\n`);
     this.sinceSync++;
     if (this.waits) return;
-    if (this.durability.kind === "per-event" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
+    if (this.durability.kind === "per-event" || this.durability.kind === "group" || (this.durability.kind === "batch" && this.sinceSync >= this.durability.every)) this.flush();
   }
   /** Everything that `work` appends is one write with one fsync at its end, whatever the policy is. Only for events that nobody hears of before that. */
   together<T>(work: () => T): T {
