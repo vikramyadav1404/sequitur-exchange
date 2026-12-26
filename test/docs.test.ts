@@ -1,26 +1,11 @@
 // Keeps the documentation honest: a file, a heading, a test or an npm command that a text names must exist.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const DOCS = [
-  "README.md",
-  "BUG_DIARY.md",
-  "DECISIONS.md",
-  "SPEC.md",
-  "docs/writeup.md",
-  "docs/design.md",
-  "docs/halt.md",
-  "docs/cluster.md",
-  "docs/ocaml.md",
-  "docs/tla.md",
-  "docs/security.md",
-  "docs/storage.md",
-  "docs/three-machines.md",
-  "docs/mutation-notes.md",
-  "examples/lobster/README.md",
-];
+/** Every document of the repository, including any that is added later. */
+const DOCS = ["README.md", "BUG_DIARY.md", "DECISIONS.md", "SPEC.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`), "examples/lobster/README.md", "web/README.md"];
 
 /** The anchors that GitHub makes from the headings of a file. */
 function anchors(file: string): string[] {
