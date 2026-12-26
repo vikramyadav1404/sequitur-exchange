@@ -7,11 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { isMainThread } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 import { lockFile } from "../../src/storage/lockFile.js";
 
 const root = mkdtempSync(join(tmpdir(), "seq-lockfile-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+const isRoot = process.geteuid?.() === 0;
+const NOBODY = 65534; // a user without any rights
 let n = 0;
 const folder = (): string => {
   const dir = join(root, String(++n));
@@ -103,11 +106,22 @@ describe("lockFile", () => {
     }
   });
 
-  // The administrator may write to every file, and Windows has other rights.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a file that can only be read is not taken for locked", () => {
+  // On Windows `chmod` marks the file as read-only, and that counts for everybody. On Linux and macOS root may write to every file, whatever its mode says. So root
+  // gives his rights away for this one call. Stryker runs the tests in threads, and a thread can't do that.
+  it.skipIf(isRoot && !isMainThread)("a file that can only be read is not taken for locked", () => {
     const path = join(folder(), "x.lock");
     writeFileSync(path, "");
     chmodSync(path, 0o444);
-    expect(() => lockFile(path)).toThrow("can't be locked: attempt to write a readonly database");
+    if (isRoot) {
+      chmodSync(root, 0o755); // so that somebody else gets to the file at all
+      process.seteuid?.(NOBODY);
+    }
+    try {
+      expect(() => writeFileSync(path, "x")).toThrow(/EACCES|EPERM/); // it really can only be read
+      expect(() => lockFile(path)).toThrow("can't be locked: attempt to write a readonly database");
+    } finally {
+      if (isRoot) process.seteuid?.(0);
+      chmodSync(path, 0o644); // a read-only file could be in the way when the folder is deleted
+    }
   });
 });

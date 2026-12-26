@@ -456,7 +456,8 @@ working directory can't run there and is skipped.
 Two bugs had no mutant. They came up when the code was read again: which lock is taken first (B18), and `--out` with the name of
 a log that is there (B21).
 
-One change is only noticed if the tests do not run as root: `lockFile.ts` without `PRAGMA user_version = 1`.
+One change is only noticed if the tests do not run as root: `lockFile.ts` without `PRAGMA user_version = 1`. (Since then the test gives the rights of root away
+for this one call, so it is noticed in both cases.)
 
 Remaining, **equivalent** or not reachable here:
 | Where | Mutant | Why |

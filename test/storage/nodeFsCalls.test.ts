@@ -35,12 +35,14 @@ vi.mock("node:fs", async (original) => {
 const root = mkdtempSync(join(tmpdir(), "seq-calls-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// On Windows a directory can't be fsynced (D49).
-describe.skipIf(process.platform === "win32")("nodeFs", () => {
+/** Everywhere but on Windows, where a directory can't be fsynced (D49). There the same calls are expected without this one. */
+const fsyncOfFolder = (dir: string): string[] => (process.platform === "win32" ? [] : [`fsync ${dir}`]);
+
+describe("nodeFs", () => {
   it("mkdir makes the name of every new directory durable, from the top one down, and does nothing for one that is there", () => {
     calls.length = 0;
     nodeFs.mkdir(`${root}/a/b`);
-    expect(calls).toEqual(["mkdir ~/a", "fsync ~", "mkdir ~/a/b", "fsync ~/a"]);
+    expect(calls).toEqual(["mkdir ~/a", ...fsyncOfFolder("~"), "mkdir ~/a/b", ...fsyncOfFolder("~/a")]);
     calls.length = 0;
     nodeFs.mkdir(`${root}/a/b`);
     nodeFs.mkdir(`${root}/a`);
@@ -54,7 +56,7 @@ describe.skipIf(process.platform === "win32")("nodeFs", () => {
     try {
       calls.length = 0;
       nodeFs.mkdir("x/y");
-      expect(calls).toEqual(["mkdir x", "fsync .", "mkdir x/y", "fsync x"]);
+      expect(calls).toEqual(["mkdir x", ...fsyncOfFolder("."), "mkdir x/y", ...fsyncOfFolder("x")]);
       nodeFs.mkdir("/"); // is there
     } finally {
       process.chdir(before);
@@ -64,6 +66,6 @@ describe.skipIf(process.platform === "win32")("nodeFs", () => {
   it("writeWhole: the content is durable before the name, and the name before it returns", () => {
     calls.length = 0;
     writeWhole(nodeFs, root, "f", (tmp) => nodeFs.create(tmp));
-    expect(calls).toEqual(["fsync ~/f.tmp", "rename ~/f.tmp -> ~/f", "fsync ~"]);
+    expect(calls).toEqual(["fsync ~/f.tmp", "rename ~/f.tmp -> ~/f", ...fsyncOfFolder("~")]);
   });
 });

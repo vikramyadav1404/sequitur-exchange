@@ -2,13 +2,14 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { lock, LOCK_NAME, lockAddress } from "../../src/server/lock.js";
 import { nodeFs } from "../../src/storage/nodeFs.js";
+import { linkToFile, linkToFolder, WINDOWS } from "../support/links.js";
 
 describe("the lock of a market", () => {
   it("only one server at a time can have a market, and two markets do not disturb each other", async () => {
@@ -52,7 +53,9 @@ describe("the lock of a market", () => {
     rmSync(dir, { recursive: true });
   });
 
-  // A pipe on Windows is not in a directory.
+  // It takes away the directory in which the address would be. On Windows the address is the name of a pipe, which is in no directory. There a pipe can only fail
+  // because its name is no good, and ours is always the same kind of name, or because it is taken, and that is the answer "already open". So there is nothing to try.
+  // That a lock file which can't be used is an error is tried on Windows, too: the last test here, and the ones in test/storage/lockFile.test.ts.
   it.skipIf(process.platform === "win32")("another problem is not taken for a second server", async () => {
     const dir = mkdtempSync(join(tmpdir(), "seq-"));
     const before = process.env["TMPDIR"];
@@ -82,7 +85,7 @@ describe("the lock of a market", () => {
     const before = variables.map((v) => process.env[v]);
     try {
       for (const v of variables) process.env[v] = other;
-      if (process.platform !== "win32") expect(lockAddress(dir).startsWith(other)).toBe(true); // the old address alone would say yes
+      if (process.platform !== "win32") expect(lockAddress(dir).startsWith(other)).toBe(true); // the old address alone would say yes. (On Windows it does not depend on this folder)
       expect(await lock(nodeFs, dir)).toEqual(taken(dir));
     } finally {
       variables.forEach((v, i) => (before[i] === undefined ? delete process.env[v] : (process.env[v] = before[i])));
@@ -106,17 +109,29 @@ describe("the lock of a market", () => {
     rmSync(log(b));
     const first = await lock(nodeFs, a); // the refusals have given everything back
     expect(first.ok).toBe(true);
-    if (process.platform !== "win32") {
-      symlinkSync(log(a), log(b));
-      await expect(lock(nodeFs, b)).rejects.toThrow(problem(b));
-      rmSync(log(b));
-    }
+    if (WINDOWS) linkToFolder(a, log(b)); // everybody can make this one; the one to a file has a test of its own
+    else symlinkSync(log(a), log(b));
+    await expect(lock(nodeFs, b)).rejects.toThrow(problem(b));
+    unlinkSync(log(b));
     copyFileSync(log(a), log(b)); // a real copy is a market of its own
     const second = await lock(nodeFs, b);
     expect(second.ok).toBe(true);
     if (first.ok) first.value();
     if (second.ok) second.value();
     rmSync(base, { recursive: true });
+  });
+
+  it("a market whose log is a symbolic link to the log of another one is not opened, also on Windows (B17)", async (test) => {
+    const base = mkdtempSync(join(tmpdir(), "seq-"));
+    test.onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+    const [a, b] = [join(base, "a"), join(base, "b")];
+    for (const dir of [a, b]) mkdirSync(dir);
+    writeFileSync(join(a, "log.ndjson"), "");
+    linkToFile(test, join(a, "log.ndjson"), join(b, "log.ndjson"));
+    await expect(lock(nodeFs, b)).rejects.toThrow(`${b}/log.ndjson is a link, or there is a second hard link to it.`);
+    const first = await lock(nodeFs, a); // the one that it points to is a market like any other
+    expect(first.ok).toBe(true);
+    if (first.ok) first.value();
   });
 
   it("if two servers start at the same moment after one was killed, one of them gets the market (B18)", async () => {
