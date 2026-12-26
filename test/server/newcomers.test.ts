@@ -27,7 +27,7 @@ describe("newcomers", () => {
     }
     expect(m.online()).toBeGreaterThanOrEqual(TELLS_AT_ONCE);
     expect(m.online()).toBeLessThan(300);
-    await expect.poll(() => m.online(), { timeout: 3_000 }).toBe(300);
+    await expect.poll(() => m.online()).toBe(300);
     expect(answers).toBeLessThanOrEqual(100 * (TELLS_AT_ONCE + 3)); // and not 100 x 300
     running = false;
     m.close();

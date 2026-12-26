@@ -13,6 +13,9 @@ import { MemoryFileSystem } from "../../src/storage/fs.js";
 
 export const asha = "Asha" as ParticipantId;
 
+/** For a question of a test to which there is an answer. It only ends a test in which there is none, and says nothing about how fast an answer is. */
+export const ASK_MS = 60_000;
+
 const freePort = (): Promise<number> => new Promise((done) => {
   const s = createServer().listen(0, "127.0.0.1", () => {
     const { port } = s.address() as AddressInfo;
@@ -40,14 +43,14 @@ export async function cluster() {
   };
   const operator = new PeerLinks(all["operator"] as ClusterConfig);
   onTestFinished(() => operator.close());
-  const lead = (n: NodeNr, alone = false) => operator.ask(n, "/lead", { alone }, 20_000) as Promise<LeadReply>;
+  const lead = (n: NodeNr, alone = false) => operator.ask(n, "/lead", { alone }, ASK_MS) as Promise<LeadReply>;
   /** All three at work, machine 1 leads, and the two others have what it has written. Without that its last entries could still be on their way when a test begins. */
   const three = async () => {
     const machines = [start(1, true), start(2), start(3)] as const;
-    await expect.poll(() => lead(1, true).then((r) => r.ready), { timeout: 10_000 }).toBe(true);
-    await expect.poll(() => machines.map((m) => m.member.state().role), { timeout: 10_000 }).toEqual(["leader", "follower", "follower"]);
+    await expect.poll(() => lead(1, true).then((r) => r.ready)).toBe(true);
+    await expect.poll(() => machines.map((m) => m.member.state().role)).toEqual(["leader", "follower", "follower"]);
     const entries = () => machines.map((m) => m.member.lastEntry());
-    await expect.poll(entries, { timeout: 10_000 }).toEqual(Array(3).fill(machines[0].member.lastEntry()));
+    await expect.poll(entries).toEqual(Array(3).fill(machines[0].member.lastEntry()));
     return machines;
   };
   /** Speak to the others as machine `nr`, without its program. */
@@ -56,10 +59,10 @@ export async function cluster() {
     onTestFinished(() => links.close());
     return links;
   };
-  /** Answer the others as machine `nr`, without its program. An error is an answer, too: it says that it was no question. */
-  const play = async (nr: NodeNr, answer: (q: never, path: string) => unknown): Promise<void> => {
+  /** Answer the others as machine `nr`, without its program. An error is an answer, too: it says that it was no question. `gone`: nobody waits for the answer any more. */
+  const play = async (nr: NodeNr, answer: (q: never, path: string, gone: AbortSignal) => unknown): Promise<void> => {
     const config = all[nr] as ClusterConfig;
-    const server = listenForPeers(config, async (_, path, body) => answer(body as never, path), () => {});
+    const server = listenForPeers(config, async (_, path, body, gone) => answer(body as never, path, gone), () => {});
     onTestFinished(() => (server.close(), server.closeAllConnections()));
     await new Promise<void>((done, fail) => server.once("error", fail).listen(config.nodes[nr].port, "127.0.0.1", done));
   };

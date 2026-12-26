@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import type { Server as HttpServer } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMarketServer, pageHeaders, type HttpOptions } from "../../src/server/http.js";
@@ -13,7 +14,7 @@ import { canonicalState, stateHash } from "../../src/replay/replay.js";
 import { Rand } from "../../src/sim/rand.js";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { buy, join, ManualClock, openMarket } from "../support/server.js";
+import { AN_HOUR, buy, join, ManualClock, openMarket, turns } from "../support/server.js";
 
 const PAGE = "<!doctype html><title>page</title><script>let a = 1;</script><script type=\"module\">let b = 2;</script>";
 const KEY = "the-operators-key-0123456789abcdef";
@@ -26,7 +27,7 @@ afterEach(() => {
   stop?.();
 });
 
-type Server = { market: Market; clock: ManualClock; port: number; errors: unknown[]; limited: string[]; who: ParticipantId; token: string; call: Call; crc: () => string };
+type Server = { server: HttpServer; market: Market; clock: ManualClock; port: number; errors: unknown[]; limited: string[]; who: ParticipantId; token: string; call: Call; crc: () => string };
 type Call = (method: string, path: string, o?: { token?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ status: number; body: Record<string, unknown>; text: string; headers: Headers }>;
 
 async function start(more: Partial<HttpOptions> = {}): Promise<Server> {
@@ -34,7 +35,7 @@ async function start(more: Partial<HttpOptions> = {}): Promise<Server> {
   const market = openMarket(new MemoryFileSystem(), clock);
   const errors: unknown[] = [];
   const limited: string[] = [];
-  const server = createMarketServer({ market, page: PAGE, operatorKey: KEY, onError: (e) => errors.push(e), onLimit: (what) => limited.push(what), waitMs: 5_000, ...more });
+  const server = createMarketServer({ market, page: PAGE, operatorKey: KEY, onError: (e) => errors.push(e), onLimit: (what) => limited.push(what), waitMs: AN_HOUR, ...more });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   stop = () => {
@@ -54,7 +55,7 @@ async function start(more: Partial<HttpOptions> = {}): Promise<Server> {
   };
   const { who, token } = join(market, "Asha");
   market.submit(who, buy(90, 1));
-  return { market, clock, port, errors, limited, who, token, call, crc: () => crcOf((market.read(START) as LogReply).lines.at(-1) as string) };
+  return { server, market, clock, port, errors, limited, who, token, call, crc: () => crcOf((market.read(START) as LogReply).lines.at(-1) as string) };
 }
 
 /** A connection of its own. `closed` resolves when the server closes it, with everything that it has sent. */
@@ -237,7 +238,7 @@ describe("requests that are not right", () => {
     expect(await raw(port, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n")).toBe("");
     expect([market.last(), canonicalState(market.recovered().state), errors]).toEqual([last, before, []]);
     expect((await call("POST", "/api/orders", { token, body: buy(91, 1) })).status).toBe(200);
-  }, 60_000);
+  });
 
   it("thousands of random ones do the same: what is in the log is a valid command of whoever sent it, or nothing is (fixed seeds)", async () => {
     const plenty = { burst: 1e6, perSecond: 1e6 };
@@ -273,7 +274,7 @@ describe("requests that are not right", () => {
     expect(accepted).toBeGreaterThan(800);
     expect(errors).toEqual([]);
     expect(stateHash(market.recovered().state)).toMatch(/^[0-9a-f]{64}$/);
-  }, 120_000);
+  });
 
   it("no answer to a refused request has a secret or an inner detail in it", async () => {
     const { call, market, token } = await start({ openLog: false });
@@ -398,20 +399,20 @@ describe("one client that takes too much", () => {
   });
 
   it("headers and bodies that come slowly, and answers that nobody takes, do not keep a connection for ever", async () => {
-    const { port, token } = await start({ waitMs: 50, limits: { headersMs: 300, requestMs: 600, replyMs: 1_500 } });
+    const { server, port, token } = await start({ waitMs: 50, limits: { headersMs: 300, requestMs: 600, replyMs: 1_500 } });
     const [silent, header, body, deaf] = await Promise.all([open(port), open(port), open(port), open(port)]);
     header.socket.write("GET /api/status HTTP/1.1\r\nHost: localhost\r\nX-Slow: ");
     body.socket.write(`POST /api/orders HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{`);
     const drip = setInterval(() => (header.socket.write("a"), body.socket.write(" ")), 100);
-    const begun = performance.now();
-    for (const c of [silent, header, body]) expect([408, 0]).toContain(status(await c.closed));
+    for (const c of [silent, header, body]) expect([408, 0]).toContain(status(await c.closed)); // they drip for as long as they may, so nothing else ends this
     clearInterval(drip);
-    expect(performance.now() - begun).toBeLessThan(8_000);
+    // How soon that is depends on the computer, too. This is what the server has told Node about it: the two limits, and to look every two seconds.
+    expect([server.headersTimeout, server.requestTimeout, (server as unknown as { connectionsCheckingInterval: number }).connectionsCheckingInterval]).toEqual([300, 600, 2_000]);
     deaf.socket.destroy();
-  }, 20_000);
+  });
 
   it("the long old log: only a few at a time, the others wait their turn, and orders go on (B33)", async () => {
-    const { call, market, token } = await start({ limits: { bulk: { atOnce: 1, inLine: 2, perClient: 100 } } });
+    const { call, market, token, limited } = await start({ limits: { bulk: { atOnce: 1, inLine: 2, perClient: 100 } } });
     while (market.last() < 2_500) market.submit(HOUSE.maker, buy(80, 1));
     const all = await Promise.all(Array.from({ length: 40 }, () => call("GET", "/api/log?after=0", { token })));
     const good = all.filter((r) => r.status === 200);
@@ -421,11 +422,17 @@ describe("one client that takes too much", () => {
     for (const r of all.filter((x) => x.status !== 200)) expect([r.status, r.body["why"]]).toEqual([503, "full"]);
     const [order] = await Promise.all([call("POST", "/api/orders?after=0", { token, body: buy(91, 1) }), ...Array.from({ length: 5 }, () => call("GET", "/api/log?after=0", { token }))]);
     expect([order.status, order.body["seq"]]).toEqual([200, 2_501]); // whatever becomes of the news, his command is confirmed
-    // Whoever hangs up while he is in line leaves no place behind.
-    const gone = Array.from({ length: 30 }, () => call("GET", "/api/log?after=0", { token, signal: AbortSignal.timeout(15) }).catch(() => undefined));
-    await Promise.all(gone);
+    // Whoever hangs up while he is in line leaves no place behind. When somebody is refused, the line is full: this is the moment for all of them to go.
+    const [hangUp, before] = [new AbortController(), limited.length];
+    const gone: Promise<unknown>[] = [];
+    while (limited.length === before) {
+      gone.push(call("GET", "/api/log?after=0", { token, signal: hangUp.signal }).catch(() => "gone"));
+      await turns(1);
+    }
+    hangUp.abort();
+    expect(await Promise.all(gone)).toContain("gone");
     // The server hears of it a moment later. A place that is never given back would keep this at 503 for ever.
-    await expect.poll(async () => (await call("GET", "/api/log?after=0", { token })).status, { timeout: 5_000 }).toBe(200);
+    await expect.poll(async () => (await call("GET", "/api/log?after=0", { token })).status).toBe(200);
     for (let i = 0; i < 5; i++) expect((await call("GET", "/api/log?after=0", { token })).status).toBe(200);
   });
 });

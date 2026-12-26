@@ -182,7 +182,7 @@ describe("a damaged market", () => {
     const { token } = await ask("join", { name: "Asha" });
     expect((await ask("orders", { type: "NewLimit", side: "Buy", price: 80, qty: 1 }, token)).seq).toBe(6);
     // The file is asked and not the program, because on a slow computer the starts of the program alone would take these five seconds.
-    await expect.poll(() => readFileSync(join(quiet, "log.chain"), "latin1"), { timeout: 5_000 }).toMatch(/^\{"seq":6,/m);
+    await expect.poll(() => readFileSync(join(quiet, "log.chain"), "latin1")).toMatch(/^\{"seq":6,/m);
     expect(run("chain", quiet).out).toContain("The last one is after event 6\n");
     await kill(killed.process);
     expect(run("chain", quiet).code).toBe(0);

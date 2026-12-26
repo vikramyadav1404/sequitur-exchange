@@ -204,7 +204,7 @@ describe("with real connections", () => {
     expect(await last.runner.desk.submit(asha, buy(100, 3), proof)).toEqual(good(5));
     expect(await two.runner.desk.submit(asha, EVERYBODYS, operator)).toEqual(good(6));
     expect(two.market.answerTo(6)).toEqual([{ type: "Cancelled", orderId: 1, remainingQty: 1 }, { type: "Cancelled", orderId: 2, remainingQty: 2 }, { type: "AllCancelled", orders: 2 }]);
-    await expect.poll(() => [one, two, last].map((m) => [m.market.last(), m.market.haltedAt(), stateHash(m.market.stateNow())]), { timeout: 5_000 }).toEqual(Array.from({ length: 3 }, () => [6, 4, stateHash(one.market.stateNow())]));
+    await expect.poll(() => [one, two, last].map((m) => [m.market.last(), m.market.haltedAt(), stateHash(m.market.stateNow())])).toEqual(Array.from({ length: 3 }, () => [6, 4, stateHash(one.market.stateNow())]));
     expect(await last.runner.desk.submit(asha, EVERYBODYS, operator)).toEqual(good(6)); // the same one again, at another machine
     expect(errors).toEqual([]);
   });
@@ -222,7 +222,7 @@ describe("with real connections", () => {
     const [h1, h2, e1, e2, again] = sent.map((a) => (a.ok ? a.value : 0)) as [number, number, number, number, number];
     expect([h1, h2, e1, e2].sort((a, b) => a - b)).toEqual([11, 12, 13, 14]);
     expect(again).toBe(e1); // the operators have their refs together, so what both ask for is one command
-    await expect.poll(() => [one, two, last].map((m) => m.market.last()), { timeout: 5_000 }).toEqual([14, 14, 14]);
+    await expect.poll(() => [one, two, last].map((m) => m.market.last())).toEqual([14, 14, 14]);
     for (const { market } of [one, two, last]) {
       expect([market.haltedAt(), market.answerTo(h1), market.answerTo(h2)]).toEqual([Math.min(h1, h2), ...Array.from({ length: 2 }, () => [{ type: "Halted", since: Math.min(h1, h2) }])]);
       expect([e1, e2].map((seq) => market.answerTo(seq)?.length).sort()).toEqual([1, 10]); // the first one has cancelled all of them, and the second one says that there were none

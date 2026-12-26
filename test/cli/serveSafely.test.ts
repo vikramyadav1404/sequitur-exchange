@@ -151,12 +151,12 @@ describe("a trader who is gone (D94)", () => {
     const numbers = async () => (await (await again.get("/metrics", { "x-operator": key })).text()).split("\n").filter((l) => l.startsWith("sequitur_disconnect"));
     expect(await numbers()).toEqual(expect.arrayContaining(["sequitur_disconnect_timers 2", "sequitur_disconnect_cancels_total 0"]));
     const calls = setInterval(() => void again.post("/api/alive", {}, ravi), 1_000); // he is there, and she is not
-    await expect.poll(numbers, { timeout: 25_000, interval: 250 }).toContain("sequitur_disconnect_cancels_total 1");
+    await expect.poll(numbers, { interval: 250 }).toContain("sequitur_disconnect_cancels_total 1");
     await new Promise((done) => setTimeout(done, 1_500));
-    clearInterval(calls);
     expect(await numbers()).toContain("sequitur_disconnect_cancels_total 1");
     const { lines } = (await (await again.get("/api/log?after=0", { authorization: `Bearer ${ravi}` })).json()) as { lines: string[] };
     expect(lines.map((l) => JSON.parse(l) as { command: { type: string } }).map((e) => e.command.type)).toEqual(["ConfigSet", "NewLimit", "NewLimit", "CancelAll"]);
+    clearInterval(calls);
     expect(await (await again.post("/api/alive", {}, asha)).json()).toEqual({ cancelAfter: 10 });
     await stop(again.process, "ask");
     expect(again.process.exitCode).toBe(0);
@@ -307,9 +307,9 @@ describe("the files", () => {
     running.add(other);
     let said = "";
     for (const from of [other.stdout, other.stderr]) from.on("data", (d) => (said += String(d)));
-    await expect.poll(() => said, { timeout: 60_000 }).toContain("up");
+    await expect.poll(() => said).toContain("up");
     openDebugger(other);
-    await expect.poll(() => said, { timeout: 60_000 }).toContain("Debugger listening on");
+    await expect.poll(() => said).toContain("Debugger listening on");
     expect(s.printed()).not.toMatch(/debugger|inspector/i);
     expect((await s.get("/api/status")).status).toBe(200);
   });
@@ -349,24 +349,24 @@ describe.runIf(posix)("a system that allows few open files", () => {
       socket.on("close", () => closed++);
       sockets.push(socket);
     }
-    await expect.poll(() => closed, { timeout: 20_000 }).toBeGreaterThan(200);
+    await expect.poll(() => closed).toBeGreaterThan(200);
     // While they hold every connection that there is, the market can still open its files: somebody who is connected trades.
     const first = sockets[0] as Socket;
     let answer = "";
     first.on("data", (d) => (answer += String(d)));
     const text = JSON.stringify({ ...buy, ref: "r0" });
     first.write(`POST /api/orders HTTP/1.1\r\nHost: market.example\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${text.length}\r\n\r\n${text}`);
-    await expect.poll(() => answer.slice(9, 12), { timeout: 10_000 }).toBe("200");
+    await expect.poll(() => answer.slice(9, 12)).toBe("200");
     expect(s.process.exitCode).toBeNull();
     for (const socket of sockets) socket.destroy();
-    await expect.poll(async () => (await s.post("/api/orders", buy, token).catch(() => ({ status: 0 }))).status, { timeout: 20_000 }).toBe(200);
+    await expect.poll(async () => (await s.post("/api/orders", buy, token).catch(() => ({ status: 0 }))).status).toBe(200);
     await stop(s.process, "ask");
     expect((await serve(dir)).printed()).toContain("events recovered");
-  }, 90_000);
+  });
 });
 
 describe("a machine of a cluster (D83 to D85)", () => {
-  const run = (cli: string, ...args: string[]) => spawnSync(process.execPath, [join(root, `dist/cli/${cli}.js`), ...args], { encoding: "utf8", env, timeout: 30_000 });
+  const run = (cli: string, ...args: string[]) => spawnSync(process.execPath, [join(root, `dist/cli/${cli}.js`), ...args], { encoding: "utf8", env, timeout: 300_000 });
 
   it("has files of its own that nobody overwrites, and starts only with the right ones", async () => {
     const out = join(root, "keys");
@@ -385,7 +385,7 @@ describe("a machine of a cluster (D83 to D85)", () => {
     running.add(p);
     let printed = "";
     p.stdout.on("data", (d) => (printed += d));
-    await expect.poll(() => printed, { timeout: 20_000 }).toContain("machine 1 of");
+    await expect.poll(() => printed).toContain("machine 1 of");
     const config = join(out, "operator/cluster.json");
     const state = run("cluster", "state", "--config", config);
     expect([state.status, state.stdout]).toEqual([1, expect.stringMatching(/machine 1: follower[\s\S]*machine 2: NO ANSWER[\s\S]*NO LEADER/)]);

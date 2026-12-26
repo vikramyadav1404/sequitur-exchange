@@ -1,7 +1,7 @@
 # Security: who can do what to a market, and what stops them
 
 For somebody who lets others into a market (`npm run serve`), and for somebody who wants to know what was thought of. The decisions are D75 to
-D77, D91 and D95 to D97 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N145 in [SPEC.md](../SPEC.md). Nobody from outside has examined
+D77, D91 and D95 to D97 in [DECISIONS.md](../DECISIONS.md), the rules with their tests are N44 to N70, N80 to N89 and N113 to N147 in [SPEC.md](../SPEC.md). Nobody from outside has examined
 this. The tests show that certain attacks do not work. They can't show that there are no others.
 
 ## Where trust ends

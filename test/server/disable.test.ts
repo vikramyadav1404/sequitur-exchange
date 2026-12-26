@@ -15,7 +15,7 @@ import { stateHash } from "../../src/replay/replay.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME } from "../../src/storage/recovery.js";
 import type { ParticipantId } from "../../src/domain/types.js";
-import { buy, DIR, join, ManualClock, openMarket, sell } from "../support/server.js";
+import { AN_HOUR, buy, DIR, join, ManualClock, openMarket, sell } from "../support/server.js";
 
 const off = (participant: string, more: object = {}) => ({ type: "Disable", participant, ...more });
 const on = (participant: string, more: object = {}) => ({ type: "Enable", participant, ...more });
@@ -180,7 +180,7 @@ afterEach(() => stop?.());
 describe("over HTTP", () => {
   it("only the key disables somebody; he gets 403 with the reason, also when many of his orders are on their way; and he still gets the log", async () => {
     const { m, clock, asha, ravi, token, boss } = start();
-    const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: 5_000 });
+    const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: AN_HOUR });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     stop = () => (server.close(), server.closeAllConnections());

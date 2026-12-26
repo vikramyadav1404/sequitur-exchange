@@ -3,7 +3,7 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { scryptSync } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParticipantId } from "../../src/domain/types.js";
 import { createMarketServer, LIMITS, type HttpOptions } from "../../src/server/http.js";
 import { HOUSE, type Market } from "../../src/server/market.js";
@@ -17,6 +17,38 @@ import { three, type Machine } from "../support/machines.js";
 const GOOD = "seven green boats at dawn";
 const OTHER = "a kettle under the stairs";
 const KEY = "o".repeat(32);
+
+/**
+ * What the server does with a password is the real work. But a test can see when it begins, and hold it until the test lets go: so "while it was checked" lasts as long as
+ * the test needs, on every computer. "check": is this the password? "hash": make the record of a new one.
+ */
+const work = vi.hoisted(() => ({ begun: [] as ("check" | "hash")[], gate: Promise.resolve() as Promise<void> }));
+vi.mock("../../src/server/passwords.js", async (original) => {
+  const real = await original<typeof import("../../src/server/passwords.js")>();
+  const seen = <A extends unknown[], T>(what: "check" | "hash", does: (...a: A) => Promise<T>) => async (...a: A): Promise<T> => {
+    const { gate } = work;
+    work.begun.push(what);
+    const result = await does(...a);
+    await gate;
+    return result;
+  };
+  return { ...real, matches: seen("check", real.matches), recordOf: seen("hash", real.recordOf) };
+});
+/** Hold everything that begins from now on. Returns what lets go of it. */
+function hold(): () => void {
+  let open = () => {};
+  const gate = new Promise<void>((done) => (open = done));
+  [work.gate, work.begun.length] = [gate, 0];
+  const letGo = () => {
+    if (work.gate === gate) work.gate = Promise.resolve();
+    open();
+  };
+  held.push(letGo);
+  return letGo;
+}
+const held: (() => void)[] = [];
+afterEach(() => held.splice(0).forEach((letGo) => letGo())); // a test that fails does not hold up the others
+const begun = (...what: ("check" | "hash")[]) => expect.poll(() => work.begun).toEqual(what);
 
 describe("a password", () => {
   it("is kept as a salted scrypt hash with its setting, and never twice the same; only the right one matches", async () => {
@@ -311,56 +343,120 @@ describe("somebody who tries passwords", () => {
   });
 
   it("can't keep the server busy: one password is hashed after the other, the line is short, and orders do not wait for it", async () => {
-    const { login, register, post, passwords } = await serve({ limits: { hashing: { atOnce: 1, inLine: 2 } } });
+    const { market, login, register, post, passwords } = await serve({ limits: { hashing: { atOnce: 1, inLine: 2 } } });
     const [, asha] = await register("Asha", GOOD);
-    const tries = Array.from({ length: 8 }, () => login("Asha", GOOD).then(([code]) => code));
-    const order = post("/api/orders", buy(90, 1), asha.token).then(([code]) => [code, passwords.length] as const);
-    const [code, hashedBefore] = await order;
-    expect(code).toBe(200);
-    expect(hashedBefore).toBeLessThan(3);
-    const codes = await Promise.all(tries);
-    expect([codes.filter((c) => c === 200).length, codes.filter((c) => c === 503).length]).toEqual([3, 5]);
+    // Of eight one is hashed and two are in line. The others hear at once that it is full: the one in front of them is not done until this test says so.
+    let letGo = hold();
+    const codes: number[] = [];
+    const tries = Array.from({ length: 8 }, () => login("Asha", GOOD).then(([code]) => codes.push(code)));
+    await expect.poll(() => codes).toEqual(Array(5).fill(503));
+    expect((await post("/api/orders", buy(90, 1), asha.token))[0]).toBe(200);
+    expect([work.begun, passwords, codes.length]).toEqual([["check"], [], 5]); // the order was faster than the first of them
+    letGo();
+    await Promise.all(tries);
+    expect(codes).toEqual([...Array(5).fill(503), 200, 200, 200]);
     // Whoever finds the line full has not used up one of his tries.
+    const asked = vi.spyOn(market, "passwordOf");
+    letGo = hold();
     const others = Array.from({ length: 3 }, () => login("Nobody", GOOD));
-    await new Promise((done) => setTimeout(done, 30));
+    await expect.poll(() => asked.mock.calls).toEqual(Array(3).fill(["Nobody"])); // the server looks for the password when it has the request, and then it goes into the line
     for (let i = 0; i < 12; i++) expect((await login("Asha", GOOD))[0]).toBe(503);
+    letGo();
     await Promise.all(others);
     expect((await login("Asha", GOOD))[0]).toBe(200);
+  });
+
+  it("is hashed beside the server, and not in its way", async () => {
+    // Node does it in another thread. Without that the server could do nothing else until it is done: then these would be over without one turn of the event loop.
+    const record = await recordOf(GOOD);
+    for (const hashing of [() => matches(GOOD, record), () => recordOf(GOOD)]) {
+      let others = 0;
+      const other = setImmediate(function again() {
+        others++;
+        setImmediate(again).unref();
+      });
+      await hashing();
+      clearImmediate(other);
+      expect(others).toBeGreaterThan(0);
+    }
   });
 
   it("learns nothing from the time that it takes: a name that nobody has is hashed like one with a password", async () => {
     const { register, login } = await serve();
     await register("Asha", GOOD);
-    const time = async (name: string) => {
-      const all: number[] = [];
-      for (let i = 0; i < 4; i++) {
-        const t = performance.now();
-        await login(name, `${OTHER} ${i}`);
-        all.push(performance.now() - t);
-      }
-      return Math.min(...all);
+    const time = async (name: string, i: number) => {
+      const t = performance.now();
+      expect(await login(name, `${OTHER} ${i}`)).toEqual(WRONG);
+      return performance.now() - t;
     };
-    const [has, none] = [await time("Asha"), await time("Nobody")];
-    expect(none / has).toBeGreaterThan(0.5);
-    expect(none / has).toBeLessThan(2);
+    // What else the computer has to do changes from one moment to the next. So two that follow each other are compared, and one pair that was disturbed does not decide.
+    const ratios: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const [has, none] = i % 2 === 0 ? [await time("Asha", i), await time("Nobody", i)] : [await time("Nobody", i), await time("Asha", i)].reverse() as [number, number];
+      ratios.push(none / has);
+    }
+    const middle = ratios.sort((a, b) => a - b)[4] as number;
+    expect(middle, `${ratios}`).toBeGreaterThan(0.5);
+    expect(middle, `${ratios}`).toBeLessThan(2);
   });
 
   it("does not get in with a password that was changed, or taken back, while it was checked", async () => {
     const market = openMarket();
     const { register, login, post } = await serve({}, market);
     const [, asha] = await register("Asha", GOOD);
+    let letGo = hold();
     const slow = login("Asha", GOOD);
+    await begun("check");
+    // The other request is behind it, in the line. The server asks for her password only when it has the request and has taken her token, and from there it goes into the
+    // line without a pause. If it were not there yet, the answer would be 401, and nothing would have been tried.
+    const asked = vi.spyOn(market, "passwordOf");
     const change = post("/api/password", { password: GOOD, newPassword: OTHER }, asha.token);
-    await new Promise((done) => setTimeout(done, 40));
+    await expect.poll(() => asked.mock.calls.length).toBeGreaterThan(0);
     market.revoke(asha.participant as ParticipantId, null);
+    expect(work.begun).toEqual(["check"]);
+    letGo();
     expect([await slow, (await change)[0]]).toEqual([WRONG, 403]);
-    expect(market.passwordOf("Asha")).toBeUndefined();
+    expect([work.begun, market.passwordOf("Asha")]).toEqual([["check", "check"], undefined]);
     // The same if his token was taken back while the first password for the name was hashed (B48).
     const ravi = join(market, "Ravi");
+    letGo = hold();
     const first = post("/api/password", { newPassword: GOOD }, ravi.token);
-    await new Promise((done) => setTimeout(done, 40));
+    await begun("hash");
     market.revoke(ravi.who);
+    letGo();
     expect([(await first)[0], market.passwordOf("Ravi")]).toEqual([401, undefined]);
+  });
+
+  it("does not set a password with a token that was taken back, at whatever moment that was", async () => {
+    // The operator takes the password as well; her own "sign out elsewhere" leaves it.
+    for (const [how, answers] of [["with the password", { before: 401, check: 403, hash: 401, after: 200 }], ["only the tokens", { before: 401, check: 401, hash: 401, after: 200 }]] as const) {
+      for (const [when, code] of Object.entries(answers)) {
+        const { market, register, post } = await serve();
+        const [, asha] = await register("Asha", GOOD);
+        const old = market.passwordOf("Asha");
+        const putOut = () => market.revoke(asha.participant as ParticipantId, how === "with the password" ? null : undefined);
+        if (when === "before") putOut();
+        const check = hold();
+        const change = post("/api/password", { password: GOOD, newPassword: OTHER }, asha.token);
+        let hash = () => {};
+        if (when !== "before") {
+          await begun("check"); // the old password is being checked
+          if (when === "check") putOut();
+          hash = hold();
+          check();
+          if (how === "only the tokens" || when !== "check") await begun("hash"); // the old one was right, and the new one is being hashed
+          if (when === "hash") putOut();
+        }
+        check();
+        hash();
+        const [status, fresh] = await change;
+        const next = market.passwordOf("Asha");
+        if (when === "after") putOut();
+        expect([status, market.who(asha.token), market.who(fresh.token)], `${how}, ${when}`).toEqual([code, undefined, undefined]);
+        expect(next === old, `${how}, ${when}`).toBe(how === "only the tokens" && when !== "after"); // another one only if he was still in when it was done
+        expect(market.passwordOf("Asha"), `${how}, ${when}`).toBe(how === "with the password" ? undefined : next);
+      }
+    }
   });
 });
 

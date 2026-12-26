@@ -18,7 +18,7 @@ import { MemoryFileSystem } from "../../src/storage/fs.js";
 import { LOG_NAME } from "../../src/storage/recovery.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { isNewOrder, type Output, type ParticipantId, type SeqNo, type SequencedEvent } from "../../src/domain/types.js";
-import { buy, DIR, join, ManualClock, openMarket, sell } from "../support/server.js";
+import { AN_HOUR, buy, DIR, join, ManualClock, openMarket, readsOf, sell } from "../support/server.js";
 
 const HALT = { type: "Halt" };
 const RESUME = { type: "Resume" };
@@ -419,7 +419,8 @@ afterEach(() => stop?.());
 type Reply = { readonly status: number; readonly body: Record<string, unknown> };
 async function serve(more: Partial<HttpOptions> = {}) {
   const { m, clock, asha, ravi, boss } = start();
-  const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: 5_000, ...more });
+  const server = createMarketServer({ market: m, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: AN_HOUR, ...more });
+  const reads = readsOf(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   stop = () => {
@@ -434,7 +435,7 @@ async function serve(more: Partial<HttpOptions> = {}) {
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const send = (who: string, body: object, key?: string) => ask("POST", "/api/orders", { authorization: `Bearer ${tokens[who]}`, ...(key === undefined ? {} : { "x-operator": key }) }, body);
-  return { m, clock, port, tokens, inLog, boss, send, status: async () => (await ask("GET", "/api/status", {})).body };
+  return { m, clock, port, tokens, inLog, boss, reads, send, status: async () => (await ask("GET", "/api/status", {})).body };
 }
 
 describe("over HTTP", () => {
@@ -625,7 +626,7 @@ describe("over HTTP", () => {
   });
 
   it("a request whose body comes slowly does not outlive the token that it was sent with (B48)", async () => {
-    const { m, port, tokens, inLog, boss, send } = await serve();
+    const { m, port, tokens, inLog, boss, reads, send } = await serve();
     const slow = async (path: string, body: object): Promise<string> => {
       const text = `          ${JSON.stringify(body)}`;
       const socket = connect(port, "127.0.0.1");
@@ -633,8 +634,9 @@ describe("over HTTP", () => {
       await once(socket, "connect");
       let got = "";
       socket.on("data", (d) => (got += String(d)));
-      socket.write(`POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer ${tokens["Asha"]}\r\nContent-Length: ${text.length}\r\n\r\n${text.slice(0, 9)}`);
-      await new Promise((r) => setTimeout(r, 50)); // the server has the headers now, and waits for the rest
+      const begin = `POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer ${tokens["Asha"]}\r\nContent-Length: ${text.length}\r\n\r\n${text.slice(0, 9)}`;
+      socket.write(begin);
+      await reads(socket, begin.length); // the server has the headers now, and waits for the rest
       m.revoke(inLog.Asha);
       m.submit(boss, of(inLog.Asha), true);
       socket.write(text.slice(9));

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { isMainThread } from "node:worker_threads";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { lockFile } from "../../src/storage/lockFile.js";
 
 const root = mkdtempSync(join(tmpdir(), "seq-lockfile-"));
@@ -74,11 +74,26 @@ describe("lockFile", () => {
   });
 
   it("it waits a moment for a process that is just ending", async () => {
-    const path = join(folder(), "x.lock");
+    const dir = folder();
+    const path = join(dir, "x.lock");
     const child = await holder(path);
-    spawn(process.execPath, ["-e", `setTimeout(() => process.kill(${child.pid}, "SIGKILL"), 200)`], { stdio: "ignore" });
-    const release = lockFile(path);
+    // It waits in this thread, so somebody else has to end the other process: when he sees a file, and that is made right before the wait begins.
+    const go = join(dir, "go");
+    const killer = spawn(process.execPath, ["-e", `console.log("ready"); setInterval(() => { if (require("node:fs").existsSync(process.argv[1])) setTimeout(() => { process.kill(${child.pid}, "SIGKILL"); process.exit(); }, 200); }, 10)`, go], { stdio: ["ignore", "pipe", "ignore"] });
+    await once(killer.stdout, "data");
+    // How long a moment is on a busy computer nobody knows. So everything here has a hundred times the patience that the program asks for. If it asked for none, this would not wait.
+    vi.resetModules();
+    vi.doMock("node:sqlite", async (original) => {
+      const { DatabaseSync, ...rest } = await original<typeof import("node:sqlite")>();
+      return { ...rest, DatabaseSync: class extends DatabaseSync { constructor(at: string, options: { timeout?: number }) { super(at, { ...options, timeout: (options.timeout ?? 0) * 100 }); } } };
+    });
+    const { lockFile: patient } = await import("../../src/storage/lockFile.js");
+    vi.doUnmock("node:sqlite");
+    writeFileSync(go, "");
+    const begun = performance.now();
+    const release = patient(path);
     expect(release).toBeTypeOf("function");
+    expect(performance.now() - begun).toBeGreaterThan(150); // so it did wait: before that nobody has ended the other one
     release?.();
   });
 

@@ -1,7 +1,7 @@
 // The server as a browser sees it (D58): real requests to a real port.
 
 import { once } from "node:events";
-import { connect, type AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Desk } from "../../src/server/desk.js";
 import { createMarketServer } from "../../src/server/http.js";
@@ -11,26 +11,27 @@ import { crcOf, type ClusterStatus, type JoinReply, type LogReply, type OrderRep
 import { Replica } from "../../src/server/replica.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
-import { buy, join, openMarket, sell } from "../support/server.js";
+import { AN_HOUR, buy, join, openMarket, readsOf, sell } from "../support/server.js";
 
 const PAGE = `<!doctype html><title>page</title>${"<p>text</p>".repeat(200)}`;
 const JSON_TYPE = { "content-type": "application/json" };
 let stop: (() => void) | undefined;
 afterEach(() => stop?.());
 
-async function start(limits: { waitMs?: number; maxWaiting?: number; cluster?: () => ClusterStatus; desk?: Desk } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[]; damages: string[] }> {
+async function start(limits: { waitMs?: number; maxWaiting?: number; cluster?: () => ClusterStatus; desk?: Desk } = {}): Promise<{ market: Market; fs: MemoryFileSystem; base: string; errors: unknown[]; damages: string[]; reads: (client: Socket, bytes: number) => Promise<void> }> {
   const fs = new MemoryFileSystem();
   const market = openMarket(fs);
   const errors: unknown[] = [];
   const damages: string[] = [];
-  const server = createMarketServer({ market, page: PAGE, operatorKey: "op-key", onError: (e) => errors.push(e), onDamage: (what) => damages.push(what), waitMs: 5_000, ...limits });
+  const server = createMarketServer({ market, page: PAGE, operatorKey: "op-key", onError: (e) => errors.push(e), onDamage: (what) => damages.push(what), waitMs: AN_HOUR, ...limits });
+  const reads = readsOf(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   stop = () => {
     server.close();
     server.closeAllConnections();
   };
-  return { market, fs, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, errors, damages };
+  return { market, fs, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, errors, damages, reads };
 }
 
 /** What a browser does: take a name, send orders, and replay the server's log. */
@@ -290,22 +291,26 @@ describe("the server", () => {
   });
 
   it("a request that makes no sense, or that ends in the middle, does no harm", async () => {
-    const { base, market, errors } = await start();
+    const { base, market, errors, reads } = await start();
     const c = new Client(base);
     await c.enter("Asha");
     const port = Number(new URL(base).port);
-    /** Send some text. Then wait until the server closes the connection after its answer, or hang up. */
-    const raw = (text: string, waitForAnswer: boolean) =>
-      new Promise<string>((resolve) => {
-        let answer = "";
-        const socket = connect(port, "127.0.0.1", () => {
-          socket.write(text);
-          if (!waitForAnswer) setTimeout(() => socket.destroy(), 50);
-        });
-        socket.on("data", (d) => (answer += String(d)));
-        socket.on("error", () => {});
-        socket.on("close", () => resolve(answer));
-      });
+    /** Send some text. Then wait until the server closes the connection after its answer, or hang up when the server has read all of it. */
+    const raw = async (text: string, waitForAnswer: boolean) => {
+      let answer = "";
+      const socket = connect(port, "127.0.0.1");
+      socket.on("data", (d) => (answer += String(d)));
+      socket.on("error", () => {});
+      const closed = once(socket, "close");
+      await once(socket, "connect");
+      socket.write(text);
+      if (!waitForAnswer) {
+        await reads(socket, Buffer.byteLength(text));
+        socket.destroy();
+      }
+      await closed;
+      return answer;
+    };
     const host = `Host: x\r\nConnection: close\r\n`;
     for (const address of ["//", "http://["]) {
       expect(await raw(`GET ${address} HTTP/1.1\r\n${host}\r\n`, true)).toMatch(/^HTTP\/1.1 400 [^]*{"why":"bad request","error":"this is not an address"}$/);

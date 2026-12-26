@@ -15,7 +15,7 @@ import { initialState, stepInPlace } from "../../src/engine/engine.js";
 import { MemoryFileSystem, type FileSystem } from "../../src/storage/fs.js";
 import { parseEventLine } from "../../src/log/eventLog.js";
 import type { Output, ParticipantId, SequencedEvent } from "../../src/domain/types.js";
-import { bodyOf, buy, DIR, join, ManualClock, sell } from "../support/server.js";
+import { AN_HOUR, bodyOf, buy, DIR, join, ManualClock, sell } from "../support/server.js";
 
 /** The numbers in the text of the metrics. Throws if a line is not as the format wants it. */
 function read(text: string): Map<string, number> {
@@ -138,12 +138,14 @@ describe("what is counted", () => {
     disk.fsyncDir("d");
     expect(numbers().get("sequitur_fsync_seconds_count")).toBe(2);
     const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
-    await pause(60);
-    for (const end = performance.now() + 150; performance.now() < end; ); // nobody is served in this time
-    await pause(60);
-    const late = numbers().get('sequitur_loop_delay_seconds{quantile="1"}') as number;
-    await pause(100);
-    expect([late > 0.1, (numbers().get('sequitur_loop_delay_seconds{quantile="1"}') as number) < late / 2]).toEqual([true, true]);
+    const late = () => numbers().get('sequitur_loop_delay_seconds{quantile="1"}') as number;
+    for (let i = 0; i < 2; i++) {
+      await pause(60);
+      for (const end = performance.now() + 150; performance.now() < end; ); // nobody is served in this time
+      await pause(60);
+      // The next question comes at once, so nothing can have been late since the last one, however busy this computer is.
+      expect([late() > 0.1, late()]).toEqual([true, 0]);
+    }
   });
 
   it("in a cluster also what this machine is, and how far the others are", () => {
@@ -179,7 +181,7 @@ afterEach(() => stop?.());
 async function serve(more: Partial<HttpOptions> = {}) {
   const { watch, market } = watched();
   const server = createMarketServer({
-    market, page: "<!doctype html>", operatorKey: OPERATOR, onError: (e) => { throw e; }, waitMs: 5_000, names: new Set(["localhost"]),
+    market, page: "<!doctype html>", operatorKey: OPERATOR, onError: (e) => { throw e; }, waitMs: AN_HOUR, names: new Set(["localhost"]),
     metrics: { text: () => watch.text(), key: METRICS }, onAnswer: (route, status, ms) => watch.answered(route, status, ms), onConnection: (by) => watch.connected(by), onLimit: (what) => watch.limited(what), ...more,
   });
   server.listen(0, "127.0.0.1");

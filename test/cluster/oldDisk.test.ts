@@ -1,10 +1,10 @@
 // A machine whose directory is an old copy (D90). It has forgotten votes and entries that the others have counted, and nothing on its own disk says
 // so. Until D90 the guide said "never do this", and whoever did it could lose confirmed orders without a word.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MEMBER_NAME, type AskEntries, type NodeNr, type Vote } from "../../src/cluster/member.js";
 import type { MemoryFileSystem } from "../../src/storage/fs.js";
-import { cluster, signIn } from "../support/cluster.js";
+import { ASK_MS, cluster, signIn } from "../support/cluster.js";
 import { M, three, type Machine } from "../support/machines.js";
 import { buy } from "../support/server.js";
 
@@ -227,12 +227,13 @@ describe("with real connections", () => {
     const back = start(2 as NodeNr);
     // Machine 2 knows who leads a moment before it asks for entries, and machine 1 hears of the new start with that question. A busy computer can look just in between.
     const now = () => [back.member.leaderNow(), back.member.state().waitsFor, one.member.state().others.find((o) => o.node === 2)?.joined];
-    await expect.poll(now, { timeout: 5_000 }).toEqual([1, [3], false]);
+    await expect.poll(now).toEqual([1, [3], false]);
     const asked = one.runner.figures().behind;
-    await new Promise((done) => setTimeout(done, 1_500)); // longer than a leader keeps a question: more of them have come by now
+    const questions = vi.spyOn(one.member, "answer");
+    await expect.poll(() => new Set(questions.mock.calls.flatMap(([q]) => (q.from === 2 && q.what === "entries" ? [q.nr] : []))).size).toBeGreaterThan(2); // more of them have come by now
     expect([...now(), one.runner.figures().behind]).toEqual([1, [3], false, asked]); // and what it says does not count, however often it says it
     start(3 as NodeNr);
-    await expect.poll(() => [back.member.state().role, one.member.state().others.every((o) => o.joined)], { timeout: 10_000 }).toEqual(["follower", true]);
+    await expect.poll(() => [back.member.state().role, one.member.state().others.every((o) => o.joined)]).toEqual(["follower", true]);
   });
 
   it("an old copy finds out by itself what it does not know, and the market goes on without a word of the operator", async () => {
@@ -245,9 +246,9 @@ describe("with real connections", () => {
     disks[1] = copy;
     const back = start(2 as NodeNr);
     expect(back.member.state().role).toBe("unsure");
-    await expect.poll(() => back.member.state(), { timeout: 5_000 }).toMatchObject({ role: "follower", events: 2 });
-    await expect.poll(() => one.member.state().others.find((o) => o.node === 2)?.joined, { timeout: 5_000 }).toBe(true);
-    expect(await operator.ask(2, "/trust", {}, 2_000)).toMatchObject({ state: { role: "follower" } });
+    await expect.poll(() => back.member.state()).toMatchObject({ role: "follower", events: 2 });
+    await expect.poll(() => one.member.state().others.find((o) => o.node === 2)?.joined).toBe(true);
+    expect(await operator.ask(2, "/trust", {}, ASK_MS)).toMatchObject({ state: { role: "follower" } });
     expect(await one.runner.desk.submit(asha, buy(100, 2, { ref: "b" }), proof)).toEqual({ ok: true, value: 3 });
   });
 });

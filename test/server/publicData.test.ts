@@ -27,7 +27,7 @@ function setUp(fs = new MemoryFileSystem(), clock = new ManualClock()) {
   stop.push(() => feed?.close());
   return { fs, clock, market, feed };
 }
-/** Everybody has seen what there is now. */
+/** Everybody has seen what there is now: the timer of the feed was there first and has less to wait, so it has its turn before this one, also when both are late. */
 const settle = () => sleep(EVERY_MS + 30);
 const view = ({ at: _, ...rest }: PublicData) => rest;
 
@@ -53,7 +53,7 @@ describe("what everybody may see", () => {
     market.submit(asha, buy(97, 5));
     await settle();
     const before = feed.read();
-    const news = feed.news(before.at, AbortSignal.timeout(10_000)).then(() => "news");
+    const news = feed.news(before.at, new AbortController().signal).then(() => "news");
     market.submit(asha, buy(97, 1_000)); // above her limit
     market.submit(asha, { type: "NewIOC", side: "Buy", price: 90, qty: 1 }); // nobody is there
     market.submit(asha, { type: "Cancel", orderId: 1 });
@@ -198,7 +198,7 @@ describe("what everybody may see", () => {
     first.market.close();
     const again = setUp(first.fs, first.clock);
     expect(view(again.feed.read())).toMatchObject({ lastPrice: 97, bids: [[97, 3]], trades: [] });
-    await again.feed.news(at, AbortSignal.timeout(60_000)); // resolves at once
+    await again.feed.news(at, new AbortController().signal); // resolves at once
     expect(again.feed.read().at.split("-")[0]).not.toBe(at.split("-")[0]); // also when both have changed equally often
     expect(again.feed.watchers()).toBe(0);
   });
@@ -244,8 +244,7 @@ describe("GET /api/market", () => {
     const { who } = join(market, "Asha");
     const { at } = (await get("/api/market")).body;
     const waits = get(`/api/market?after=${at}`);
-    await sleep(60);
-    expect(feed.watchers()).toBe(1);
+    await expect.poll(() => feed.watchers()).toBe(1);
     market.submit(who, buy(97, 5));
     expect((await waits).body.bids).toEqual([[97, 5]]);
     expect((await get(`/api/market?after=${at}`)).body.bids).toEqual([[97, 5]]);
@@ -264,17 +263,17 @@ describe("GET /api/market", () => {
     const { who, token } = join(market, "Asha");
     const { at } = feed.read();
     const waits = [get(`/api/market?after=${at}`), get(`/api/market?after=${at}`)];
-    await sleep(60);
+    await expect.poll(() => feed.watchers()).toBe(2);
     expect(await get(`/api/market?after=${at}`)).toMatchObject({ status: 503, body: { error: "too many clients are watching" } });
     expect((await get("/api/market")).status).toBe(200); // whoever does not wait takes no place
     const crc = JSON.parse(market.lineOf(1)).crc as string;
     const log = get(`/api/log?after=1&crc=${crc}&online=1`, token);
-    await sleep(30);
+    await expect.poll(() => market.waiting()).toBe(1);
     market.submit(who, buy(97, 5));
     expect([(await log).status, ...(await Promise.all(waits)).map((w) => w.status)]).toEqual([200, 200, 200]);
     const all = await serve({ limits: { watching: 1, watchingPerClient: 9 } });
     const only = all.get(`/api/market?after=${all.feed.read().at}`);
-    await sleep(60);
+    await expect.poll(() => all.feed.watchers()).toBe(1);
     expect((await all.get(`/api/market?after=${all.feed.read().at}`)).status).toBe(503);
     all.market.submit(join(all.market, "Asha").who, buy(97, 5));
     expect((await only).status).toBe(200);

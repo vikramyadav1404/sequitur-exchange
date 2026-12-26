@@ -13,7 +13,7 @@ import { Replica } from "../../src/server/replica.js";
 import { stateHash } from "../../src/replay/replay.js";
 import { MemoryFileSystem } from "../../src/storage/fs.js";
 import type { ParticipantId, SequencedEvent } from "../../src/domain/types.js";
-import { buy, DIR, inLog, join, ManualClock, openMarket, sell } from "../support/server.js";
+import { AN_HOUR, buy, DIR, inLog, join, ManualClock, openMarket, sell } from "../support/server.js";
 import { readText } from "../support/text.js";
 
 const ASHA = "Asha" as ParticipantId;
@@ -249,7 +249,7 @@ describe("whose pseudonym is whose", () => {
       const market = openMarket();
       const asha = join(market, "Asha");
       const ravi = join(market, "Ravi");
-      const server = createMarketServer({ market, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: 5_000, openLog });
+      const server = createMarketServer({ market, page: "<!doctype html>", operatorKey: KEY, onError: (e) => { throw e; }, waitMs: AN_HOUR, openLog });
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       stop = () => (server.close(), server.closeAllConnections());
