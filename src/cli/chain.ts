@@ -3,11 +3,13 @@
 // open. With --expect it also compares the log with a head that somebody has kept in another place, for example the line that the server
 // prints when it stops. Ends with 1 if something is not as it was.
 
+import { statSync } from "node:fs";
+import { dirname } from "node:path";
 import { nodeFs } from "../storage/nodeFs.js";
 import { CHAIN_NAME, compare, readHeads, type Head } from "../storage/chain.js";
 import { readRecords } from "../storage/logFile.js";
 import { LOG_NAME } from "../storage/recovery.js";
-import { dirOf, joinPath } from "../storage/fs.js";
+import { joinPath } from "../storage/fs.js";
 import { fail, parseArgs } from "./args.js";
 
 const args = parseArgs(process.argv.slice(2), ["expect"]);
@@ -16,8 +18,8 @@ if (given === undefined || args.positional.length > 1) fail("usage: chain <dir o
 const expected = /^(\d{1,15}):([0-9a-f]{64})$/.exec(args.flags.get("expect") ?? "");
 if (args.flags.has("expect") && expected === null) fail("--expect takes the number of an event and the SHA-256 of the log up to it, for example 5700:9f2c...");
 
-const inDir = nodeFs.list(given).includes(LOG_NAME);
-const [log, dir] = inDir ? [joinPath(given, LOG_NAME), given] : [given, dirOf(given)];
+const isDir = statSync(given, { throwIfNoEntry: false })?.isDirectory() === true;
+const [log, dir] = isDir ? [joinPath(given, LOG_NAME), given] : [given, dirname(given)]; // `dirname` knows both kinds of slashes on Windows (B51)
 const found = readHeads(nodeFs, dir); // before the log, which can go on in the meantime
 const upTo = (most?: number) => nodeFs.reading(log, (file) => readRecords(file, { quick: () => {}, event: () => {} }, undefined, most)) ?? fail(`there is no log at ${log}`);
 const all = upTo();

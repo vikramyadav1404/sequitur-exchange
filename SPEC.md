@@ -724,6 +724,7 @@ larger ones with `npm run machines`. The first rows are the promises, then come 
 | C14 | Older logs get a chain and keep every byte (D97) | `test/storage/chain.test.ts` > "%s gets one, keeps every byte, and gives the same state" |
 | C15 | Three machines have the same head, and one whose log was changed does not start (D97) | `test/storage/chain.test.ts` > "all have the same log and so the same head, whoever leads; a machine whose log somebody has changed does not start" |
 | C16 | Every program refuses a changed log, and `chain` says where it is and compares it with a head from another place (D97) | `test/cli/programs.test.ts` > "a log that somebody has changed, with all checksums right, is refused by every program; `chain` says where, and compares it with a head from another place (D97)" |
+| C17 | `chain` takes the folder of a market or the log in it (B51) | `test/cli/programs.test.ts` > "`chain` takes the folder of a market or the log in it, and finds the heads next to it either way (B51)" |
 
 ## Documentation
 

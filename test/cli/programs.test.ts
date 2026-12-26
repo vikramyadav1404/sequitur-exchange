@@ -34,6 +34,8 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const program = (name: string): string => join(root, "dist/cli", `${name}.js`);
 function run(name: string, ...args: string[]): { code: number | null; out: string; err: string } {
   const r = spawnSync(process.execPath, [program(name), ...args], { encoding: "utf8" });
+  // Node also ends with 1 when a program breaks down. So a test that only looks at the exit code could take that for an answer (B51).
+  if (/^ {4}at .*[:/\\]/m.test(r.stderr)) throw new Error(`${name} ${args.join(" ")} broke down:\n${r.stderr}`);
   return { code: r.status, out: r.stdout, err: r.stderr.replace(/^\(.*\n/gm, "") }; // Node 24.0 warns that its SQLite is new
 }
 
@@ -168,6 +170,7 @@ describe("a damaged market", () => {
     expect(run("serve", "--dir", dir, "--port", String(await freePort()))).toEqual(refused);
     const forged = run("chain", dir, "--expect", `${seq}:${head}`);
     expect([forged.code, forged.out.split("\n").slice(1)]).toEqual([1, ["log.chain: NOT the log that was written: something between event 101 and event 200 is different", `expected:  WRONG, up to event ${seq} it is another log`, ""]]);
+    expect(run("chain", log(dir), "--expect", `${seq}:${head}`)).toEqual(forged);
     expect(files(dir)).toEqual(before);
 
     // A server that is killed: what came in a second before has a head already.
@@ -189,6 +192,18 @@ describe("a damaged market", () => {
     expect([run("chain", dir).code, run("chain", log(dir), "--expect", `${seq}:${head}`).code]).toEqual([0, 1]);
     expect((await serve(dir)).printed).toContain(`log.chain had no head, so nobody can say if the ${seq} events in the log are as they were written`);
     expect([run("chain").code, run("chain", dir, "--expect", "12").code, run("chain", join(root, "nothing")).code]).toEqual([2, 2, 2]);
+  });
+
+  it("`chain` takes the folder of a market or the log in it, and finds the heads next to it either way (B51)", () => {
+    const dir = join(root, "chained");
+    expect(run("simulate", "--n", "250", "--seed", "5", "--dir", dir).code).toBe(0);
+    const folder = run("chain", dir);
+    expect(folder).toMatchObject({ code: 0, out: expect.stringMatching(/^log: {7}250 events, .*\nlog\.chain: \d+ head\(s\), and all of them are right\./) });
+    expect(run("chain", log(dir))).toEqual(folder); // with the slashes of this system
+    expect(run("chain", `${dir}/log.ndjson`)).toEqual(folder);
+    const empty = join(root, "empty");
+    mkdirSync(empty);
+    expect(run("chain", empty)).toEqual({ code: 2, out: "", err: `error: there is no log at ${empty}/log.ndjson\n` });
   });
 
   it("a snapshot that can't be used is named", async () => {

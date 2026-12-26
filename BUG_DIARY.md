@@ -516,6 +516,15 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Fix**: while a change of a trader's claim is on its way, a second one is refused with "try again in a moment". By then the stolen token is worthless.
 - **Covered by**: `test/server/passwords.test.ts` > "while a new claim is on its way there is no second one: whoever is being put out can't come back with it".
 
+## B51 - REAL: `npm run chain` broke down when it was given a log and not a folder
+- **Found by**: running the tests with Node for Windows. Another test had failed there because of the slashes in a path, and that led to the question what this program does with one.
+- **Counterexample**: `npm run chain -- data/market/log.ndjson`, as its own usage says. It ended with "ENOTDIR: not a directory" and never looked at the log. On every system, not only on Windows.
+- **Root cause**: it asked for the files in what it was given, to find out if that is a folder, and for a file that is an error. And behind that was a second mistake: it looked for the folder of the log by
+  the last "/", which a path on Windows does not need to have. Then it would have said that there is no `log.chain`.
+- **Why no test had noticed**: one did give it a log, but only looked at the exit code. It wanted 1, for "not the log that was expected", and Node ends with 1 as well when a program breaks down.
+- **Fix**: it asks what kind of thing the path is, and Node says what folder a file is in. In the tests a program that breaks down is an error now, whatever exit code was expected.
+- **Covered by**: `test/cli/programs.test.ts` > "`chain` takes the folder of a market or the log in it, and finds the heads next to it either way (B51)".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
