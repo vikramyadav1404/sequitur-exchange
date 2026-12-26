@@ -7,7 +7,7 @@ OCaml, so the same mistake is unlikely to be in both.
 
 ## Run it
 
-Needs [opam](https://opam.ocaml.org/doc/Install.html), the OCaml package manager (on Windows: inside WSL).
+You need [opam](https://opam.ocaml.org/doc/Install.html), the OCaml package manager. On Windows, use it inside WSL.
 
 ```bash
 opam switch create sequitur 5.2.1              # once: the pinned compiler
@@ -26,7 +26,7 @@ push.
 
 ## Where things are
 
-| TypeScript | OCaml | |
+| TypeScript | OCaml | What it contains |
 |---|---|---|
 | `src/domain/types.ts` | `core/types.ml` | prices, quantities, ids, commands, outputs |
 | `src/domain/book.ts` | `core/book_intf.ml` | what the engine needs from a book |
@@ -62,7 +62,7 @@ branches with the old one, so this costs O(log R) per order and not a copy (R = 
 
 ## What OCaml makes impossible that TypeScript only checks
 
-| | TypeScript | OCaml |
+| Mistake | TypeScript | OCaml |
 |---|---|---|
 | A price used as a quantity, or a number nobody checked | brands on numbers; a cast (`as Price`) gets around them, and the books use casts after calculations | three abstract types: outside `types.ml` only `of_int` and `of_int_exn` make one, and both check it |
 | A resting order with 0 lots | whoever subtracts must remember to remove the order; an invariant checks it after every generated command | `Qty.sub` returns `None` when nothing is left, so every caller has to say what happens then. A quantity of 0 does not exist |
@@ -83,20 +83,20 @@ engine with the reference book. All three must print the same lines (`src/replay
 every event, the state hash after every event, the whole state at the end, and how many bytes of the log were
 valid.
 
-- **The sample log**: also all checkpoints in `examples/sample.checkpoints.ndjson` must come out.
+- **The sample log**: all checkpoints in `examples/sample.checkpoints.ndjson` must come out as well.
 - **Random logs** (`src/sim/logText.ts`): one seed gives one log with every type of command, risk limits and whole
   auctions; with small numbers, or with prices and quantities close to 2^53; with records of version 1, 2 and 3;
   some spelled in an unusual way (`1.0`, `10e-1`, `"\u0042uy"`, other field order).
 - **Another mix** (`src/sim/marketMix.ts`, D71): limits that are lowered in the middle, few or many traders, narrow and wide books.
 - **Orders that are changed while they are filled** (`src/sim/amendMix.ts`, D87): large orders, many small ones that trade with them, and amends of both kinds.
-  And one order that has filled more than there are numbers for.
+  There is also one order that has filled more than a number can hold.
 - **Halts and mass cancels** (`src/sim/haltMix.ts`, D88): in every phase, a halt often just when the auction would close, and commands of all kinds in between.
-- **Disabled traders** (the same with `disables`, D92): the same markets, in which the operator puts traders out and lets them in again.
+- **Disabled traders** (the same with `disables`, D92): the same markets, in which the operator disables traders and enables them again.
 - **Damage**: half of the random logs are cut off, have a flipped bit, a wrong value, a field that is written
   twice, or records that are missing, repeated or swapped. Both engines must stop at the same byte.
 
-For a difference it prints the first line that is not the same and a short list of commands that still shows it,
-found by dropping commands as long as the engines disagree.
+If there is a difference, it prints the first line that is not the same, and a short list of commands that still shows it.
+It finds that list by dropping commands for as long as the engines disagree.
 
 **JSON**: `log/json.ml` is written by hand, although there is a well-known library (yojson). The library also reads
 comments, `NaN` and field names without quotes, and it refuses some numbers that JavaScript accepts, so the two
@@ -108,14 +108,14 @@ engines would have stopped at different records of a damaged log.
   2^53 - 1, where JavaScript numbers are rounded, and the pairing of orders counted down from that total.
 - **B9**: for reference prices above about 4.5 * 10^13 the price band could be off by one tick, for the same reason.
 
-Both are fixed, see [BUG_DIARY.md](../BUG_DIARY.md). One difference is left on purpose: a **total** above 2^53 - 1
+Both are fixed; see [BUG_DIARY.md](../BUG_DIARY.md). One difference is left on purpose: a **total** above 2^53 - 1
 (the volume that an auction reports) is rounded in TypeScript and exact in OCaml, whose whole numbers go up to
-2^62 - 1. Prices and trades are the same there, too (B28). The random logs stay below that limit.
+2^62 - 1. Prices and trades are the same there too (B28). The random logs stay below that limit.
 
 ## Tests
 
 - `ocaml/test/*_stories.ml` are the TypeScript stories as expect tests: the text after `[%expect` is what the test
-  prints. `test/ocaml.test.ts` (part of `npm test`, needs no OCaml) checks that every story exists in both
+  prints. `test/ocaml.test.ts` (part of `npm test`; it needs no OCaml) checks that every story exists in both
   languages with the same commands and the same text.
 - The other files in `ocaml/test` cover the log reader, the phase table, the random numbers and the price band.
 - `npm run ocaml:mutants` makes one small change at a time in a copy of the engine and runs the random logs and the

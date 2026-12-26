@@ -569,7 +569,7 @@ These five files were tested with changes in every line. The other files of the 
 at a time, among them every fix from B31 to B36.
 
 What was found and is covered now:
-- the limit for all connections together could be left out: in the test one client had them all, and his own limit was reached first;
+- the limit for all connections together could be left out: in the test one client had them all, and its own limit was reached first;
 - a claim that was in the file already did not have to be written again when the name got a new owner. After a restart the old token would have been good;
 - the counters did not have to forget anybody, so new clients would have shared one budget for ever;
 - a place in the line for long answers could end before the answer was packed. No test failed, but a measurement did not fit. Now one does.
@@ -667,7 +667,7 @@ Remaining, **equivalent**, unreachable or only about time:
 | `journal.ts` | the end of the patterns; how close to the limit a write may be | what is read ends there; the limit has room for both |
 | `journal.ts` | truncate although nothing is cut off | a file gets the length that it has |
 | `link.ts` | the texts of refusals, the content type, a timer that does nothing any more | for people; nobody reads it; time |
-| `link.ts` | an unknown sender, another method than POST | the handshake has refused him already; nobody sends that |
+| `link.ts` | an unknown sender, another method than POST | the handshake has refused it already; nobody sends that |
 | `leaderDesk.ts` | what is forgotten when a machine does not lead any more | it is forgotten again before it takes the first command of its next term |
 | `runner.ts` | what it says for the operator's log | for people |
 | `runner.ts` | wait a little longer or shorter, ask once more, forget a timer that does nothing any more | time, or one more question |
@@ -707,7 +707,7 @@ the tests that belong to it. The OCaml side: `npm run ocaml:mutants`, whose logs
 - the text of the new answers was wrong (`src/replay/canonical.ts`): only `npm run ocaml:diff` compared it, as for D87;
 - recovery had to begin once more, because the newest snapshot belonged to another log, and then did not remember what it had answered to a mass cancel;
 - a record of a phase change had a field too many. That was so before D88 as well: only the comparison with OCaml read such records;
-- the leader of three machines kept the operator's name for good, as if he had sent an order;
+- the leader of three machines kept the operator's name for good, as if the operator had sent an order;
 - the ref of a cancel belonged to the operator, if another program has written the record in its own way. That line is older, too;
 - whoever has no place left for the state of the market did not hear why. Older as well.
 
@@ -757,20 +757,20 @@ pseudonym after a restart, or that a limit from an old log could bring a name ba
 Remaining, **equivalent**:
 | Where | Mutant | Why |
 |---|---|---|
-| `market.ts` | whether a trader's line is in the file is looked up under his pseudonym | then `keep` is asked every time, and it knows by itself that the line is there |
-| `leaderDesk.ts` | the new token is made for the name that the operator has sent | it is the same trader: names and pseudonyms both lead to him |
+| `market.ts` | whether a trader's line is in the file is looked up under the pseudonym | then `keep` is asked every time, and it knows by itself that the line is there |
+| `leaderDesk.ts` | the new token is made for the name that the operator has sent | it is the same trader: names and pseudonyms both lead there |
 
-## One command puts a trader out (D92)
+## One command disables a trader (D92)
 
 Planted by hand in the engine, the state hash, the three forms of a saved state, the log reader, `market.ts`, `answers.ts`, `sender.ts` and the two programs that print the state, one at a time: every one of them was noticed. In OCaml the same
 stories have the same text, and a mix of random markets with disabled traders is compared between the two engines byte for byte.
 
-## Alive, ready, and numbers for whoever watches (D93)
+## Health checks and metrics (D93)
 
 Planted by hand in `metrics.ts`, `watch.ts`, `http.ts`, `market.ts`, `runner.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that a refused mass cancel or the fsync of a directory was not counted, that the
 lateness was not measured anew after each question, or that a leader called itself ready before it was. There are tests for these now, and every mistake is noticed.
 
-## Whoever is gone can have his orders cancelled (D94)
+## Cancel on disconnect (D94)
 
 Planted by hand in `absent.ts`, `names.ts`, `market.ts`, `http.ts`, `leaderDesk.ts`, `runner.ts`, `serve.ts` and `away.ts`, one at a time, with the tests of the timer, the names, the runner, the page and the real program. At first
 nobody noticed that a timer that is turned on again went on from the old time, that a leader that had lost the others went on counting, that the others told the leader things in the wrong order, that a trader with only sell
@@ -779,16 +779,16 @@ orders was left out, or that the real program heard nobody. There are tests for 
 ## A name can have a password (D95)
 
 Planted by hand in `passwords.ts`, `names.ts`, `market.ts`, `http.ts`, `desk.ts`, `leaderDesk.ts`, `runner.ts`, `config.ts`, `serve.ts` and `membership.ts`, one at a time, with the tests of the passwords, the names, the page's tokens, the
-settings, the runner and the real program. At first nobody noticed that three of the rules for easy passwords did nothing that another one did not do in the examples, that somebody with a password could lose his place when all names
+settings, the runner and the real program. At first nobody noticed that three of the rules for easy passwords did nothing that another one did not do in the examples, that somebody with a password could lose their place when all names
 were taken, that the operator could have set a password for somebody else at another machine, that a new account did not count as a new name, or that a try was used up when the line was full. There are tests for these now, and every
 mistake is noticed.
 
-## What everybody may see (D96)
+## Public market data (D96)
 
 Planted by hand in `publicData.ts`, `http.ts`, `orderBook.ts`, `config.ts` and `serve.ts`, one at a time. At first nobody noticed that an answer that somebody had already got went on changing, that every event ordered a look of its own, that a
 new process could have the numbers of the old one, or that a place was not given back after a wait without news. There are tests for these now, and every mistake is noticed.
 
-## A chain over the log (D97)
+## A hash chain over the log (D97)
 
 Planted by hand in `chain.ts`, `recovery.ts`, `durableExchange.ts`, `eventLog.ts`, `market.ts`, `serve.ts` and the program `chain`, one at a time, with the tests of the chain, the programs, the market and the simulation. At first nobody noticed that a
 new line went into one that a power cut had cut short, that the name of the new file was not on the disk yet, that a closed market with the policy `none` had a head for events that were not on the disk, or that an old "closed" could
