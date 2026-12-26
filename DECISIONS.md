@@ -436,7 +436,7 @@ snapshots and engine state hashes against the sorted array; new invariant V15 (t
 level is the first one walked and its size counts every level). The ladder is not used by the
 replay/simulate/web paths; it exists to be measured and compared.
 
-## D46 - Benchmark: seeded workload, warm-up, per-command HDR histogram, no published numbers
+## D46 - Benchmark: seeded workload, warm-up, per-command HDR histogram, no numbers in the README
 `npm run bench` (`src/cli/bench.ts`) times `OrderBook.apply` per command with
 `process.hrtime.bigint()` into `hdr-histogram-js` (a dev dependency, imported only by the
 bench CLI, never by the core or the web app). The workload (`src/bench/workload.ts`) is seeded
@@ -445,7 +445,7 @@ shaped by `--cancel-ratio` and `--cross-ratio`. Each run starts from the same pr
 `--warmup` runs are discarded; output is p50/p99/max per run and over all runs, with CPU model,
 core count, OS and Node version. Only the book is measured (no sequencer, log, feed or risk).
 No numbers go into the README: they depend on the machine, so docs/development.md explains how to
-measure instead. A test checks the workload is reproducible and gives identical outputs on the
+measure, and has one laptop's figures with the conditions they were taken under. A test checks the workload is reproducible and gives identical outputs on the
 sorted array, the ladder and the reference book.
 
 ## D47 - The web app uses every engine feature through the same commands

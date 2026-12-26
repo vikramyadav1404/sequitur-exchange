@@ -6,7 +6,7 @@
 [![Node.js 24 or newer](https://img.shields.io/badge/node-24%20or%20newer-339933)](package.json)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**[Live demo](https://vikramyadav1404.github.io/sequitur-exchange/)** · **[How I tested it](docs/writeup.md)** · **[Architecture](docs/architecture.md)** · **[All documentation](docs/README.md)**
+**[Live demo](https://vikramyadav1404.github.io/sequitur-exchange/)** · **[How it is tested](docs/writeup.md)** · **[Architecture](docs/architecture.md)** · **[All documentation](docs/README.md)**
 
 Sequitur is a small exchange written in TypeScript and built to be checked, not trusted. Every command is written to an
 append-only log before it runs, so the same log always rebuilds the same market, hash for hash. That log is what brings the
@@ -213,7 +213,7 @@ audited it.
 
 - One symbol, with static risk limits: no margin and no credit.
 - A person, not the system, decides on failover and trading halts.
-- No performance numbers are published, because they depend on the machine. `npm run bench` measures yours.
+- Speed depends on the machine. [One laptop's numbers](docs/development.md#one-measurement) and how to measure your own.
 
 [All known limits](docs/limitations.md). Possible next steps: a long test across regions, automatic halts when prices jump, and
 more days of real market data.
