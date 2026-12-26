@@ -90,6 +90,12 @@ export class DurableExchange {
     });
   }
 
+  /** Whatever `work` submits is one write with one fsync at its end, if the policy is "group" (D98). Nobody may hear of it before this returns. */
+  submitTogether(work: () => void): void {
+    if (this.opts.durability.kind === "group") this.takeAll(work);
+    else work();
+  }
+
   /** The event is in the log now. */
   private follow(event: SequencedEvent): { event: SequencedEvent; outputs: Output[] } {
     const r = stepInPlace(this.state, event);
