@@ -626,6 +626,13 @@ Checked by TLC in every reachable state of its model, within the bounds (`npm ru
 | N31 | The refs and the rule about "too fast" are needed for that: without them the same test finds double orders and wrong refusals (D60) | `test/server/sender.test.ts` > "if too fast were a final answer, some orders that were called refused would be in the log" |
 | N32 | Without a definite answer a command is sent again after a pause, but not after ten seconds (D60) | `test/server/sender.test.ts` > "sends again after 0.5, 1, 2 and 4 seconds, and gives up after 10" |
 | N33 | Only what the server says about the command itself is a definite answer (D60) | `test/server/sender.test.ts` > "everything else says nothing: a server that can't go on, a page from somewhere in between, an empty answer" |
+| N148 | Orders that wait together are one write and one fsync, and everybody gets his own answer (D98) | `test/server/group.test.ts` > "orders that wait together are one write and one fsync, and everybody gets his own answer" |
+| N149 | The market and its log are the same with and without a shared fsync (D98) | `test/server/group.test.ts` > "the market and its log are the same with both" |
+| N150 | Nobody hears of an order before it is on the disk, also with a shared fsync (D98) | `test/server/group.test.ts` > "nobody hears of an order before it is on the disk: not its sender, and nobody who waits for news" |
+| N151 | If a shared fsync fails, no order of the group is confirmed, and the market stops (D39, D98) | `test/server/group.test.ts` > "if the fsync fails, nobody gets a yes, nobody is told, and the market stops" |
+| N152 | After a power cut in a group, everything that was confirmed is there (D98) | `test/server/group.test.ts` > "a power cut after any number of bytes of a group: what was confirmed is there, and the market opens by itself" |
+| N153 | A hole in a group is taken for damage: the operator decides, and nothing that was confirmed is lost (D63, D98) | `test/server/group.test.ts` > "if a power cut leaves a hole in a group, the start asks the operator, and nothing that was confirmed is lost" |
+| N154 | An order never gets into the log after its trader took back the token that it came with, also with a shared fsync (D98) | `test/server/group.test.ts` > "an order that came before its trader took all tokens back is written before that, and never after it" |
 
 ## Three machines at work (D83 to D86)
 
