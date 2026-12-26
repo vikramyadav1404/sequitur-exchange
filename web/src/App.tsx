@@ -125,9 +125,9 @@ export function App() {
   useEffect(() => void findServer().then(setServer), []);
   const shared = server === undefined ? undefined : server !== false;
 
-  // Another view begins at its top, and not where the last one was scrolled to.
+  // Another view begins at its top, and not where the last one was scrolled to. The sign-in page is left alone: there the browser goes to the name field.
   useLayoutEffect(() => {
-    window.scrollTo(0, 0);
+    if (trader !== undefined) window.scrollTo(0, 0);
   }, [trader, tab]);
 
   const enter = (name: string | undefined, why?: string) => {
