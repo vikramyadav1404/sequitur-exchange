@@ -19,6 +19,11 @@ What Sequitur does not do, what it promises only under a condition, and what has
   purpose (D43).
 - The auction is modelled on HKEX's closing auction session, but it is not an exact copy: the operator gives the reference price, and the
   random close counts events instead of time, because the engine has no clock.
+- **The random close can be predicted.** Its seed is written to the log when that part of the auction begins, and every trader can read the log.
+  So a trader can work out at which event the auction will close (D42). To prevent that, the server would have to choose the moment in secret
+  and log only the close itself, when it happens.
+- An amended order does not keep the self-match mode that it was sent with. If the amendment makes it trade, the default applies: the trader's
+  resting order is cancelled (D29, D30).
 - Every price, quantity and position is exact up to 2^53 - 1, and so is every trade. An order that would take a trader beyond that is
   refused. Only totals over several traders can be larger: a price level in the feed, or the volume that an auction reports. Those are then
   rounded, because JavaScript numbers are doubles (D54, D74).
@@ -75,8 +80,9 @@ What Sequitur does not do, what it promises only under a condition, and what has
   inside its band but needs memory for the whole band. A mass cancel takes all of its levels out together (D89).
 - The pure `step` copies the whole book for every event. The live path uses `stepInPlace` instead.
 - The L2 and L3 feeds compare the whole book before and after each event.
-- No performance numbers are published, because they would describe one computer. [Benchmarks](development.md#benchmarks) explains how to
-  measure your own.
+- On a single machine every order waits for its own `fsync`, and the server does nothing else meanwhile. On a disk where that takes
+  milliseconds, it sets the limit ([one measurement](development.md#one-measurement)). Several orders could share one `fsync` (group commit);
+  that is not built.
 
 (L is the number of price levels on one side, R the number of resting orders, U the number of order ids accepted so far.)
 

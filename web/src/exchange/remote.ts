@@ -17,6 +17,7 @@ import { bodyOf } from "./stop.js";
 export type Accounts = StatusReply["accounts"];
 /** Is there a server behind this page? On a static site such as GitHub Pages there is none. */
 export async function findServer(): Promise<Accounts | false> {
+  if (import.meta.env.MODE === "production") return false; // `npm run build` is for a static site; the page of a server is built with --mode single
   try {
     const res = await fetch("api/status", { signal: AbortSignal.timeout(4_000) });
     const status = (await res.json()) as Partial<StatusReply>;

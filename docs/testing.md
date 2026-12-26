@@ -1,7 +1,7 @@
 # Testing
 
 How each part of Sequitur is checked, and how to run the checks. For the ideas behind them, and the bugs they found, read
-[How I tested a matching engine](writeup.md).
+[How the matching engine is tested](writeup.md).
 
 [SPEC.md](../SPEC.md) lists every rule and invariant with the test that checks it (`file` > "test name"). `test/spec.test.ts` fails if a
 row points at a file or a test that does not exist, or if an invariant in `test/support/invariants.ts` is missing from SPEC.md.

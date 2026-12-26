@@ -171,7 +171,8 @@ Modelled on HKEX's closing auction session (D42, D43). The phase state is
   the book may be crossed until the uncross.
 - **NoCancel and RandomClose.** No cancels or amends. New limits are accepted only between the lowest ask and the highest bid that were recorded
   when Input ended.
-- **Random close.** `closeAt = changeSeq + 1 + (mulberry32(seed) mod window)`. The seed is in the log, so a replay closes at the same event.
+- **Random close.** `closeAt = changeSeq + 1 + (mulberry32(seed) mod window)`. The seed is in the log, so a replay closes at the same event, and
+  whoever reads the log can work out that event in advance ([limitations](limitations.md#matching-and-the-auction)).
 - **Uncross** (`src/auction/uncross.ts`). The candidates are every limit price plus the reference price. The rule picks the maximum volume, then
   the minimum |surplus|, then market pressure, then the price closest to the reference. At-auction orders fill first, then limits by price and
   FIFO. Every fill is at the one price, and unfilled at-auction orders are cancelled.

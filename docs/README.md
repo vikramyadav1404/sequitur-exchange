@@ -1,6 +1,6 @@
 # Documentation
 
-New here? Read [How I tested a matching engine](writeup.md) first. It explains the ideas behind the project and the bugs they
+New here? Read [How the matching engine is tested](writeup.md) first. It explains the ideas behind the project and the bugs they
 found, and it needs no background.
 
 ## Understand the system
