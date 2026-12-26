@@ -1,8 +1,10 @@
 # Three machines: how the market would survive a fire
 
-This is a design, and it is not built. What is built came from it, and is another one in two points: [cluster.md](cluster.md), D83 and D84. With one machine the market
-is gone if the disk of that machine dies. What exists is a model of the design (`src/machines`, D61): a program that tries every order in which things can
-happen, within bounds. All rules and stories below come from it.
+This is a design, and it is not built. The cluster that was built later came from it, and differs from it in two points: [cluster.md](cluster.md), D83 and D84.
+The text below is as it was written at that time, so "today" means the code before that cluster existed.
+
+The design answers one question: with one machine, the market is gone if the disk of that machine dies, so how could three machines keep it? There is a model of it
+(`src/machines`, D61): a program that tries every order in which things can happen, within bounds. All rules and stories below come from that model.
 
 1. [What it promises, and what it does not](#1-what-it-promises-and-what-it-does-not)
 2. [The big picture](#2-the-big-picture)
@@ -84,7 +86,7 @@ they show nothing about a machine that burns.
 6. Now the main applies the order to its engine, answers the trader, and shows the line to everybody who follows the log.
 
 Why two disks are enough: whoever changes the main asks two machines. Of three machines, any two pairs have one in common. So
-one of the two that he asks has the line. The rules in section 5 make sure that this is true at every moment, and that the
+one of the two that are asked has the line. The rules in section 5 make sure that this is true at every moment, and that the
 operator chooses the right one of the two.
 
 ## 4. The details
@@ -128,7 +130,7 @@ A web page uses the same call but keeps nothing on a disk. So only calls with th
 
 ### The calls of the operator
 
-He has a small program that sends these calls and shows the answers. It decides nothing.
+The operator has a small program that sends these calls and shows the answers. It decides nothing.
 
 - **`lock P`**: from now on take nothing from periods before P. The machine writes P to its disk, stops being the main if it
   was, and answers with its id, the number of its lines, and the period of the last one.
@@ -137,11 +139,11 @@ He has a small program that sends these calls and shows the answers. It decides 
 - **`new market`**: only for the very first start, see below.
 
 A change of the main is: `lock P` to one machine, `lock P` to a second one, `who are you` to the first one, and `begin P` to
-the one of them whose last line is from the newer period. If that is equal, to the one with more lines, and if that is
-equal, too, to any of the two.
+the one of them whose last line is from the newer period. If that is equal, to the one with more lines. If that is
+equal too, to either of the two.
 
 The machines ask each other `who are you` as well. A machine without a main does it from time to time, until one of the others
-is the main of a period that is not older than its own. A main to which no helper comes any more does it, too; so an old main
+is the main of a period that is not older than its own. A main to which no helper comes any more does it too, so an old main
 finds out that it is old. An empty machine asks both others and copies from the main of the newest period.
 
 All these calls, and the ones of the helpers, need a secret, as the operator's link does today. Without it anybody could stop
@@ -422,54 +424,54 @@ confirmed lines does not find it.
 Three things that are always true:
 
 - **A new number for every change**, higher than all that any machine names. Numbers cost nothing.
-- **Whatever he does with these calls, in whatever order, no confirmed order gets lost**, as long as he keeps to the rules
-  above. If he is not sure how far he got, he starts over with a higher number.
+- **Whatever you do with these calls, in whatever order, no confirmed order gets lost**, as long as you keep to the rules
+  above. If you are not sure how far you got, start over with a higher number.
 - **It is done when the new main says that its first line is confirmed.** Before that, nothing is.
 
 ### The main does not answer
 
-- **He sees**: no answer from the main. The web pages say that the connection is lost, and orders are "not confirmed".
-- **He does**: `lock P` to both helpers, `who are you` to the first one, `begin P` to the better one. He does not have to know
+- **What you see**: no answer from the main. The web pages say that the connection is lost, and orders are "not confirmed".
+- **What you do**: `lock P` to both helpers, `who are you` to the first one, `begin P` to the better one. You do not have to know
   whether the old main is dead, slow or cut off. If it is alive, it can't confirm anything any more, because both others
   refuse it.
-- **If he does nothing**: the market stands still, and nothing is lost.
+- **If you do nothing**: the market stands still, and nothing is lost.
 
-If he only wants to stop the main for an hour, the calls are the same, and one of the two machines can be the main itself.
+If you only want to stop the main for an hour, the calls are the same, and one of the two machines can be the main itself.
 
 ### A machine has burned
 
-- **It was the main**: first the change of the main, as above. A new machine can join only if there is a main.
+- **It was the main**: change the main first, as above. A new machine can join only if there is a main.
 - **It was a helper**: no change is needed.
-- **He does**: he puts an empty machine in its place. It asks the two others, copies everything by itself, and waits
+- **What you do**: put an empty machine in its place. It asks the two others, copies everything by itself, and waits
   if one of them does not answer.
 - **It is done** when the new machine has as many lines as the main.
-- **If he does nothing**: the market goes on, but until a new machine has everything, a second fire can take confirmed orders
+- **If you do nothing**: the market goes on, but until a new machine has everything, a second fire can take confirmed orders
   with it.
 
 ### The network is cut
 
-- **The main can't reach the helpers**: for the traders that is the same as a dead main, and he changes the main.
+- **The main can't reach the helpers**: for the traders that is the same as a dead main, so change the main.
 - **One helper is cut off**: nothing to do. When it is back, it copies what it does not have.
-- **He himself reaches only one machine**: then there is nothing that he can do. A change needs two.
+- **You can reach only one machine yourself**: then there is nothing that you can do. A change needs two.
 - **When the network is back**, an old main finds out that there is a newer period, drops what the new main does not have, and
   copies the rest. Nobody has to help it.
 
 ### `begin` gets no answer
 
-- **He does**: the same call again, to the same machine, with the same number. If it stays silent, he starts over with a
-  higher number. Never `begin` with this number to the other machine (rule `one`).
+- **What you do**: the same call again, to the same machine, with the same number. If it stays silent, start over with a
+  higher number. Never send `begin` with this number to the other machine (rule `one`).
 
-### His own computer dies in the middle
+### Your own computer dies in the middle
 
-- **He sees**: machines that are locked for a number, and maybe no main.
-- **He does**: starts over from another computer, with a higher number. He never goes on with a change that he only remembers.
-- **If he does nothing**: once two machines are locked, nothing is confirmed until the change is done.
+- **What you see**: machines that are locked for a number, and maybe no main.
+- **What you do**: start over from another computer, with a higher number. Never go on with a change that you only remember.
+- **If you do nothing**: once two machines are locked, nothing is confirmed until the change is done.
 
 ### Two operators at once
 
-- **He sees**: a machine refuses `lock` and names a period that he does not know.
-- **He does**: he stops and calls the other one. One of them starts over with a higher number.
-- **If both go on**: no confirmed order is lost, but they can keep interrupting each other, and meanwhile the market stands
+- **What you see**: a machine refuses `lock` and names a period that you do not know.
+- **What you do**: stop and call the other operator. One of you starts over with a higher number.
+- **If both go on**: no confirmed order is lost, but you can keep interrupting each other, and meanwhile the market stands
   still.
 
 ### Never do this
@@ -511,7 +513,7 @@ Not built either, and not measured.
   PostgreSQL's streaming replication works like this by default, and
   [its documentation](https://www.postgresql.org/docs/18/warm-standby.html) says what can be lost and how a commit can wait for
   a standby.
-- **A person changes the main** in other systems, too: PostgreSQL does not notice by itself that its main server has failed,
+- **A person changes the main** in other systems too: PostgreSQL does not notice by itself that its main server has failed,
   and has [a command](https://www.postgresql.org/docs/17/warm-standby-failover.html) that makes a standby the new one.
 - **A ready-made library**, for example [the Raft library of etcd](https://github.com/etcd-io/raft). It has the algorithm and
   leaves the network and the disk to its users. A market that people depend on should use something that many others use, and
@@ -532,7 +534,7 @@ To try and to measure:
   the three promises checked after every step. The model checks the rules, not the code;
 - three real machines: pull the plug, cut the network, take a disk away;
 - how long an order waits for the second disk, and how long the market stands still in a change of the main;
-- the guide above, by somebody who has not written it.
+- the guide above, followed by somebody who did not write it.
 
-This list belongs to the design. What has been tried since then, with the program that was built in the end, also on three separate virtual machines, and what
-has not: [cluster.md](cluster.md#how-it-was-tried).
+This list belongs to the design. [cluster.md](cluster.md#how-it-was-tried) says what has been tried since then with the program that was built in the end, including a run on
+three separate virtual machines, and what has not.

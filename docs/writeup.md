@@ -14,7 +14,7 @@ that came first. Then the questions start.
 
 - An order is changed. Does it keep its place in the queue? [With a smaller quantity it does](../test/stories/amendStp.stories.test.ts "A1. qty decrease at the same price keeps the queue place"), [with a
   bigger one it goes to the back](../test/stories/amendStp.stories.test.ts "A2. qty increase loses priority: the order moves to the tail of its level").
-- An order for 10 is changed to 8, and 5 of it fill while the change is on its way. How many are left? [Three](../test/stories/amendWhole.stories.test.ts "W1. the fill comes first: of 8 lots in all, 5 are filled, so 3 are left"), because
+- An order for 10 is changed to 8, and 5 of its lots fill while the change is on its way. How many are left? [Three](../test/stories/amendWhole.stories.test.ts "W1. the fill comes first: of 8 lots in all, 5 are filled, so 3 are left"), because
   8 is the whole order. My first answer was eight, and all my tests agreed with it ([bug 46](../BUG_DIARY.md#b46---real-lots-that-were-filled-while-an-amend-was-on-its-way-were-traded-a-second-time)).
 - A trader's new order would trade with an older order of the same trader. There are [four answers](../DECISIONS.md#d30---self-match-prevention-stp), and the
   order says which one it wants.
@@ -41,7 +41,7 @@ reference book](../src/reference/referenceBook.ts) keeps all orders in one array
 simple that I can read it and believe it. It must never be optimised.
 
 Both get the same generated commands, and [after every single command their outputs and their whole books
-must be the same](../test/book/book.prop.test.ts "gives identical outputs and snapshots after every command"). If they differ, fast-check drops commands as long as the difference stays. I tried this
+must be the same](../test/book/book.prop.test.ts "gives identical outputs and snapshots after every command"). If they differ, fast-check removes commands for as long as the difference remains. I tried this
 with bugs that I planted on purpose. When orders at exactly the same price no longer traded (`<` instead of `<=`),
 [the report was two commands long](../BUG_DIARY.md#p-c---planted-crossing-check-uses--instead-of--and--instead-of-): one order to buy, one to sell. That is something you can debug on paper.
 
@@ -64,10 +64,10 @@ tests never saw more than about ten commands ([T1 in the bug diary](../BUG_DIARY
 how long the lists get](../test/gen/commands.test.ts "really make long sequences, not only short ones").
 
 **A reference shares more than you think.** My two books share the types, the engine around them, the log
-reader and JavaScript's numbers. A mistake in one of those is in both. So the engine exists [a second time
+reader and JavaScript's numbers. A mistake in one of those affects both. So the engine exists [a second time
 in OCaml](ocaml.md), where only the rules are the same. `npm run ocaml:diff` sends random logs through both engines
 and compares every output and every state hash, byte for byte. The first long runs agreed. With very large
-quantities they did not: a total above 2^53 is rounded in JavaScript, and [the auction crashed on four valid
+quantities they did not. A total above 2^53 is rounded in JavaScript, and [the auction crashed on four valid
 orders](../BUG_DIARY.md#b8---real-an-auction-with-very-large-orders-crashed-the-engine). Both TypeScript books would have agreed on that forever.
 
 ## Rules that can't rot
@@ -81,7 +81,7 @@ All rules are in one table, [SPEC.md](../SPEC.md). Each row is one rule and the 
 [Another test reads the table](../test/spec.test.ts "every rule links to an existing test file and test name") and fails if a row names a test that is gone, or if [an invariant is missing
 from it](../test/spec.test.ts "lists every invariant from test/support/invariants.ts"). Without that, such a table is wrong after a few weeks.
 
-What the table can't tell is whether a test is any good.
+What the table can't show is whether a test is any good.
 
 ## Testing the tests
 
@@ -104,8 +104,8 @@ can't happen. [The notes](mutation-notes.md) say for each one why it can stay.
 
 ## Crash recovery
 
-The exchange can be stopped at any moment, also by a power cut, and must come back with the right state.
-[How that works](../README.md#how-recovery-works) in short: every event goes to the log before it is applied, every log record has a
+The exchange can be stopped at any moment, even by a power cut, and must come back with the right state.
+[How that works](crash-recovery.md#how-recovery-works), in short: every event goes to the log before it is applied, every log record has a
 checksum, and from time to time the whole state is written to a snapshot file. After a restart, recovery
 cuts off a last write that was not finished, takes the newest snapshot that fits the log, and replays the rest.
 
@@ -128,13 +128,13 @@ flowchart TD
   E --> F["recovery loads the state of events<br/>that are not in the log any more"]
 ```
 
-The hash shows that a file has not changed. It does not show that the file belongs to this history. Now a
-snapshot that is ahead of the log is [renamed at once and never used again](../test/storage/durability.test.ts "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it").
+The hash shows that a file has not changed. It does not show that the file belongs to this history. So when
+the log is cut, a snapshot that is ahead of it is now [renamed at once and never used again](../test/storage/durability.test.ts "a snapshot beyond a cut log is set aside for good, so it can't come back when the log has grown past it").
 
-The story has a worse mistake in it, and for a long time I did not see it, because every check was green. Look at the second box
-again: one record is damaged, and then events 7 to 10 are gone as well, although nothing was wrong with them. That was
+There is a worse mistake in this story, and for a long time I did not see it, because every check was green. Look at the second and third
+box again: one record is damaged, and then events 7 to 10 are gone as well, although nothing was wrong with them. That was
 [bug 14](../BUG_DIARY.md#b14---real-one-damaged-record-deleted-every-good-record-behind-it). The simulator and the model both
-had a rule that a damaged record excuses all the records after it. I had written that rule by looking at what the code does. Now
+had a rule that a damaged record excuses the loss of all records after it. I had written that rule by looking at what the code does. Now
 [one flipped bit never costs an event](../test/storage/damage.test.ts "one flipped bit, whichever it is, never costs an event without the operator's word")
 unless somebody decides so: the exchange refuses such a log, changes nothing, and says what is still good.
 
@@ -144,12 +144,12 @@ checker tries every order in which steps and faults can happen. A model that pas
 can't fail, so there is a version for every important step where that step is left out, and [each of them
 must break one named promise](../test/tla.test.ts "every step that can be left out breaks an invariant of the model and has a test of the real code"). Without the renaming, the checker prints the story above, step by step.
 
-What none of this covers: a disk that says "written" and has not written. That is in the [known
-limitations](../README.md#known-limitations).
+What none of this covers is a disk that says "written" and has not written. That is one of the
+[limitations](limitations.md).
 
 ## The closing auction
 
-At the end of the day orders are collected without trading, and then all trade at one price. It is [the
+At the end of the day, orders are collected without trading, and then they all trade at one price. It is [the
 price with the most volume](../test/auction/uncross.test.ts "U1. maximum executable volume wins"), and if several prices have the same volume there are [three more rules](../DECISIONS.md#d43---the-uncross-one-price-maximum-volume-fixed-tie-breaks) to pick
 one. Ties are where two versions of an auction usually differ, so every rule has a small example, and [a
 brute-force version](../src/reference/referenceAuction.ts) that counts every order at every price [has to agree on random orders](../test/auction/uncross.test.ts "the real uncross equals the brute-force reference (differential)").
@@ -163,11 +163,11 @@ the log. A replay therefore [closes at the same event](../test/auction/rules.tes
 
 ## A button that stops the market
 
-An operator can [halt the market](halt.md) in any phase. Nothing trades then, not even [an auction whose random close is due](../test/stories/halt.stories.test.ts "H6. a random close that is due waits for the end of the halt, and the first event after it comes too late for the auction"), and he can cancel
+An operator can [halt the market](halt.md) in any phase. Nothing trades then, not even [an auction whose random close is due](../test/stories/halt.stories.test.ts "H6. a random close that is due waits for the end of the halt, and the first event after it comes too late for the auction"). The operator can also cancel
 all orders of one trader or of everybody in one event, so that [a crash leaves all of them or none](../test/server/halt.test.ts "a crash while a mass cancel is written, after any number of bytes: all of the orders are gone or none, and asking again settles it"). A small market has only a few thousand
 states, so [every command is tried in every one of them](../test/engine/haltWorld.test.ts "in a halted market nothing trades and nothing is taken or changed, whatever comes; and what is refused changes nothing").
 
-All of that was right, and the button still did not work. I let a program send orders without a pause, which is when one needs it, and the server refused the halt. Its own limits,
+All of that was right, and the button still did not work. I let a program send orders without a pause, which is exactly when an operator needs the button, and the server refused the halt. Its own limits,
 [the one for all traders](../BUG_DIARY.md#b47---real-one-program-that-sends-without-a-pause-kept-everybody-else-out-also-the-operator) and [the one for an address](../BUG_DIARY.md#b49---real-a-program-at-the-operators-own-address-kept-him-from-stopping-it), kept the operator out
 together with the program. No test of the engine could have shown that.
 
@@ -181,10 +181,10 @@ row.
 It had passed [all tests with generated files](../test/adapters/lobster.prop.test.ts "a file with little depth that starts in the middle of a run matches on every row"). The first real file stopped it in the first hour of trading: a few
 timestamps had [more digits than the format allows](../BUG_DIARY.md#b10---real-the-lobster-reader-refused-times-with-more-than-9-decimals). My generated files never did, because I had written them from the same
 description of the format as the reader. With that fixed, the book is right after every row of the day.
-[How to run it](../README.md#real-market-data) with the free sample is in the README.
+[The guide](market-data.md) says how to run it with the free sample.
 
 The file also says which order every trade filled, so I can ask whether my engine would have picked the same one.
-Nearly always it would. Where it would not, [the file does not show enough to say why](../DECISIONS.md#d56---the-first-real-lobster-file-what-it-changed-extends-d52-d53). I did not change the engine to
+It nearly always would. Where it would not, [the file does not show enough to say why](../DECISIONS.md#d56---the-first-real-lobster-file-what-it-changed-extends-d52-d53). I did not change the engine to
 fit.
 
 ## What I would do next
@@ -193,8 +193,9 @@ fit.
   not have.
 - **A disk that lies.** The simulated disk can lose data and flip bits, but it never claims a write that did
   not happen.
-- **A second machine** that follows the log and takes over. The engine is ready for it, because the log is
-  all it needs. The hard part is to agree on what is in the log.
+- **A longer run on three machines.** The market can run on [three machines](cluster.md) now. On separate ones it has run only
+  [once, for minutes and in one region](cluster.md#on-three-separate-virtual-machines).
+- **Another pair of eyes.** Nobody else has reviewed the replication or the security of the server.
 
 ## What I take from it
 
@@ -202,6 +203,6 @@ Most of the bugs were not in the matching. They were in what I had taken for gra
 long, that two books are two opinions, that a right hash means the right file, that a number is a number, that a file
 looks like its description.
 
-No single method found all of them. One came from mutation testing, one from a new invariant, five from the
-simulator, two from the second language and one from the first real file. [The diary](../BUG_DIARY.md) has each of them with a small
-example.
+No single method found all of them. Mutation testing, a new invariant, the simulators, the second language, the first real file,
+a click in a real browser and the first run on Windows each showed something that the others had missed. Many more came from asking what else
+could go wrong, and trying it. [The diary](../BUG_DIARY.md) has each bug with a small example.

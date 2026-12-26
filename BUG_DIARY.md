@@ -350,7 +350,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
 ## B31 - REAL: a stranger could take over a name, and trade as its owner
 - **Found by**: a review of the server with one question for every call: what does somebody who is not honest do with it?
 - **Counterexample**: Asha takes her name and the server restarts before her first order. Her page goes on with her token, and she orders. Now a stranger
-  asks for the name Asha: he gets it, with the same token as hers, and cancels her order.
+  asks for the name Asha: the stranger gets it, with the same token as hers, and cancels her order.
 - **Root cause**: two. After a restart only names with an order were known, and a command did not add its sender to the taken names. And a
   token was an HMAC of the name alone, so whoever got a name got the token of everybody who ever had it.
 - **Fix**: D75. A claim in the token, a name is taken as soon as a good token of it comes, and the claim is on the disk before the first command.
@@ -369,7 +369,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
 ## B33 - REAL: one client could take the memory, the files and the places of the server
 - **Found by**: the same experiments: silent connections, a body without an end, questions without reading the answers, 1300 long polls.
 - **Counterexamples**: 300 connections that say nothing, on a system that allows 256 open files: the log can't be opened, and the server ends. A body without an
-  end is read as long as it comes. 1300 long polls without a token: no trader gets his news any more. 32 clients that load the whole log again and
+  end is read as long as it comes. 1300 long polls without a token: no trader gets any news any more. 32 clients that load the whole log again and
   again: orders take twenty times as long.
 - **Root cause**: only finished requests were limited, and only the ones of a trader. A body that was too long was dropped, but read to its end.
 - **Fix**: D76.
@@ -471,46 +471,46 @@ A bug in the first version of the fix for B14. It was found before that was comm
 
 ## B46 - REAL: lots that were filled while an amend was on its way were traded a second time
 - **Found by**: comparing D29 with what FIX, OUCH and CME say about the same field. No test had noticed it, because all of them ask if the code does what D29 says. It did.
-- **Counterexample**: `buy(#1, 100, 10)`. Its sender sends an amend to 8, and `sell(#2, 100, 5)` arrives first. Then 8 are left, and in the end he has bought 13. With both requests on their way
+- **Counterexample**: `buy(#1, 100, 10)`. Its sender sends an amend to 8, and `sell(#2, 100, 5)` arrives first. Then 8 are left, and in the end the sender has bought 13. With both requests on their way
   at the same time to a running server this happened whenever the fill came first. On the page it was worse. Whoever changed only the price sent the old quantity as well, if something had been
-  filled since the form was opened: 4 of 10 were filled, he changed 100 to 101, and in the end he had 14.
+  filled since the form was opened: 4 of 10 were filled, the trader changed 100 to 101, and in the end had 14.
 - **Root cause**: the quantity said what should be left. What that means depends on how much is filled when the amend arrives, and its sender can't know that. D29 had the right worry and the
   wrong answer. The page compared what was in the form with the order as it was by then, and not with what it had shown.
 - **Fix**: an amend names the whole order, with what it has filled (D87). The page sends only what was changed.
 - **Why the model did not show it**: in `spec/Matching.tla` a command counts in the moment in which it is sent. `spec/Amend.tla` has the way between the two. With the old rule TLC finds a trader
-  who gets more than he has ever asked for after four steps.
+  who gets more than they ever asked for after four steps.
 - **Covered by**: `test/stories/amendWhole.stories.test.ts`, `test/server/amend.test.ts`, `test/web/amend.test.ts`, `test/engine/amendWorld.test.ts`.
 
 ## B47 - REAL: one program that sends without a pause kept everybody else out, also the operator
-- **Found by**: asking if the operator can stop the market when he has to (D88), and trying it with a running server.
+- **Found by**: asking if the operator can stop the market when it matters (D88), and trying it with a running server.
 - **Counterexample**: one trader's program sends orders without a pause. It may send 5 a second, and the server refuses all others. But of the orders of somebody else, one every 250 ms from another
-  address, 34 of 40 were refused as well ("this server gets too many commands"), and the operator had to send his command up to nine times, for eight seconds. A program that sends one and the same
+  address, 34 of 40 were refused as well ("this server gets too many commands"), and the operator had to send the command up to nine times, for eight seconds. A program that sends one and the same
   request again and again did it, too: it counts once, and it was answered before the limit of its sender was asked.
 - **Root cause**: a command was first taken from the limit for all traders together, 200 a second, and only then from the one of its sender. What the second one refused had used up the first.
-- **Fix**: what is not written to the log is given back. What the operator does does not count at all, and for a trader who cancels all of his orders there is another limit. After it none of the 40 was
+- **Fix**: what is not written to the log is given back. What the operator does does not count at all, and for a trader who cancels all of their orders there is another limit. After it none of the 40 was
   refused, and the operator got through at once.
 - **Covered by**: `test/server/halt.test.ts` > "one program that sends without a pause does not use up the limit of all traders, and the operator gets through in any case (B47)" and > "a program that sends the
   same request again and again does not use it up either: it is in the log once, so it counts once (B47)".
 
 ## B48 - REAL: a request that had begun before a token was taken back still got in
-- **Found by**: looking for a way to put one trader out for good: take his tokens back, then cancel his orders. Can anything of his come after that?
-- **Counterexample**: he sends the headers of an order and the first bytes of its body. The operator takes his tokens back. A second later he sends the rest, and the order is in the log. A request may take
-  20 seconds, so for so long nobody could be sure.
+- **Found by**: looking for a way to shut one trader out for good: revoke their tokens, then cancel their orders. Can anything of theirs come after that?
+- **Counterexample**: the trader sends the headers of an order and the first bytes of its body. The operator revokes their tokens. A second later the trader sends the rest, and the order is in the log. A request may take
+  20 seconds, so for that long nobody could be sure.
 - **Root cause**: the server found out who is asking when the headers were there, and then waited for the body.
 - **Fix**: it finds that out when everything has arrived, immediately before the command is taken.
 - **Covered by**: `test/server/halt.test.ts` > "a request whose body comes slowly does not outlive the token that it was sent with (B48)".
 
 ## B49 - REAL: a program at the operator's own address kept him from stopping it
 - **Found by**: reading the way of a halt through the server once more after B47: which limits does it still meet? The first one is for all requests of one address.
-- **Counterexample**: somebody tries his own program on the computer on which he also runs the server, or sits behind the same router as the operator. The program asks without a pause on 40
+- **Counterexample**: somebody tries a program of their own on the computer that also runs the server, or sits behind the same router as the operator. The program asks without a pause on 40
   connections. In 15 seconds and 16 tries the server took no halt from the operator: "too many requests from this address".
 - **Root cause**: that limit comes before anybody is looked at, because it is there to protect the server from strangers. But the key of the operator is in the headers, and to compare it costs nothing.
 - **Fix**: a request with the right key is not counted. One with a wrong key is, so nobody can try keys faster than before.
 - **Covered by**: `test/server/halt.test.ts` > "a program at the operator's own address that asks without a pause does not keep him out either, and a wrong key does not help it (B49)".
 
-## B50 - REAL: with three machines somebody with a stolen token could stay in while the operator put him out
+## B50 - REAL: with three machines somebody with a stolen token could stay in while the operator revoked it
 - **Found by**: asking, for the passwords of D95, what happens if two changes of the same name overtake each other.
-- **Counterexample**: the operator takes back the tokens of a trader. The leader writes that down, and until another disk has it, the old tokens are still good. In this moment whoever has stolen one presses
+- **Counterexample**: the operator revokes the tokens of a trader. The leader writes that down, and until another disk has it, the old tokens are still good. In this moment whoever has stolen one presses
   "Sign out elsewhere". That is a second change, behind the first one. When both count, the operator's new token is worthless and the thief's is good.
 - **Root cause**: the leader made the next claim from the one that counts at that moment, and did not look if there was another one on its way.
 - **Fix**: while a change of a trader's claim is on its way, a second one is refused with "try again in a moment". By then the stolen token is worthless.
@@ -541,7 +541,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
   do everything that the server can: the debugger asks nobody for a key.
 - **Root cause**: the program takes the signal away from Node, and on Windows Node does not wait for a signal but for a thread that another program starts in it. A program can't turn that off for itself.
 - **Fix**: `npm run serve` starts Node with `--disable-sigusr1`, which closes it on every system. On Linux and macOS the program still takes the signal, so there it does not matter how it is started.
-- **What is left**: whoever starts `node dist/cli/serve.js` himself on Windows has to give the flag, too. docs/security.md says so.
+- **What is left**: whoever starts `node dist/cli/serve.js` directly on Windows has to give the flag too. docs/security.md says so.
 - **Covered by**: `test/cli/serveSafely.test.ts` > "the debugger does not open when somebody sends its signal ($way)". It takes the flags from `package.json`, and shows with a second program that the
   debugger does open without them.
 
@@ -554,7 +554,7 @@ A bug in the first version of the fix for B14. It was found before that was comm
   held up for as long as they wait, and none after it was sent. This was read in the code, and never seen in a market. Most of the time it changes nothing: the leader does not count
   who is gone while it can't confirm anything.
 - **Why no test had noticed**: there was one, but in it all of them wanted to wait equally long. Then the ones in front are over first, and make room in time.
-- **Fix**: whoever asks is told by the program itself when his time is over, or when nobody wants to know it any more, and not by Node.
+- **Fix**: whoever asks is told by the program itself when the time is over, or when nobody wants to know it any more, and not by Node.
 - **Covered by**: `test/cluster/link.test.ts` > "for questions is there also if many commands wait for their confirmation, and nobody waits longer than he wants".
 
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands

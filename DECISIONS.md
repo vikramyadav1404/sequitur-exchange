@@ -262,7 +262,7 @@ and amends (cancels are never blocked):
    `position - own open sells - qty >= -max` for a sell, so even if every open order filled the
    participant stays within the limit. Open qty is found by walking the book (O(R)), only when a
    position limit applies. (Until D70 the code had another rule for traders who were beyond their limit. Since D89 it goes
-   through his own orders, not through the book.)
+   through their own orders, not through the book.)
 A rejection is `Rejected { orderId, reason }` with a new reason (`risk: ...`). The command still got
 a seq and is in the log (the sequencer logs every command before the engine sees it), so replay
 reproduces the same rejection. A risk-rejected order never reached the book, so it burns no id.
@@ -403,7 +403,7 @@ does not run, whatever the orders say, and that is on purpose:
 - The exchange that this auction is modelled on does the same: at HKEX the service is for the
   [continuous trading session](https://www.hkex.com.hk/Services/Trading/Securities/Overview/Trading-Mechanism/Self-Match-Prevention).
 
-What it means for him: such a trade does not change his position, and it is in the volume of the auction. Whoever does not want it cancels one of the two sides while the phase allows it.
+What it means for the trader: such a trade does not change their position, and it is in the volume of the auction. A trader who does not want it cancels one of the two sides while the phase allows it.
 
 | Rejected | Why |
 |---|---|
@@ -444,7 +444,7 @@ bench CLI, never by the core or the web app). The workload (`src/bench/workload.
 shaped by `--cancel-ratio` and `--cross-ratio`. Each run starts from the same prefilled book;
 `--warmup` runs are discarded; output is p50/p99/max per run and over all runs, with CPU model,
 core count, OS and Node version. Only the book is measured (no sequencer, log, feed or risk).
-No numbers go into the README: they depend on the machine, so the README explains how to
+No numbers go into the README: they depend on the machine, so docs/development.md explains how to
 measure instead. A test checks the workload is reproducible and gives identical outputs on the
 sorted array, the ladder and the reference book.
 
@@ -665,7 +665,7 @@ before, with one exchange per tab.
 
 ## D59 - A number for every command, and no version cuts a newer log (extends D38, D41 and D58)
 If the server's answer to an order gets lost, the sender can't know whether the order is in the market. Sending it again
-could make two orders of it. So whoever sends a command can give it a number of his own, the ref. The log keeps it, and a
+could make two orders of it. So whoever sends a command can give it a number of their own, the ref. The log keeps it, and a
 command that comes twice is recognised, also after a restart.
 - **The same ref and the same command: nothing happens**, and the answer names the place of the first one in the log. The
   same ref with another command is refused (`used`). Refs of two traders have nothing to do with each other.
@@ -946,14 +946,14 @@ JSON object: to write it, the whole of it had to be in memory more than once, an
 ## D70 - The position limit as D32 says it: each order is checked against its own side only
 D32 has two sentences: `position + own open buys + qty <= max` for a buy and `position - own open sells - qty >= -max` for a sell.
 Both engines had one instead: the absolute value of that sum had to be at most `max`. The two are the same for everybody who is
-within his limit. They are not for somebody who is beyond it, which happens when a `ConfigSet` lowers it (B26).
+within their limit. They are not for somebody who is beyond it, which happens when a `ConfigSet` lowers it (B26).
 - **Example**: position -10, the limit is lowered to 5, a buy of 2. The sentence says -10 + 2 = -8 <= 5, so it is accepted. The code said
   8 > 5 and refused it, although it makes the position smaller. Only one order of at least 5 lots would have been accepted.
 - **Now** a buy can only break the limit for long positions and a sell the one for short ones. CME describes its limits in the same way:
   a long and a short usage, each with its own limit ([credit enforcement](https://cmegroupclientsite.atlassian.net/wiki/x/Aqk_Gw)).
 - **Nobody gets beyond a limit** by an order that was accepted under it, even if all open orders fill. Who is beyond it already never
   gets further away.
-- **An amend** counts with its new lots in place of the old ones (R5). So while somebody is over the limit with his open orders, an amend
+- **An amend** counts with its new lots in place of the old ones (R5). So while somebody is over the limit with their open orders, an amend
   to fewer lots is still refused if the rest is too much. A cancel is always accepted.
 - **The sum begins with the position** and the open lots are added to it. In the other order the open lots alone could be more than
   2^53, where numbers are rounded, and an order one lot above the limit was accepted (B27).
@@ -968,7 +968,7 @@ within his limit. They are not for somebody who is beyond it, which happens when
 |---|---|
 | Keep the code and change D32 | the rule keeps a trader from doing what the limit is for: coming back within it |
 | A version of the rules in the log | the format of the log would change, and both rules would have to be kept in both engines for ever |
-| Go on without a word | a trader was told "refused", and after the update his order is in the book |
+| Go on without a word | a trader was told "refused", and after the update the order is in the book |
 | Always accept an order that makes the position smaller | a sell of 100 against a position of 10 is no reduction |
 
 ## D71 - A third market in the tests, written from the rules only
@@ -987,7 +987,7 @@ all of them, so no comparison between them could show it. Three more kinds of ch
   days. The logs of D54 set a limit now and then, but seldom below what somebody has. `npm run ocaml:diff` uses both.
 - **What it can't do**: it is random testing, not a proof. And the plain market was written after the engine and with knowledge of it, so a
   sentence that is read wrongly in the same way again would still go unnoticed. People who write a program independently from each other tend
-  to make mistakes in the same places ([Knight and Leveson](https://www.cs.washington.edu/homes/leveson/critics.pdf)).
+  to make mistakes in the same places ([Knight and Leveson](https://doi.org/10.1109/TSE.1986.6312924)).
 
 | Rejected | Why |
 |---|---|
@@ -1039,8 +1039,8 @@ every later decision about this trader, and a rounded one stays wrong when it ha
 - **What follows**: position and open orders of one side together never leave the range where numbers are exact. So the sums of the check
   are exact, too, and there is no position that TypeScript and OCaml could disagree about.
 - **What it costs**: the check walks through the book. For a trader without a limit that would be new work for every order. So first it is asked
-  if he would be within his limit even if every order in the book were his and as large as the largest one. That is almost always so.
-  (Since D89 the check goes through his own orders only.)
+  if they would be within their limit even if every order in the book were theirs and as large as the largest one. That is almost always so.
+  (Since D89 the check goes through their own orders only.)
 - **Old logs**: an order that was accepted beyond this bound is refused now. Recovery notices that as in D70. It only has to look if all orders
   together were for more than 2^53 - 1 lots, and then it also finds an auction that B28 had priced wrongly.
 - **`rules` in a snapshot** (D73) is 74 now. A market with a late position limit is content with 70.
@@ -1061,7 +1061,7 @@ restart (B31).
 - **The time** in it: an hour for requests, as RFC 6750 recommends for browsers at most, and 30 days for getting a new token. One token with two times
   is less to go wrong than two kinds of tokens.
 - **A name without a command** is free again when nobody has used it for an hour. Before, 997 visitors filled the server for good (B32).
-- **Who and what are two questions.** `caller()` in `http.ts` says who sends a request; `market.ts` and each call decide what he may do. A token for
+- **Who and what are two questions.** `caller()` in `http.ts` says who sends a request; `market.ts` and each call decide what that person may do. A token for
   the house or for `legacy` proves nothing.
 - **Old tokens** are good for 30 days after the first start of this version. The date is written into `names.key`, so that it is not moved by the next start.
 
@@ -1082,7 +1082,7 @@ Before, only the commands of one trader were counted. One client could take the 
 - **Long pieces of the log wait in a line** of their own. They were the one request that is much more work than an order, and it was free.
 - **Connections are 64 fewer than the files that the process may open.** The market needs files, too, and it stops when it can't write (D49).
 - **A mistake in one request no longer ends the process.** It still does if the market itself has failed (D49): `market.hasFailed()`.
-- **The map of the counters has an end, too**: whoever is back at his full budget is forgotten, and if there are too many clients, new ones share one.
+- **The map of the counters has an end too**: whoever is back at their full budget is forgotten, and if there are too many clients, new ones share one.
 
 | Rejected | Why |
 |---|---|
@@ -1166,7 +1166,7 @@ A page replayed every event since the first one. For a hundred thousand that too
   shows that nothing got lost on the way, and that both go on in the same way.
 - **What it can't check like that**: whether the server's state is the one that the log gives. So there is a button. Then the page replays every
   event from the first one, and compares its state with the one that it had begun with.
-- **What it does not know**: what somebody has paid for his position. So it shows positions, and no profits. It does not show a number that it can't know.
+- **What it does not know**: what somebody has paid for their position. So it shows positions, and no profits. It does not show a number that it can't know.
 - **Only with more than 20,000 events.** A young market is replayed as before.
 - **The server** computes it once and gives the same bytes to everybody for some time. It waits in the line for long answers (D76), and needs a token (D77).
 - The server never takes a state from a page.
@@ -1203,23 +1203,23 @@ The design of D62 is built now, in `src/cluster`, with two changes. The operator
 | Answering before the entry is on two disks | then a fire can take confirmed orders |
 | The leader sends entries to its followers before its own fsync | allowed in Raft, and quicker. Not worth another order of steps to check |
 
-## D84 - The operator says who shall stand, the machines vote (changes D62)
-In D62 the operator himself locked two machines, compared their logs and chose. That is right as long as he makes no mistake, or his program does not.
-- **Now he asks one machine to stand for election**, and the others vote. A vote is on the disk before it is given, and there is one in each term. So the rules `first`,
-  `again`, `newest` and `one`, which he had to keep, are kept by the machines, and two operators at once are no danger.
+## D84 - The operator starts an election, and the machines vote (changes D62)
+In D62 the operator locked two machines, compared their logs and chose. That is right as long as neither the operator nor their program makes a mistake.
+- **Now the operator asks one machine to stand for election**, and the others vote. A vote is on the disk before it is given, and there is one in each term. So the rules `first`,
+  `again`, `newest` and `one`, which the operator had to keep, are kept by the machines, and two operators at once are no danger.
 - **It asks twice.** The first question changes nothing. Otherwise a machine that can't win would stop a leader that is at work.
-- **Nobody stands by himself.** Whoever is cut off can't start anything, and every change has somebody who wanted it. The price is as in D62: without the operator
+- **No machine stands by itself.** One that is cut off can't start anything, and every change has somebody who wanted it. The price is as in D62: without the operator
   the market stands still.
 - **The very first leader**, and the last machine after two have burned, can't get a vote. `lead --alone` lets it lead if both others say that they are new.
 - **Commands go to a desk** (`src/server/desk.ts`), and the web server does not know if one machine is behind it or three. Any machine takes orders and brings them to the leader. The leader
   looks at the token itself (B41).
-- **Whoever does not know** if his order counts hears just that (`not confirmed`), and his page sends it again with the same ref (D59, D60).
+- **A trader who does not know** whether an order counts hears just that (`not confirmed`), and the page sends it again with the same ref (D59, D60).
 
 | Rejected | Why |
 |---|---|
 | The operator compares and chooses | safety would depend on a person or on a program that has crashed in the middle |
 | Automatic elections | they need times that fit the network, and they decide when nobody looks. The votes are there, so this could be added |
-| Sending the page to the leader's address | the token is stored for one address, and nobody could prove his name at another one |
+| Sending the page to the leader's address | the token is stored for one address, and nobody could prove their name at another one |
 
 ## D85 - Keys between the machines
 The machines decide together what is confirmed, so nobody else may take part. TLS with pre-shared keys (`ECDHE-PSK-CHACHA20-POLY1305`), from Node itself.
@@ -1249,13 +1249,13 @@ The machines decide together what is confirmed, so nobody else may take part. TL
 
 ## D87 - An amend names the whole order (changes D29, extends D23, D32 and D44)
 D29 said that the quantity of an amend is what should be left, and that this "avoids a race with fills". It is the other way round. An order can fill after its sender
-has looked at it and before his amend arrives. He then has these fills and gets the quantity that he asked for on top of them (BUG_DIARY B46).
+has looked at it and before the amend arrives. They then have these fills and get the quantity that they asked for on top of them (BUG_DIARY B46).
 
-An order for 10. Its sender wants 8 in the end, and while his amend is on its way 5 are filled:
+An order for 10. Its sender wants 8 in the end, and while the amend is on its way 5 are filled:
 
-| The amend says | Left after it | In the end he has |
+| The amend says | Left after it | Filled in the end |
 |---|---|---|
-| 8 should be left (D29) | 8 | 13, more than he has ever asked for |
+| 8 should be left (D29) | 8 | 13, more than was ever asked for |
 | the whole order is 8 | 3 | 8, also if the amend comes first, or between two fills |
 
 - **`newTotalQty` is the whole order**: what it has filled and what is left of it. So what is left after the amend is `newTotalQty` minus what is filled when it arrives. For every open
@@ -1295,7 +1295,7 @@ How others do it:
 | Rejected | Why |
 |---|---|
 | The page works out what should be left | when the amend arrives, the page can't know what is filled by then |
-| The amend also says what its sender believes to be filled, and is refused if that is wrong | nothing goes wrong, but it is refused exactly when the market is quick, and he has to try again while his order fills |
+| The amend also says what its sender believes to be filled, and is refused if that is wrong | nothing goes wrong, but it is refused exactly when the market is quick, and the sender has to try again while the order fills |
 | "2 more", "2 less" | sent twice it counts twice |
 | Another meaning for `newQty` | every old log would silently get another history |
 | A switch in the log: "from here on the quantity is the whole order" | then a record can't be read without all the ones before it |
@@ -1311,7 +1311,7 @@ closing an auction uncrosses it, so everything trades. And nobody could cancel m
 |---|---|---|---|
 | `Halt` | the operator | from here on nothing trades, and no order is taken or changed | `Halted { since }` |
 | `Resume` | the operator | ends the halt | `Resumed { since }`, null if there was none |
-| `CancelAll` | a trader, for himself | cancels all of his open orders | one `Cancelled` for each, then `AllCancelled { orders }` |
+| `CancelAll` | a trader, for their own orders | cancels all of their open orders | one `Cancelled` for each, then `AllCancelled { orders }` |
 | `OperatorCancel` with a participant | the operator | cancels all open orders of this one | the same |
 | `OperatorCancel` with `everybody: true` | the operator | cancels all open orders of the market | the same |
 
@@ -1344,15 +1344,15 @@ nothing" and "nothing has happened" are not the same. It costs the engine what t
 that is a noticeable moment only if a trader has orders at very many different prices with others between them (D45). (Not any more: D89.)
 
 **Orders of a closing auction** are cancelled with the others, limit orders and at-auction orders. In the input part everybody can do it. After it nobody can take back an order (D42), so `CancelAll`
-is refused as a whole there, with `CancelAllRejected "wrong phase"`: otherwise it would be a way around that rule. The operator can, because it is his decision if the auction takes place.
+is refused as a whole there, with `CancelAllRejected "wrong phase"`: otherwise it would be a way around that rule. The operator can, because whether the auction takes place is the operator's decision.
 
 **Whose orders** is always in the command. Without a participant and without `everybody` an `OperatorCancel` is no command, so a field that somebody has forgotten cancels nothing. Over HTTP a trader
-sends `CancelAll` without a name, and the server puts his in, as it does for a new order. The two are different types and not one with a flag: then the type alone says who may send it, and whose refs
+sends `CancelAll` without a name, and the server puts the sender's in, as it does for a new order. The two are different types and not one with a flag: then the type alone says who may send it, and whose refs
 it uses. The server refuses a name that nobody has, and says which one is close to it: in an emergency a wrong letter must not look like "0 orders cancelled".
 
 **These commands have to get through when the market is flooded**, for that is when they are needed.
-- What the operator does has no limit, also not the one for all requests of his address: the program that has to be stopped may run there, too (BUG_DIARY B49).
-- `CancelAll` has limits of its own. A trader whose own program runs wild has used up all of his other commands, so he has 3 of these at once and then one every 2 seconds. And all traders together have 100 at
+- What the operator does has no limit, not even the one for all requests of the operator's address: the program that has to be stopped may run there too (BUG_DIARY B49).
+- `CancelAll` has limits of its own. A trader whose own program is out of control has used up all of their other commands, so there are 3 of these at once and then one every 2 seconds. And all traders together have 100 at
   once and then 50 a second, so that they do not wait behind the orders, and many names together still can't write more than a disk can take.
 - The limit for all traders together was meant for what is written to the disk, but it also counted what was refused, and what was in the log already. One program could use it up alone, and the operator
   with it (BUG_DIARY B47).
@@ -1368,7 +1368,7 @@ All three forms of a saved state have it. An older version refuses a log with on
 **What was left out**
 - *Cancel on disconnect.* A request over HTTP has no connection that means "I am here": the page asks again and again, a phone sleeps, a proxy closes what is idle. It would cancel the orders of people
   who are there. (Since D94 whoever wants it can ask for it.)
-- *A halt for one trader.* What there is does it: take his tokens back (`POST /api/revoke`), so that nothing more comes from him, and then cancel his orders. In this order.
+- *A halt for one trader.* What there is does it: revoke the trader's tokens (`POST /api/revoke`), so that nothing more comes from them, and then cancel their orders. In this order.
 - *A halt that ends by itself, or begins by itself* when prices jump. The engine has no clock, and when to go on is a decision for a person.
 - *A message on the market-data feeds.* They say what is in the book and what has traded, and never said in which phase the market is. After a mass cancel they have a message for every level or order that is
   gone, as always.
@@ -1381,7 +1381,7 @@ How others do it:
 | [Cboe Futures](https://www.cboe.com/document/tech-spec/content/technical-specifications/cboe-titanium-cboe-futures-exchange-opening-process-specification/supervisory-halt-re-opening-process), supervisory halt | open orders stay and can be cancelled, new ones are refused | - |
 | [Nasdaq OUCH 5.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH5.0.pdf) | order entry of one firm can be switched off and on | by firm, symbol, side or group; the answer repeats the request, without a number |
 | [FIX 4.4](https://onixs.biz/fix-dictionary/4.4/msgType_r_114.html) | - | one report for every order, and one for the request, which can have the number of orders |
-| [EU 2017/584, Article 18](https://www.legislation.gov.uk/eur/2017/584/chapter/II) | - | a trading venue has to be able to cancel the orders of a member, also at his request if he can't do it himself |
+| [EU 2017/584, Article 18](https://www.legislation.gov.uk/eur/2017/584/chapter/II) | - | a trading venue has to be able to cancel the orders of a member, also at the member's request if the member can't do it |
 
 | Rejected | Why |
 |---|---|
@@ -1395,15 +1395,15 @@ How others do it:
 | The number of lots in `AllCancelled` | a sum over many traders can be above 2^53 (D54). Every `Cancelled` has its own |
 
 ## D89 - Everybody's resting orders are a list of their own (extends D11, D32, D45 and D88)
-Whoever wanted to know which orders a participant has in the book had to go through all of them. A mass cancel for one participant did that, also if he had two of a hundred thousand. The check of the position limit did it
+Whoever wanted to know which orders a participant has in the book had to go through all of them. A mass cancel for one participant did that, even if it had two of a hundred thousand. The check of the position limit did it
 for every new order, unless the limit was far away (D74). And in a mass cancel every price at which nothing was left moved all better prices one place up: with many orders at many prices, and others between them, that was
 the number of orders times the number of prices. Nobody else is served meanwhile. None of it has to be:
 
 - **A second list through the same nodes.** Whoever has an order in the book has a list of all of them, on both sides, in the order in which they got their places in the queues. An order joins it when it joins its queue and
   leaves it when it leaves its queue, in the same two functions and nowhere else. So the list and the queues can't say different things.
-- **The order of the answers stays the same.** A mass cancel sorts his orders by price, and two at the same price are in the list as they are in the queue, because both only ever grow at the end. The sort does not change the
+- **The order of the answers stays the same.** A mass cancel sorts the participant's orders by price, and two at the same price are in the list as they are in the queue, because both only ever grow at the end. The sort does not change the
   order of equal ones (ECMAScript 2019). In a book that was copied or read from a snapshot the lists are in another order, but two orders of the same price are not.
-- **Empty prices go together**, after the last order: that is one way through the prices of a side, from his worst one on. Everything else is done order by order, by the code that cancels a single one.
+- **Empty prices go together**, after the last order: that is one way through the prices of a side, from the participant's worst one on. Everything else is done order by order, by the code that cancels a single one.
 - **The check of the position limit uses the list, too.** It could not stay as it was: with the list every order takes more room, so a way through all of them takes longer. In a large book with many new orders that was
   enough to keep the operator's halt waiting. The sum is the same. It adds whole numbers, so it is exact in any order as long as it is within the largest limit, and beyond that it stays beyond (D74).
 - **What it costs**: three references for each order that rests, and one look at the participant when it comes. Nothing of it is state. It is not in the log, the snapshots or the state hash, and no answer has changed.
@@ -1416,7 +1416,7 @@ An operator's cancel for everybody still goes through the book, because it is ab
 |---|---|
 | A set of order ids for each participant | the same, but it has to hash every order that comes and goes, and it stops for a moment whenever a large one grows (as in D68) |
 | A number in every order that says its place in the queue | one more thing that has to be right after an amend, a copy and a restart. The list has it for nothing |
-| Look through all ids that he has ever used (D68) | these only grow, and almost none of them is still in the book |
+| Look through all ids that the participant has ever used (D68) | these only grow, and almost none of them is still in the book |
 | Make the lists when the first mass cancel comes | that one is the one in the emergency |
 | A tree for the prices | D11: almost everything happens at the best prices, and there the sorted array is hard to beat. Only this command takes out so many at once |
 
@@ -1457,16 +1457,16 @@ names for anything. It only has to know which orders belong together, and `test/
 
 - **A pseudonym is drawn when somebody takes a name**: `T-` and eight letters or digits, 40 random bits. It stands in the log, in the snapshots, in the state for a new page and in every answer about others.
   The engines, the log format and the state hash are as before: for them it is a participant like any other.
-- **The name is in two places only**: in the trader's own token, signed like the rest of it, and in his line of `names.key`, which is written before his first command (D75) and in a cluster goes through the
+- **The name is in two places only**: in the trader's own token, signed like the rest of it, and in the trader's line of `names.key`, which is written before their first command (D75) and in a cluster goes through the
   journal to every machine (D85). So nobody has to store anything for a visitor, and a restart loses nobody.
-- **The trader knows his own, the operator knows all** (`GET /api/names`, with his key). He needs that: a trader calls him by phone and says his name. A command to the market always has the pseudonym. If
+- **Traders know their own, the operator knows all** (`GET /api/names`, with the operator's key). That is needed: a trader calls the operator by phone and says a name. A command to the market always has the pseudonym. If
   the operator sends a name, it is refused, and the answer has the pseudonym. The server does not exchange one for the other by itself: what is in the log should be what was sent.
-- **No log is rewritten.** Whoever had his name before keeps it, in the log and in his token, because his orders and positions are under it. An old log goes on with both kinds in it. Only a claim that was never
-  written down is not taken over: that visitor takes his name again, and is a newcomer.
+- **No log is rewritten.** A trader who was in the log by name before keeps that name, in the log and in the token, because the orders and positions are under it. An old log goes on with both kinds in it. Only a claim that was never
+  written down is not taken over: that visitor takes the name again, and is a newcomer.
 - **A name that changes hands gets another pseudonym.** That can only happen to a name without a command, but nobody has to think about it.
 - **`--new-names-key` keeps the pseudonyms.** It makes tokens worthless, and nothing else says whose orders are whose.
 
-**What it does not do.** It is a pseudonym, and not anonymity. Everybody still sees which orders come from the same trader, what he has gained and lost, and since when he is there. Whoever knows one of his orders from
+**What it does not do.** It is a pseudonym, and not anonymity. Everybody still sees which orders come from the same trader, what that trader has gained and lost, and since when they have been there. Whoever knows one of the orders from
 somewhere else knows all of them. That is the price of a log that everybody can replay. In a market from before D91 the old names stay in the log, and whoever has a copy of it has them.
 
 | Rejected | Why |
@@ -1477,31 +1477,31 @@ somewhere else knows all of them. That is the price of a log that everybody can 
 | To rewrite old logs | every checksum, state hash, snapshot and copy is about the log as it is. And whoever has a copy keeps the names |
 | To send every page a log of its own without the others' numbers | then no page could replay it and compare its hash, and that is what the pages are for |
 
-## D92 - One command puts a trader out (extends D88 and D91)
-To put a trader out took two requests: take his tokens back, and then cancel his orders. The first one is in `names.key` and in no log, so nobody could read later who was out, since when, and until when. And in
-between, or if the second request got lost, he was out with his orders still in the book. Now it is one logged command, `Disable`, and `Enable` ends it.
+## D92 - One command disables a trader (extends D88 and D91)
+To disable a trader used to take two requests: revoke their tokens, and then cancel their orders. The first one is recorded in `names.key` and in no log, so nobody could find out later who was disabled, since when,
+and until when. In between, or if the second request got lost, the trader was disabled with their orders still in the book. Now it is one logged command, `Disable`, and `Enable` ends it.
 
-- **One event does both**: all of his open orders are cancelled, as with `OperatorCancel`, and from here on no new one of his gets in. Nothing can come in between, because there is no between. A crash leaves both or neither.
-- **The engine refuses him**, with a reason of its own, "trader disabled". So it holds wherever the log goes: in every replay, on every machine, for an order that a leader has already written down behind it, and under the next leader.
-  He has no order any more that he could change, so only new ones have to be refused.
-- **It is state**: who is disabled and since which event is in the state hash, in the snapshots and in what a new page begins with, but only as long as somebody is. So every older log keeps its hashes.
-- **The server refuses him, too, before anything is written down** (403, "disabled"). His program may go on sending, and five refusals a second would fill the log for nothing. A command that he had sent before still has its old
-  answer (D59). This refusal is about now and not about the command, like "too fast": his page asks on, and does not tell him that a command is refused which could still get in after an `Enable`.
-- **It works in every phase and in a halt**, because it is the operator's. In a halted market the halt is still the first reason that a trader hears.
-- **He can still read.** He may want to see what has become of his position. Whoever has lost his token to somebody else needs `POST /api/revoke` as well, which is about who somebody is and not about what he may do.
-- **The traders of the house** can be disabled like everybody else.
+- **One event does both**: it cancels all open orders of the trader, as `OperatorCancel` does, and from then on refuses every new one. Nothing can come in between, because there is no between. A crash leaves both or neither.
+- **The engine refuses the trader**, with a reason of its own, "trader disabled". So it holds wherever the log goes: in every replay, on every machine, for an order that a leader has already written down after it, and under the next leader.
+  A disabled trader has no order left to change, so only new ones have to be refused.
+- **It is state.** Who is disabled, and since which event, is in the state hash, in the snapshots and in the state that a new page starts from, but only while somebody is disabled. So every older log keeps its hashes.
+- **The server refuses the trader as well, before anything is written down** (403, "disabled"). The trader's program may go on sending, and five refusals a second would fill the log for nothing. A command that was sent before still gets its old
+  answer (D59). This refusal is about now and not about the command, like "too fast": the page keeps asking, and does not claim that a command was refused which could still get in after an `Enable`.
+- **It works in every phase and in a halt**, because it is an operator's command. In a halted market the halt is still the first reason that a trader sees.
+- **A disabled trader can still read**, for example to see what has become of their position. If somebody else has a trader's token, `POST /api/revoke` is needed as well: that is about who somebody is, and not about what they may do.
+- **House traders** can be disabled like everybody else.
 
-**What it does not do.** Nobody proves who he is outside of this market (D75), so whoever is out can come back under another name. His position stays: to close it for him would be a trade that somebody has to answer for. And
-nobody is disabled by himself, for example after a loss. That is a decision for a person here.
+**What it does not do.** Nobody proves who they are outside of this market (D75), so a disabled trader can come back under another name. Their position stays: to close it for them would be a trade that somebody has to answer for. And
+nobody is disabled automatically, for example after a loss. Here that is a decision for a person.
 
 | Rejected | Why |
 |---|---|
-| A limit of 0 lots for him | the order limits have to be above 0 in every log that there is, his orders would stay in the book, and the next `ConfigSet` would let him in again |
-| Only in the server, beside the log | an order that was on its way would get in, another machine would not know it, and nobody could look it up |
-| To take his tokens back as part of it | he could not see his own position any more, and it would have to be in two files at the same moment |
-| To let him cancel but not send, with his orders left | that is `Halt` for one trader. In an emergency they have to go, and what is left would trade |
+| A limit of 0 lots for the trader | the order limits have to be above 0 in every existing log, the trader's orders would stay in the book, and the next `ConfigSet` would let them in again |
+| Only in the server, beside the log | an order that was on its way would get in, another machine would not know about it, and nobody could look it up |
+| Revoking the tokens as part of it | the trader could not see their own position any more, and it would have to be in two files at the same moment |
+| Letting the trader cancel but not send, with their orders left | that is `Halt` for one trader. In an emergency the orders have to go, and what is left would trade |
 
-## D93 - Alive, ready, and numbers for whoever watches (extends D58, D76 and D83)
+## D93 - Health checks and metrics for monitoring (extends D58, D76 and D83)
 The only thing that a program could ask was `/api/status`, which is for traders: it says where the market is, and not if this server can take an order. And nothing said how the disk is doing, or how long orders take.
 
 - **Two questions, two addresses.** `/livez`: does the program answer at all? Nothing else is looked at, because the only thing that follows from a "no" is a new start. `/readyz`: can it take orders now? A machine without a leader can't, and a
@@ -1519,37 +1519,37 @@ The only thing that a program could ask was `/api/status`, which is for traders:
 |---|---|
 | One address for both questions | a watcher that starts a machine again because the cluster has no leader takes the last witness away |
 | `/healthz` as a third name | it means one or the other, depending on whom one asks |
-| Not ready in a halt | then nobody could cancel his orders, which is what a halt leaves open |
+| Not ready in a halt | then nobody could cancel their orders, which is what a halt leaves open |
 | The client library of Prometheus | the first dependency at runtime, for counting and for printing |
 | The metrics for everybody, or for this computer only | how much is traded is for traders. And behind a proxy every request comes from this computer |
 | Numbers for each trader | a new line for everybody who comes, and private |
 
-## D94 - Whoever is gone can have his orders cancelled (extends D75, D83, D88 and D91)
-D88 has left this out, because a request over HTTP has no connection that means "I am here". That is still so. But a trader whose program has crashed can't cancel his orders, and nobody else does it for him.
+## D94 - Cancel on disconnect (extends D75, D83, D88 and D91)
+D88 has left this out, because a request over HTTP has no connection that means "I am here". That is still so. But a trader whose program has crashed can't cancel their orders, and nobody else does it for them.
 
-- **He asks for it himself, and it is off until then.** A timer that is on for everybody would take away the orders of people whose phone sleeps. Only he can set it, for himself, from 10 to 600 seconds.
-- **Every request with his token is a sign of life**, when it comes in. The moment when a long question gets its answer is none: he may be gone by then. It does not matter which of his programs has sent it.
-- **What the server sends is a `CancelAll` in his name**, through the same door as his own commands. So it can do nothing that he could not do, it has its place in the log, the engine and the replay know nothing new, and there is no
-  new kind of event. A `ref` that begins with `disconnected-` says why it is there. In the part of an auction in which he can't cancel, the server can't do it for him: that rule (D42) is there so that nobody can show an order and
+- **The trader has to ask for it, and it is off until then.** A timer that is on for everybody would take away the orders of people whose phone sleeps. Traders can set it only for themselves, from 10 to 600 seconds.
+- **Every request with the trader's token is a sign of life**, when it comes in. The moment when a long question gets its answer is none: the trader may be gone by then. It does not matter which of their programs has sent it.
+- **What the server sends is a `CancelAll` in the trader's name**, through the same door as their own commands. So it can do nothing that the trader could not do, it has its place in the log, the engine and the replay know nothing new, and there is no
+  new kind of event. A `ref` that begins with `disconnected-` says why it is there. In the part of an auction in which the trader can't cancel, the server can't do it either: that rule (D42) is there so that nobody can show an order and
   take it away, and being "gone" at the right moment would be a way around it.
-- **That he wants it is in `names.key`**, as a line of its own, and not in the log: it is nobody else's business. It is written before he gets the answer, so a crash does not forget it. In a cluster it goes through the journal like a new name, and
-  he gets the answer when two disks have it. A name without a command in the log can still go to somebody else after a restart (D75), but not the timer: it belongs to the claim.
+- **That a trader wants it is in `names.key`**, as a line of its own, and not in the log: it is nobody else's business. It is written before the trader gets the answer, so a crash does not forget it. In a cluster it goes through the journal like a new name, and
+  the trader gets the answer when two disks have it. A name without a command in the log can still go to somebody else after a restart (D75), but not the timer: it belongs to the claim.
 - **Only one counts: the leader.** The others tell it whom they have heard, and how long ago. It waits two seconds more, because it hears that a little later. A leader that can confirm nothing does not count.
-- **Whoever begins to count gives everybody his whole time.** After a start, or as a new leader, he does not know who was heard before. So orders can stay longer than asked for, but are never cancelled for somebody who was there.
+- **A server that begins to count gives everybody their whole time.** After a start, or as a new leader, it does not know who was heard before. So orders can stay longer than asked for, but are never cancelled for somebody who was there.
 - **Its own standstill does not count.** If the computer sleeps or the program hangs, it could hear nobody. In each second the clock goes on by two seconds at the most, and it is not the time of day, which somebody may set.
 - **It does nothing if there is nothing to do.** Without an open order nothing is written, and as long as one cancel is on its way there is no second one.
 
 | Rejected | Why |
 |---|---|
 | To cancel when the connection ends | there is none that lasts: the page asks again and again, and a proxy or a phone ends a connection when it wants |
-| Exactly as many seconds as he has said | in a cluster the last sign of life may still be on its way to the leader, and then somebody who is there would lose his orders |
+| Exactly as many seconds as the trader has said | in a cluster the last sign of life may still be on its way to the leader, and then somebody who is there would lose their orders |
 | An event "the timer is on" | everybody would know who is careful, every engine would have to read it, and it changes nothing in the book |
-| An `OperatorCancel` for him | it would work where he can't cancel, and it would look as if a person had done it |
-| To cancel at once when he signs out | the page can't know if his other windows are still there; and whoever wants that has a button for it |
-| The setting only in memory | it would be off after a restart without anybody saying so, and he would think that it is on |
+| An `OperatorCancel` for the trader | it would work where the trader can't cancel, and it would look as if a person had done it |
+| To cancel at once when the trader signs out | the page can't know if other windows of the trader are still there; and whoever wants that has a button for it |
+| The setting only in memory | it would be off after a restart without anybody saying so, and the trader would think that it is on |
 
 ## D95 - A name can have a password (extends D75, D76, D77 and D91)
-Whoever took a name could prove it only with the token in his browser. On another computer, or after 30 days, only the operator could help him, and on a computer that others use, too, he left it behind. D75 had no passwords, because there
+Whoever took a name could prove it only with the token in their browser. On another computer, or after 30 days, only the operator could help, and on a computer that others use too, the token stayed behind. D75 had no passwords, because there
 was nothing worth them. That was a choice for a demo, and not for a market that somebody comes back to.
 
 - **A password belongs to a name, and it is the trader's choice** unless the operator says otherwise. Everybody who had a name before keeps it as it was. So nothing that worked stops working, and whoever only wants to look does not have to
@@ -1565,7 +1565,7 @@ was nothing worth them. That was a choice for a demo, and not for a market that 
 - **The machine that is asked checks the password itself.** It has the record. A new one goes through the leader and the journal like every change of a claim.
 - **Only one change of a claim at a time.** With three machines there is a moment in which a change is written down and not confirmed yet, and in it the old token is still good. Whoever had stolen one could use this moment to make a new claim behind the
   operator's, and be in again. That was so before passwords, too. Now the second one is refused until the first one counts.
-- **The operator's "take it back" takes the password as well.** He does it because somebody has to stay out, or has forgotten his password. In both cases the old one is in the way.
+- **When the operator revokes a trader's tokens, the password goes as well.** The reason is that somebody has to stay out, or has forgotten the password. In both cases the old one is in the way.
 - **No password over plain HTTP** from another computer. The tokens there can be stolen, too, but they are worth nothing anywhere else.
 
 | Rejected | Why |
@@ -1578,7 +1578,7 @@ was nothing worth them. That was a choice for a demo, and not for a market that 
 | To check passwords in a list of stolen ones | a large file that gets old, or a question to a stranger |
 | Passwords in the log | everybody reads the log |
 
-## D96 - What everybody may see (extends D43, D58, D76 and D91)
+## D96 - Public market data: what everybody may see (extends D43, D58, D76 and D91)
 Without a name there was nothing to see on a server but the status, or with `--public-log` everything: every order, every change, everything that was refused, and which of it comes from the same trader. A market shows its prices to everybody, and
 that much only to nobody.
 
@@ -1590,7 +1590,7 @@ that much only to nobody.
 - **It is made anew every quarter of a second at most.** That is often enough for eyes, it costs the same for one reader or 300, and nobody without a name can watch every single step of the others.
 - **An answer has everything in it**, and not only what has changed. So nobody can miss a piece, and there is nothing to put together. With 20 prices and 50 trades it is small.
 - **The trades since the start.** The ones before are in the log, and to look for them there would cost every start something. The last price is known also after a start.
-- **Off by default**, like the log. Who has a server for his friends does not want to show it to everybody because of an update.
+- **Off by default**, like the log. Somebody who runs a server for their friends does not want to show it to everybody because of an update.
 
 | Rejected | Why |
 |---|---|
@@ -1600,8 +1600,8 @@ that much only to nobody.
 | On by default if everybody can take a name anyway | then the switch for names would silently decide about this, too |
 | CORS headers for pages of other sites | nobody has asked for it, and "no other site may read an answer" is a sentence without exceptions as long as there is none |
 
-## D97 - A chain over the log shows if somebody has changed it (extends D38, D41, D63 and D66)
-The checksum of a record finds a flipped bit. It is no protection against somebody who changes a quantity: he computes the new checksum with one line of code. The start then opened the market with his log, also if an event was missing, if two had
+## D97 - A hash chain over the log shows whether somebody has changed it (extends D38, D41, D63 and D66)
+The checksum of a record finds a flipped bit. It is no protection against somebody who changes a quantity and computes the new checksum with one line of code. The start then opened the market with that log, even if an event was missing, if two had
 changed places, or if there was one more.
 
 - **A head is the SHA-256 of the log up to an event.** SHA-256 works through its input piece by piece, and each step takes the result of the one before. So a head stands for everything before it, in this order. That is what a chain of hashes from
@@ -1613,8 +1613,8 @@ changed places, or if there was one more.
   possible to refuse without a doubt. The simulator checks it with power cuts, failed fsyncs and flipped bits.
 - **A line that can't be read is passed over.** After a power cut the end of this file can be anything. The heads around it say the same, so nothing is lost. A line has a checksum, so that a mistake of the disk in this file is not taken for a change of the log.
 - **A clean stop is written down.** Otherwise somebody could add events to a market that is off: a start would take them for the ones that came in after the last head.
-- **A changed log is refused, and `--accept-loss` does not help.** That is for events that are gone. Here all of them are there, and some are wrong. Whoever wants to go on has to take the chain away with his own hands.
-- **It has no key, and says so.** The program has to be able to write heads, so whoever has its rights can do it, too. What is out of his reach is a head that is somewhere else. The server prints one for that at every start and stop, and `npm run chain` compares.
+- **A changed log is refused, and `--accept-loss` does not help.** That is for events that are gone. Here all of them are there, and some are wrong. Whoever wants to go on has to take the chain away by hand.
+- **It has no key, and says so.** The program has to be able to write heads, so whoever has its rights can do it too. What is out of their reach is a head that is somewhere else. The server prints one for that at every start and stop, and `npm run chain` compares.
 
 | Rejected | Why |
 |---|---|

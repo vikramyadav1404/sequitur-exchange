@@ -9,5 +9,5 @@ three published levels and come back (124100 comes back with another size).
 npm run lobster -- examples/lobster/tiny_message_3.csv examples/lobster/tiny_orderbook_3.csv --engine
 ```
 
-Real files are not part of this repository: the LOBSTER website states no licence that would allow passing
-them on. See "Real market data" in the main README for where to get free samples.
+Real files are not part of this repository, because the LOBSTER website states no licence that would allow passing
+them on. [Real market data](../../docs/market-data.md#where-to-get-data) says where to get free samples.

@@ -1,9 +1,10 @@
 # Four TLA+ models
 
-Most of this page is about the first one, of the log, snapshots and recovery. The second one, of
-[continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit), the third one, of
-[three machines](#the-third-model-three-machines), and the fourth one, of [an order that is changed while others trade with
-it](#the-fourth-model-an-order-that-is-changed-while-others-trade-with-it), are at the end.
+Most of this page is about the first model, which covers the log, snapshots and recovery. The other three follow at the end:
+
+- [continuous trading and the position limit](#the-second-model-continuous-trading-and-the-position-limit),
+- [three machines](#the-third-model-three-machines),
+- [an order that is changed while others trade with it](#the-fourth-model-an-order-that-is-changed-while-others-trade-with-it).
 
 [spec/Recovery.tla](../spec/Recovery.tla) describes the durable exchange as a small state machine, and
 the model checker TLC tries every order in which its steps and the faults can happen, within bounds.
@@ -18,8 +19,9 @@ npm run tla                               # all models must pass, and every brok
 npm run tla -- --skip refuse-damage       # one broken variant: prints its counterexample, exit code 1
 ```
 
-Needs Java 11 or newer. The script downloads the pinned TLA+ tools once into `.tools/` (not committed)
-and checks their SHA-256. In CI it is a manual workflow (`.github/workflows/tla.yml`).
+You need Java 11 or newer. The script downloads the pinned TLA+ tools once into `.tools/` (not committed)
+and checks their SHA-256. On GitHub this is a workflow that is started by hand (`.github/workflows/tla.yml`); it does not
+run on every push.
 
 ## What the model says
 
@@ -36,8 +38,8 @@ different histories, and that is exactly what one of the bugs was about (BUG_DIA
 | `state`, `pending` | `DurableExchange.state`, `FileLogWriter.sinceSync` |
 | `next`, `acked`, `flushed`, `promise`, `hit`, `gone`, `faults` | only for the invariants and the bounds; the exchange does not have them |
 
-A mark (D69) is a snapshot without a state: it is written after the same flush, and only the question if it is ahead of the log is
-asked about it. So for the model it is one of `snaps`, and has no steps of its own. The simulator runs the real code with marks
+A mark (D69) is a snapshot without a state. It is written after the same flush, and all that matters about it is whether it is ahead of
+the log. So for the model it is one of `snaps`, and has no steps of its own. The simulator runs the real code with marks
 (`npm run sim -- --growing`).
 
 A record in the log is good or not (does its checksum fit?), and whole or not (was it written to its end?). A crash can leave one
@@ -68,7 +70,7 @@ that is neither at the end of the log. Damage hits a record that was whole.
 | `Damage` | `src/storage/fs.ts` > `corrupt` | a bit flips in one log record |
 
 A failed fsync is not an action of its own: the exchange stops, which is the same as `Die` just before that
-fsync. `Die` and `PowerCut` can happen at every step, also in the middle of a snapshot or of recovery.
+fsync. `Die` and `PowerCut` can happen at every step, even in the middle of a snapshot or of recovery.
 
 The disk of the model is less kind than the one of the simulator. A changed name that was not fsynced
 may or may not survive a power cut, and a log that was cut but not fsynced can come back at its old length.
@@ -86,7 +88,7 @@ may or may not survive a power cut, and a log that was cut but not fsynced can c
 | `SnapshotsAreWhole` | a file under a real snapshot name is complete (D40) |
 
 `PromiseKept` used to leave out all records from the first damaged one on. That was what the code did, and not what a trader
-wants, so the model was content with a recovery that deleted good records (BUG_DIARY B14).
+wants, so the model accepted a recovery that deleted good records (BUG_DIARY B14).
 
 ## Can the model fail?
 
@@ -200,11 +202,11 @@ change the numbers in the `.cfg` file.
 - Records that a newer version has written: recovery refuses such a log and changes nothing (D59).
 - The engine: applying an event only appends its number. The second model is about it.
 - Another version of the program that gives other answers for the same log (D70), and the second reading of the log that finds it.
-- That a start ends at all. The model says what must never happen, not what has to happen some time.
+- Whether a start ever finishes. The model says what must never happen, not what has to happen in the end.
 - Damaged snapshots: their hash is checked, and a snapshot that is skipped is the same as one that does not
   exist. That the hash covers everything is not visible here (B7 was such a bug).
 - A disk that loses pages after a failed fsync but still shows them to readers (D49, known limit).
-- That the code does what the model says. The table of actions is checked by hand; the test
+- Whether the code does what the model says. The table of actions was checked by hand; the test
   `test/tla.test.ts` only makes sure that no action, step or function in it is missing.
 
 ## The second model: continuous trading and the position limit
@@ -229,8 +231,8 @@ that is accepted. TLC tries every sequence of them within the bounds of `spec/Ma
 | `PlacesAreKeptOrLost` | an amend at the same price keeps the place in the queue if and only if it does not ask for more lots |
 | `NobodyTradesWithHimself` | in none of the four modes |
 | `PositionsCancelOut` | all positions together are 0 |
-| `LimitHolds` | no accepted command brings anybody beyond the limit, even if all of his open orders trade; and who is beyond it, because it was lowered, never gets further away |
-| `WayBackIsOpen` | who is beyond the limit and has no open orders on the way back can always send one for a single lot |
+| `LimitHolds` | no accepted command brings a trader beyond the limit, even if all of their open orders trade; and a trader who is beyond it, because it was lowered, never gets further away |
+| `WayBackIsOpen` | a trader who is beyond the limit and has no open orders on the way back can always send one for a single lot |
 
 | Rule left out | Breaks | Test of the real code |
 |---|---|---|
@@ -249,7 +251,7 @@ and then the limit is lowered to 1. Now an order for one lot on the way back is 
 
 ### The same steps as the code
 
-For this model it is not only checked by hand that the code does what it says. `test/engine/smallWorld.test.ts` tries every sequence of
+For this model, a program and not only a person checks that the code does what the model says. `test/engine/smallWorld.test.ts` tries every sequence of
 commands in the real engine, with the same bounds but 3 orders, and writes down every step from one state to another. A state is the book,
 the positions, the limit, the number of orders and the trades of the last command. TLC writes down the steps of the model. Both lists
 have to be the same, and `spec/Matching.states.json` holds their length and their SHA-256. `npm test` compares the engine with that
@@ -259,13 +261,13 @@ file, `npm run tla` the model. So within these bounds nothing can happen in the 
 
 Amends by the whole quantity: `test/engine/smallWorld.test.ts` shows that in every one of these states each of them is an amend by what is left, or a cancel, and both are here.
 FOK and post-only orders, the collar, the largest order size, limits for single traders, orders without a participant, refused commands (they change nothing), trading phases
-and the closing auction, and all large numbers. These are tested: [SPEC.md](../SPEC.md), "Checks that do not depend on the engine". The bounds are small,
-so what needs a fifth order or a third price is not found. This is a check of all cases within the bounds and no proof for all markets.
+and the closing auction, and all large numbers. These are tested: see "Checks that do not depend on the engine" in [SPEC.md](../SPEC.md). The bounds are small,
+so a mistake that needs a fifth order or a third price is not found. This checks all cases within the bounds. It is not a proof for all markets.
 
 ## The third model: three machines
 
 [spec/Cluster.tla](../spec/Cluster.tla) is the protocol by which three machines keep one history (D83, D84; [cluster.md](cluster.md)). Messages are a
-set, and one that has arrived can stay in it. So it can come late, twice, in another order or never, and that includes every way to
+set, and one that has arrived can stay in it. So a message can come late, twice, in another order or never, and that includes every way to
 cut the network. A step of the model is one message, one decision of the operator, or one accident.
 
 | Action | Function | Step |
@@ -316,10 +318,10 @@ cut the network. A step of the model is one message, one decision of the operato
 Until D90 the rule `disk` broke `CommittedStays`. A machine that has started again asks the others now, so what one of them has not written down is no longer enough to lose a confirmed order. It is on one
 disk only, and the next accident takes it.
 
-The bounds are in `spec/Cluster.cfg`, and `spec/Cluster.bounds.json` has the other ones that are checked, too: two terms, one order, one message on its way at
+The bounds are in `spec/Cluster.cfg`, and `spec/Cluster.bounds.json` has the other ones that are checked as well: two terms, one order, one message on its way at
 a time, and one restart, one burnt machine or one old disk (a copy from the beginning; `npm run cluster:sim -- --all` tries copies of any moment, with the real code). One search begins later, in the situation of figure 8 of the Raft paper, because the way there is long.
 
-What it leaves out: what is in an order and what the engine does with it; time, so it does not say that anything gets done in the end; how a follower finds the
+What it leaves out: what is in an order and what the engine does with it; time, so it does not say that anything is ever finished; how a follower finds the
 place from which it has to ask (the model lets it ask from everywhere); that old entries leave the journal and a machine gets them from the log; the claims of names;
 damaged disks; two machines that burn at once; the word of the operator (`trust`, D90); and keys. `npm run cluster:sim` has most of that, with the real code: along single paths, and with `--all` in every
 order within small bounds. **None of this is a proof.** What needs a third order, a fifth term or two slow messages at once is not looked at here.
@@ -331,14 +333,14 @@ order, the requests of its sender, and the way between them and the market (D87)
 
 | Action | Function | Step |
 |---|---|---|
-| `SomeRequest` | `web/src/exchange/amend.ts` > `amendCommand` | the trader asks for another quantity of the whole order, or for its end; he does not know what has filled |
+| `SomeRequest` | `web/src/exchange/amend.ts` > `amendCommand` | the trader asks for another quantity of the whole order, or for its end, without knowing what has filled |
 | `SomeArrival` | `src/risk/riskGate.ts` > `checkOrder`, `src/book/orderBook.ts` > `amend`, `src/book/orderBook.ts` > `endByAmend`, `src/book/orderBook.ts` > `cancel` | what is left is the whole minus what is filled by now; if that is nothing, the order ends |
 | `SomeTrade` | `src/book/lifecycle.ts` > `fill` | others trade with it |
 | `SomeSelfMatch` | `src/book/orderBook.ts` > `selfMatch` | self-match prevention takes lots off it, so the order itself gets smaller (D30) |
 
 | Must always hold | Meaning |
 |---|---|
-| `NeverMoreThanAskedFor` | whatever crosses on the way, nobody trades more than the largest quantity that he has ever asked for |
+| `NeverMoreThanAskedFor` | whatever crosses on the way, nobody trades more than the largest quantity they ever asked for |
 | `AnAmendIsKept` | once an amend has arrived, the order gets no further than it says, or stays where it is if it is further already |
 | `WholeIsFilledAndLeft` | the whole order is what it has filled and what is left of it, as long as it is open |
 | `NoLargerThanAllowed` | no order gets beyond the largest quantity in steps |
@@ -359,7 +361,7 @@ order, the requests of its sender, and the way between them and the market (D87)
    1  Request             an amend to 2 is on its way
    2  SomeTrade           filled = 1, left = 1
    3  SomeArrival         left = 2
-   4  SomeTrade           filled = 3, and 2 is the most that he has ever asked for
+   4  SomeTrade           filled = 3, and 2 is the most that was ever asked for
 ```
 
 As with the second model, the engine is compared with this one step by step. `test/engine/amendWorld.test.ts` does everything that can happen here with the real engine, every amend also with a new price, so
@@ -368,4 +370,4 @@ that the order leaves its place in the book and comes back. `spec/Amend.states.j
 The bounds (`spec/Amend.cfg`): quantities from 1 to 5, no order above 4, and 3 requests. Every rule that is left out shows with 2 requests and an order of 2.
 
 What it leaves out: prices and the other orders in the book (the second model), the position limit and the phases, and that the page asks again until it has an answer (D60). A request with a ref counts once
-(D59). Here one can count twice, and nothing of the above needs that it does not.
+(D59). Here one can count twice, and nothing above relies on it counting only once.

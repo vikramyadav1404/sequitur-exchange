@@ -1,6 +1,6 @@
 // Usage: node dist/cli/recover.js <dir> [--accept-loss]
-// Crash recovery for a durable exchange directory (<dir>/log.ndjson + snap-*.json), see D41, D63 and the README section
-// "How recovery works". Cuts off a last write that was not finished, picks the newest valid snapshot, replays the log after
+// Crash recovery for a durable exchange directory (<dir>/log.ndjson + snap-*.json), see D41, D63 and
+// docs/crash-recovery.md. Cuts off a last write that was not finished, picks the newest valid snapshot, replays the log after
 // it, and prints what it did plus the recovered state hash.
 // If the log is damaged, it only says so and changes nothing. With --accept-loss it then goes on without everything after the
 // damage: it cuts the log there and renames later snapshots to *.stale. What it cuts off is always kept, in log.cut-<seq>.
