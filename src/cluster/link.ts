@@ -107,11 +107,16 @@ export class PeerLinks {
     const text = JSON.stringify(body);
     const options = {
       host, port, path, method: "POST", agent: this.agent(to, path === "/member" ? "questions" : "commands"),
-      timeout: ms, ...(stop === undefined ? {} : { signal: stop }),
+      timeout: ms,
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(text) },
     };
+    let stopped = (): void => {};
     return new Promise((done, fail) => {
-      const tooLate = (): void => void req.destroy(new Error(`machine ${to} does not answer`));
+      // Node says nothing about a question that still waits for a connection before it has one, not even that it was given up. So the one who asks hears it from here (B54).
+      const giveUp = (why: Error): void => (clearTimeout(timer), req.destroy(why), fail(why));
+      const tooLate = (): void => giveUp(new Error(`machine ${to} does not answer`));
+      stopped = () => giveUp(new Error("nobody wants to know this any more"));
+      stop?.addEventListener("abort", stopped);
       // `timeout` is about a connection on which nothing happens. This is also about a question that still waits for one.
       const timer = setTimeout(tooLate, ms);
       const req = request(options, (res) => {
@@ -125,7 +130,8 @@ export class PeerLinks {
       req.on("timeout", tooLate);
       req.on("error", (e) => (clearTimeout(timer), fail(e)));
       req.end(text);
-    });
+      if (stop?.aborted === true) stopped();
+    }).finally(() => stop?.removeEventListener("abort", stopped));
   }
 
   /**

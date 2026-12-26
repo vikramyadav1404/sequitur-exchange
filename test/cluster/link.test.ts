@@ -32,7 +32,7 @@ async function start(change: (c: ClusterConfig) => ClusterConfig = (c) => c, ans
 describe("a connection between machines", () => {
   it("knows who the other side is by its key, and brings a question and its answer", async () => {
     const { all, heard, as } = await start();
-    for (const who of ["2", "3", "operator"]) expect(await as(all[who] as ClusterConfig).ask(1, "/x", { a: "\u00fc" }, 2_000)).toEqual({ you: who === "operator" ? who : Number(who) });
+    for (const who of ["2", "3", "operator"]) expect(await as(all[who] as ClusterConfig).ask(1, "/x", { a: "\u00fc" }, 60_000)).toEqual({ you: who === "operator" ? who : Number(who) });
     expect(heard).toEqual([[2, "/x", { a: "\u00fc" }], [3, "/x", { a: "\u00fc" }], ["operator", "/x", { a: "\u00fc" }]]);
   });
 
@@ -46,7 +46,7 @@ describe("a connection between machines", () => {
       { ...two, cluster: "c-other" },
       files()["2"] as ClusterConfig,
     ];
-    for (const c of strangers) await expect(as(c).ask(1, "/x", {}, 2_000)).rejects.toThrow();
+    for (const c of strangers) await expect(as(c).ask(1, "/x", {}, 60_000)).rejects.toThrow();
     expect([heard, refused.length]).toEqual([[], strangers.length]);
     for (const why of refused) expect(why).toMatch(/^127\.0\.0\.1: ERR_SSL_\w+$/);
   });
@@ -56,7 +56,7 @@ describe("a connection between machines", () => {
     let made = 0;
     server.on("secureConnection", () => made++);
     const links = as(all["2"] as ClusterConfig);
-    for (let k = 0; k < 5; k++) await links.ask(1, "/x", {}, 2_000);
+    for (let k = 0; k < 5; k++) await links.ask(1, "/x", {}, 60_000);
     const now = (): Promise<number> => new Promise((done) => server.getConnections((_, n) => done(n)));
     expect([made, await now()]).toEqual([1, 1]);
     links.close();
@@ -64,31 +64,40 @@ describe("a connection between machines", () => {
   });
 
   it("for questions is there also if many commands wait for their confirmation, and nobody waits longer than he wants", async () => {
-    const { all, as, server } = await start(undefined, (_, path) => (path === "/member" ? Promise.resolve("a vote") : new Promise(() => {})));
+    let waiting = 0;
+    const { all, as, server } = await start(undefined, (_, path) => (path === "/member" ? Promise.resolve("a vote") : (waiting++, new Promise(() => {}))));
     const links = as(all["2"] as ClusterConfig);
-    const commands = Array.from({ length: 60 }, () => links.ask(1, "/order", {}, 700).then(() => "an answer", (e: Error) => e.message));
-    await new Promise((done) => setTimeout(done, 300));
-    expect(await links.ask(1, "/member", {}, 300)).toBe("a vote");
+    const end = new AbortController();
+    const commands = Array.from({ length: 60 }, () => links.ask(1, "/order", {}, 3_600_000, end.signal).then(() => "an answer", () => "given up"));
+    await expect.poll(() => waiting).toBe(24); // so many connections there are for commands
+    expect(await links.ask(1, "/member", {}, 60_000)).toBe("a vote");
     expect(await new Promise((done) => server.getConnections((_, n) => done(n)))).toBe(25);
-    expect(new Set(await Promise.all(commands))).toEqual(new Set(["machine 1 does not answer"]));
+    expect(waiting).toBe(24); // the others are still in line
+    // Whoever comes now stands in line, too, and waits as long as he wants and not longer (B54). So do the ones to whom nobody answers.
+    const why = (l: PeerLinks, n: number) => Promise.all(Array.from({ length: n }, () => l.ask(1, "/order", {}, 700).then(() => "an answer", (e: Error) => e.message)));
+    expect(new Set([...(await why(links, 10)), ...(await why(as(all["3"] as ClusterConfig), 60))])).toEqual(new Set(["machine 1 does not answer"]));
+    // Nor does anybody wait who does not want to any more, not even for a place in the line (B54).
+    end.abort();
+    expect(new Set(await Promise.all(commands))).toEqual(new Set(["given up"]));
+    await expect(links.ask(1, "/order", {}, 3_600_000, end.signal)).rejects.toThrow("nobody wants to know this any more");
   });
 
   it("says why there is no answer, and tells the one who answers if nobody waits for it any more", async () => {
-    let hungUp = false;
+    let [waits, hungUp] = [false, false];
     const { all, as } = await start(undefined, async (_, path, __, gone) => {
       if (path !== "/wait") throw new Error("there is no answer to this");
+      waits = true;
       await new Promise<void>((done) => gone.addEventListener("abort", () => done()));
       hungUp = true;
     });
     const links = as(all["3"] as ClusterConfig);
-    await expect(links.ask(1, "/x", {}, 2_000)).rejects.toThrow("machine 1: there is no answer to this");
+    await expect(links.ask(1, "/x", {}, 60_000)).rejects.toThrow("machine 1: there is no answer to this");
     const stop = new AbortController();
-    const waits = links.ask(1, "/wait", {}, 5_000, stop.signal);
-    setTimeout(() => stop.abort(), 100);
-    const begun = performance.now();
-    await expect(waits).rejects.toThrow();
+    const answer = expect(links.ask(1, "/wait", {}, 3_600_000, stop.signal)).rejects.toThrow(); // it would wait for an hour
+    await expect.poll(() => waits).toBe(true);
+    stop.abort();
+    await answer;
     await expect.poll(() => hungUp).toBe(true);
-    expect(performance.now() - begun).toBeLessThan(2_500);
   });
 
   it("names its key in the same way in every version, because machines are updated one after the other", async () => {
@@ -101,7 +110,7 @@ describe("a connection between machines", () => {
     const c = files()["2"] as ClusterConfig;
     const links = new PeerLinks({ ...c, cluster: "c-one", nodes: { ...c.nodes, 1: { host: "127.0.0.1", port } }, keys: { ...c.keys, 1: ["01".repeat(32)] } });
     open.push(() => links.close());
-    await expect(links.ask(1, "/x", {}, 2_000)).rejects.toThrow();
+    await expect(links.ask(1, "/x", {}, 60_000)).rejects.toThrow();
     expect(said).toEqual(["c-one/2.6cd1a1fe"]);
   });
 
@@ -118,7 +127,7 @@ describe("a connection between machines", () => {
     const fake = await start();
     const links = new PeerLinks({ ...(all["2"] as ClusterConfig), nodes: { 1: { host: "127.0.0.1", port: fake.port }, 2: { host: "x", port: 1 }, 3: { host: "x", port: 1 } } });
     open.push(() => links.close());
-    await expect(links.ask(1, "/x", { secret: 1 }, 2_000)).rejects.toThrow();
+    await expect(links.ask(1, "/x", { secret: 1 }, 60_000)).rejects.toThrow();
     expect([heard, fake.heard]).toEqual([[], []]);
   });
 
@@ -127,16 +136,16 @@ describe("a connection between machines", () => {
     const { all, as } = await start((c) => ({ ...c, keys: { ...c.keys, 2: [...(c.keys[2] ?? []), fresh] } }));
     const two = all["2"] as ClusterConfig;
     const old = two.keys[1] as readonly string[];
-    for (const keys of [old, [...old, fresh], [fresh, ...old], [fresh]]) expect(await as({ ...two, keys: { ...two.keys, 1: keys } }).ask(1, "/x", {}, 2_000)).toEqual({ you: 2 });
+    for (const keys of [old, [...old, fresh], [fresh, ...old], [fresh]]) expect(await as({ ...two, keys: { ...two.keys, 1: keys } }).ask(1, "/x", {}, 60_000)).toEqual({ you: 2 });
   });
 
   it("does not take a message that is too long, and does not wait for ever", async () => {
     const { all, heard, as } = await start();
     const links2 = as(all["2"] as ClusterConfig);
-    expect(await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 2), 5_000)).toEqual({ you: 2 }); // with its quotes just as long as allowed
+    expect(await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 2), 60_000)).toEqual({ you: 2 }); // with its quotes just as long as allowed
     expect(heard.splice(0)).toHaveLength(1);
     // It is not read to its end: the connection is cut off, so there is no answer either.
-    const why = await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 1), 5_000).then(() => "an answer", (e: Error) => e.message);
+    const why = await links2.ask(1, "/x", "x".repeat(MAX_MESSAGE - 1), 60_000).then(() => "an answer", (e: Error) => e.message);
     expect(why).not.toMatch(/^an answer|^machine 1/);
     expect(heard).toEqual([]);
     const silent = (await import("node:net")).createServer(() => {});

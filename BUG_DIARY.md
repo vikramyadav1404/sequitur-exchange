@@ -545,6 +545,18 @@ A bug in the first version of the fix for B14. It was found before that was comm
 - **Covered by**: `test/cli/serveSafely.test.ts` > "the debugger does not open when somebody sends its signal ($way)". It takes the flags from `package.json`, and shows with a second program that the
   debugger does open without them.
 
+## B54 - REAL: a machine that stood in line for a connection to another one waited longer than it wanted
+- **Found by**: taking the fixed times out of the tests, because a slow computer does not keep to them. The new test lets the commands in front of the line wait for ever, and a few more behind them for less
+  than a second. Those did not come back.
+- **Counterexample**: two connections, and on both a question that waits three seconds. A third one, behind them, wants its answer in 0.3 seconds. It hears after three that it is too late.
+- **Root cause**: the program ends such a question with `destroy`. Node tells that to a question that has a connection. One that still waits for a connection hears it when it gets one.
+- **What it could do**: a machine tells the leader once a second whom it has heard (D94), on the same connections as the commands. With 24 commands that got no answer in front of it, that word would have been
+  held up for as long as they wait, and none after it was sent. This was read in the code, and never seen in a market. Most of the time it changes nothing: the leader does not count
+  who is gone while it can't confirm anything.
+- **Why no test had noticed**: there was one, but in it all of them wanted to wait equally long. Then the ones in front are over first, and make room in time.
+- **Fix**: whoever asks is told by the program itself when his time is over, or when nobody wants to know it any more, and not by Node.
+- **Covered by**: `test/cluster/link.test.ts` > "for questions is there also if many commands wait for their confirmation, and nobody waits longer than he wants".
+
 ## T1 - TEST GAP: the property tests never saw more than about 10 commands
 Not a bug in the code, but in how it was tested.
 - **Found by**: building LOBSTER files from generated runs. A run that was meant to have up to 120 commands
