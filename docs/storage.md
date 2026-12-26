@@ -133,7 +133,8 @@ its next command, before it writes.) After a crash there is nothing to clean up.
 ## What is taken for granted
 
 All of this was tried on Linux with ext4 only: with real processes, `kill -9`, links, mounts, namespaces like the ones of a second
-container, a full disk, and system calls that were made to fail. No power was cut. Windows and macOS were not tried. What stands
+container, a full disk, and system calls that were made to fail. No computer with a disk of its own has lost its power in a test. One virtual
+machine was switched off without a shutdown, once ([cluster.md](cluster.md#on-three-separate-virtual-machines)). Windows and macOS were not tried. What stands
 here about them was read, and "?" means that nobody has looked it up.
 
 | Assumption | Who needs it | Linux | macOS | Windows | If it is wrong |

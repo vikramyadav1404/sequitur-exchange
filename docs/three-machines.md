@@ -533,3 +533,6 @@ To try and to measure:
 - three real machines: pull the plug, cut the network, take a disk away;
 - how long an order waits for the second disk, and how long the market stands still in a change of the main;
 - the guide above, by somebody who has not written it.
+
+This list belongs to the design. What has been tried since then, with the program that was built in the end, also on three separate virtual machines, and what
+has not: [cluster.md](cluster.md#how-it-was-tried).

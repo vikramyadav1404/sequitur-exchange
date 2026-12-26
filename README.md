@@ -652,8 +652,10 @@ incoming order, U = order ids accepted so far.
   Only totals over several traders can be above it (a level in the feed, the volume that an auction reports). They are rounded then,
   because JavaScript numbers are doubles. (D54, D74)
 - With one machine the market is gone if its disk dies. With three ([docs/cluster.md](docs/cluster.md), D83) it stands still until a person has chosen another leader, two of
-  them have to reach each other, and every event is written twice on each. It was tried with simulated disks, with a model within small bounds, and with
-  processes on one computer; not with three real machines, and nobody else has examined it.
+  them have to reach each other, and every event is written twice on each. It was tried with simulated disks, with a model within small bounds, with
+  processes on one computer, and once on three separate virtual machines of a cloud. That was a matter of minutes, all three were in one region, the network was
+  cut inside a machine, and the old disk was an old copy of the data folder; [what it showed, and what not](docs/cluster.md#on-three-separate-virtual-machines).
+  Nobody else has examined it.
 - A damaged log can't be repaired here, only refused or cut. The market can't go on from a good snapshot behind the damage either,
   because every browser replays the log from its first event (D63).
 - The market lock was tried on Linux only. On a network drive, or between a virtual machine and its host, it may not hold; then

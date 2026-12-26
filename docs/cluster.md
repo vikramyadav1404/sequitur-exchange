@@ -3,7 +3,7 @@
 The market can run on three machines (D83 to D86). Then a confirmed order is on two disks, one machine can fail or burn, and the market goes on. This page says
 what that promises, how it works, and what the operator does. The older [three-machines.md](three-machines.md) is the design that this comes from.
 
-It is a small implementation of a known protocol, tried as this page says at its end. Nobody else has examined it, and it has never run for real.
+It is a small implementation of a known protocol, tried as this page says at its end. Nobody else has examined it, and nobody has used it for real.
 
 ## What it promises, and what it does not
 
@@ -231,4 +231,29 @@ that time. Look at it (`npm run replay`), and begin a new cluster with it (`init
 | `npm run tla` | the protocol as a TLA+ model ([tla.md](tla.md)) |
 
 With real processes, by hand, on one Linux computer: each with a network and a file system of its own (`ip netns`, `unshare`, a loop device), killed, frozen, cut off, with a full disk, with a disk
-that can't be written, burnt, and with a slow network. That is **not** three real machines, and no power cut of a real disk.
+that can't be written, burnt, and with a slow network. These three shared one computer and one real disk.
+
+### On three separate virtual machines
+
+Once, on 26 December 2026: three small Linux machines at Azure, each with a disk of its own, in one availability set, with which Azure spreads them over several physical servers. A trader on
+each of them sent orders all the time, and sent an order again, with the same ref, until it was confirmed. A script played the operator.
+
+| What was done | What was seen |
+|---|---|
+| The program of the leader was killed (`kill -9`) | the operator chose another leader, the market went on, and the old one came back as a follower |
+| The leader was cut off from both others | the operator chose another leader, and with it the market went on. The old one still took itself for the leader, got new orders, and confirmed none of them. When the network was back it dropped the entry that only it had, and followed |
+| The whole machine of the leader was switched off from outside, without a shutdown | the operator chose another leader, and the market went on. The machine started again, had every entry from before, and counted again |
+| One machine got an old copy of its data folder back, while another one was behind, and the only one with the newest orders was off | neither of the two could be made the leader, and nothing was confirmed. When the third one was back, it led, and the others got from it what they did not have |
+
+At the end the three logs were the same, byte for byte, a replay gave the same state on each machine, and `npm run chain` found nothing wrong. Every order that had been confirmed to
+a trader was in the log, at the place that he had been told, and none was there twice.
+
+What this does **not** show:
+
+- **All three were in one region**, and two of them shared a fault domain, which means a power supply and a network switch. Nothing is known about machines that are far apart, or about a region that fails.
+- **No machine became the leader by itself.** The operator chose every new one, as it is meant to be (D84). The script asked at once, because it knew what was coming. A person needs longer, and the market stands still until then.
+- **The network was cut inside a machine**, with rules of its firewall that dropped everything to and from the two others, except ssh. No cable was pulled and no switch failed.
+- **The old disk was an old copy of the data folder**, not the image of a whole disk that somebody has put back.
+- **Switching off a virtual machine is not pulling the plug** of a computer with its own disk. The disk of such a machine is a service of the cloud and goes on without it.
+- **It took minutes**, with three traders and one trouble at a time. It was no long run, no heavy load, and no real use.
+- **Nothing repeats it.** It is not part of `npm test`, so it speaks only for the program as it was on that day.
