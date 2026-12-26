@@ -225,8 +225,12 @@ describe("with real connections", () => {
     last.runner.close();
     two.runner.close();
     const back = start(2 as NodeNr);
-    await expect.poll(() => [back.member.leaderNow(), back.member.state().waitsFor], { timeout: 5_000 }).toEqual([1, [3]]);
-    expect(one.member.state().others.find((o) => o.node === 2)?.joined).toBe(false);
+    // Machine 2 knows who leads a moment before it asks for entries, and machine 1 hears of the new start with that question. A busy computer can look just in between.
+    const now = () => [back.member.leaderNow(), back.member.state().waitsFor, one.member.state().others.find((o) => o.node === 2)?.joined];
+    await expect.poll(now, { timeout: 5_000 }).toEqual([1, [3], false]);
+    const asked = one.runner.figures().behind;
+    await new Promise((done) => setTimeout(done, 1_500)); // longer than a leader keeps a question: more of them have come by now
+    expect([...now(), one.runner.figures().behind]).toEqual([1, [3], false, asked]); // and what it says does not count, however often it says it
     start(3 as NodeNr);
     await expect.poll(() => [back.member.state().role, one.member.state().others.every((o) => o.joined)], { timeout: 10_000 }).toEqual(["follower", true]);
   });

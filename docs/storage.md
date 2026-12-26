@@ -90,6 +90,9 @@ npm run chain -- data/market
 | taken `log.chain` away as well | **not refused**, but the next start says that it had no head. After the first start of this version, and without an accepted loss, that must never happen |
 | made a new `log.chain` for the changed log | **not noticed**, except with a head that is somewhere else |
 
+On Windows only Ctrl+C is such a stop. Windows has no SIGTERM: a program that is ended there by another one, for example by the task manager, can't do anything any more, just as after a
+kill. No confirmed order is lost by that, but the log is not closed.
+
 There is no secret in this file, so it can't stop somebody who may write into the folder and knows what he does. What helps against him is a head that he can't reach. The server prints one when it starts and when it stops. Keep that line in another
 place, on paper, in a mail to yourself, or in the log of the host, and ask later:
 

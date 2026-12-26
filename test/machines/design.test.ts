@@ -9,7 +9,8 @@ import { readText } from "../support/text.js";
 const doc = readText("docs/three-machines.md");
 const rules = Object.keys(RULES) as Rule[];
 
-describe("docs/three-machines.md", () => {
+// Only calculation, so the time says something about the computer and nothing about the program. A busy Windows laptop can need many times as long as Linux.
+describe("docs/three-machines.md", { timeout: 600_000 }, () => {
   it("says in its first sentence that it is not built", () => {
     expect(doc.split("\n")[2]).toMatch(/^This is a design, and it is not built\./);
   });

@@ -42,7 +42,8 @@ const EXPECTED: Record<string, (n: number) => object[]> = {
   cancelApart: (n) => [...Array.from({ length: n }, (_, i) => ({ type: "Cancelled", orderId: 2 * (n - i) - 1, remainingQty: 1 })), { type: "AllCancelled", orders: n }],
 };
 
-describe("events with very many outputs", () => {
+// Only calculation, so the time says something about the computer and nothing about the program. A busy Windows laptop can need many times as long as Linux.
+describe("events with very many outputs", { timeout: 600_000 }, () => {
   it("they are more than a call can have arguments, so a list of them must never be spread", () => {
     const list = new Array<number>(N).fill(0);
     if (isMainThread) expect(() => Math.max(...list)).toThrow(RangeError); // another thread has a stack of another size

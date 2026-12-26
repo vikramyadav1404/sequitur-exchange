@@ -41,11 +41,13 @@ export async function cluster() {
   const operator = new PeerLinks(all["operator"] as ClusterConfig);
   onTestFinished(() => operator.close());
   const lead = (n: NodeNr, alone = false) => operator.ask(n, "/lead", { alone }, 20_000) as Promise<LeadReply>;
-  /** All three at work, and machine 1 leads. */
+  /** All three at work, machine 1 leads, and the two others have what it has written. Without that its last entries could still be on their way when a test begins. */
   const three = async () => {
     const machines = [start(1, true), start(2), start(3)] as const;
     await expect.poll(() => lead(1, true).then((r) => r.ready), { timeout: 10_000 }).toBe(true);
     await expect.poll(() => machines.map((m) => m.member.state().role), { timeout: 10_000 }).toEqual(["leader", "follower", "follower"]);
+    const entries = () => machines.map((m) => m.member.lastEntry());
+    await expect.poll(entries, { timeout: 10_000 }).toEqual(Array(3).fill(machines[0].member.lastEntry()));
     return machines;
   };
   /** Speak to the others as machine `nr`, without its program. */

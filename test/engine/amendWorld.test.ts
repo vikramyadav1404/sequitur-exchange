@@ -85,7 +85,8 @@ function everything(): { states: ReadonlySet<string>; steps: ReadonlySet<string>
   return { states, steps, outputs };
 }
 
-describe("an order that is changed while others trade with it", { timeout: 60_000 }, () => {
+// Only calculation, so the time says something about the computer and nothing about the program. A busy Windows laptop can need many times as long as Linux.
+describe("an order that is changed while others trade with it", { timeout: 600_000 }, () => {
   it("has the bounds of the TLA+ model", () => {
     for (const [constant, value] of [["Totals", `{${TOTALS.join(", ")}}`], ["MaxOrderQty", MAX_ORDER_QTY], ["MaxRequests", MAX_REQUESTS]] as const) expect(config).toContain(`  ${constant} = ${value}\n`);
   });

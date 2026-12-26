@@ -8,7 +8,8 @@ import { search } from "../../src/machines/search.js";
 
 const bounds = (orders: number, periods: number, burnt: number, restarts: number, late: 0 | 1 = 0, changes: 1 | 2 = 1): Bounds => ({ orders, periods, burnt, restarts, late, changes });
 
-describe("three machines", () => {
+// Only calculation, so the time says something about the computer and nothing about the program. A busy Windows laptop can need many times as long as Linux.
+describe("three machines", { timeout: 600_000 }, () => {
   it("needs one digit for every number", () => {
     expect(() => start(bounds(5, 5, 0, 0))).toThrow("one digit");
     expect(() => start(bounds(4, 5, 0, 1))).toThrow("one digit"); // after a restart a main writes one more first line

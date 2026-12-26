@@ -79,7 +79,8 @@ function everything(orders: number, visit: (state: EngineState, book: readonly O
   return { states, steps };
 }
 
-describe("a market where everything is tried", { timeout: 60_000 }, () => {
+// Only calculation, so the time says something about the computer and nothing about the program. A busy Windows laptop can need many times as long as Linux.
+describe("a market where everything is tried", { timeout: 600_000 }, () => {
   it("has the bounds of the TLA+ model", () => {
     const set = (values: readonly (number | string)[]) => `{${values.map((v) => (typeof v === "string" ? `"${v}"` : v)).join(", ")}}`;
     for (const [constant, values] of [["Traders", TRADERS], ["Prices", PRICES], ["Lots", LOTS], ["Limits", LIMITS], ["Modes", STP_MODES]] as const) {

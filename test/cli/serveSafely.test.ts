@@ -7,8 +7,13 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { nodeFs, othersCanRead } from "../../src/storage/nodeFs.js";
+import { start, stop as end, type Started as Program } from "../support/programs.js";
+
+// Most of the time here goes into starting programs, some of them more than twenty times in one test. How long one start takes is up to the computer: on a Windows
+// laptop this file has needed many times as long as on Linux. The limit is only there to end a test that hangs.
+vi.setConfig({ testTimeout: 300_000 });
 
 const posix = process.platform !== "win32"; // Windows has no modes, no ulimit and no SIGUSR1
 const root = mkdtempSync(join(tmpdir(), "seq-safely-"));
@@ -24,15 +29,13 @@ beforeAll(() => {
   writeFileSync(join(root, "web/dist/single/index.html"), "<p>the page</p>");
 }, 120_000);
 afterEach(async () => {
-  for (const p of running) await stop(p, "SIGKILL");
+  for (const p of running) await stop(p, "kill");
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-async function stop(p: ChildProcess, signal: "SIGKILL" | "SIGTERM"): Promise<void> {
+async function stop(p: ChildProcess, how: "ask" | "kill"): Promise<void> {
   running.delete(p);
-  if (p.exitCode !== null || p.signalCode !== null) return;
-  p.kill(signal);
-  await once(p, "exit");
+  await end(p, how);
 }
 
 async function freePort(): Promise<number> {
@@ -51,8 +54,8 @@ type Started = { process: ChildProcess; printed: () => string; port: number; get
 async function serve(dir: string, args: string[] = [], more: { env?: Record<string, string>; files?: number } = {}): Promise<Started> {
   const port = await freePort();
   const all = [program, "--dir", dir, "--port", String(port), "--no-house", ...args];
-  const options = { stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], env: { ...env, ...more.env } };
-  const p = more.files === undefined ? spawn(process.execPath, all, options) : spawn("sh", ["-c", `ulimit -n ${more.files} && exec "$0" "$@"`, process.execPath, ...all], options);
+  const vars = { ...env, ...more.env };
+  const p = more.files === undefined ? start(all, vars) : (spawn("sh", ["-c", `ulimit -n ${more.files} && exec "$0" "$@"`, process.execPath, ...all], { stdio: ["ignore", "pipe", "pipe"], env: vars }) as Program);
   running.add(p);
   let printed = "";
   await new Promise<void>((up, down) => {
@@ -94,7 +97,7 @@ describe("the settings", () => {
       expect(r.stderr).not.toContain("hunter2");
       expect(existsSync(dir)).toBe(false);
     }
-  }, 60_000);
+  });
 
   it("a server that others can reach shows its log to traders only, wants a ref, and answers under its own names only", async () => {
     const s = await serve(newDir(), ["--name", "market.example", "--proxy"]);
@@ -127,7 +130,7 @@ describe("a program that watches the server (D93)", () => {
     expect([number('sequitur_commands_total\\{type="NewLimit"\\}'), number("sequitur_events_total"), number("sequitur_order_seconds_count"), number("sequitur_ready")]).toEqual([3, 4, 3, 1]);
     expect([number("sequitur_fsync_seconds_count") > 5, number("sequitur_log_bytes")]).toEqual([true, statSync(join(dir, "log.ndjson")).size]);
     expect(text).not.toContain("Asha");
-    await stop(s.process, "SIGTERM");
+    await stop(s.process, "ask");
     expect(s.printed()).not.toContain(key);
   });
 });
@@ -140,7 +143,7 @@ describe("a trader who is gone (D94)", () => {
     const [asha, ravi] = [await enter(first, "Asha"), await enter(first, "Ravi")];
     for (const token of [asha, ravi]) expect((await first.post("/api/orders", buy, token)).status).toBe(200);
     for (const token of [asha, ravi]) expect(await (await first.post("/api/alive", { cancelAfter: 10 }, token)).json()).toEqual({ cancelAfter: 10 });
-    await stop(first.process, "SIGKILL");
+    await stop(first.process, "kill");
     const again = await serve(dir, [], { env: { SEQUITUR_OPERATOR_KEY: key } });
     const numbers = async () => (await (await again.get("/metrics", { "x-operator": key })).text()).split("\n").filter((l) => l.startsWith("sequitur_disconnect"));
     expect(await numbers()).toEqual(expect.arrayContaining(["sequitur_disconnect_timers 2", "sequitur_disconnect_cancels_total 0"]));
@@ -152,9 +155,9 @@ describe("a trader who is gone (D94)", () => {
     const { lines } = (await (await again.get("/api/log?after=0", { authorization: `Bearer ${ravi}` })).json()) as { lines: string[] };
     expect(lines.map((l) => JSON.parse(l) as { command: { type: string } }).map((e) => e.command.type)).toEqual(["ConfigSet", "NewLimit", "NewLimit", "CancelAll"]);
     expect(await (await again.post("/api/alive", {}, asha)).json()).toEqual({ cancelAfter: 10 });
-    await stop(again.process, "SIGTERM");
+    await stop(again.process, "ask");
     expect(again.process.exitCode).toBe(0);
-  }, 60_000);
+  });
 });
 
 describe("passwords (D95)", () => {
@@ -177,13 +180,13 @@ describe("passwords (D95)", () => {
     expect((await ask(first, "/api/orders", { ...buy, password: good }, token))[0]).toBe(400);
     expect([(await ask(first, "/api/login", { name: "Asha", password: other }))[0], (await ask(first, `/api/login?password=${encodeURIComponent(good)}`, { name: good, password: good }))[0]]).toEqual([401, 401]);
     expect((await ask(first, "/api/password", { password: good, newPassword: other }, token))[0]).toBe(200);
-    await stop(first.process, "SIGKILL");
+    await stop(first.process, "kill");
     const again = await serve(dir, [], options);
     expect([(await ask(again, "/api/login", { name: "Asha", password: good }))[0], (await ask(again, "/api/login", { name: "Asha", password: other }))[0]]).toEqual([401, 200]);
     expect((await ask(again, "/api/join", { name: "Ravi" }))[0]).toBe(200); // without --accounts everybody gets a name again
     const numbers = await (await again.get("/metrics", { "x-operator": key })).text();
     expect(numbers).toContain('sequitur_passwords_total{is="wrong"} 1\n');
-    await stop(again.process, "SIGTERM");
+    await stop(again.process, "ask");
     const files = readdirSync(dir).map((name) => readFileSync(join(dir, name), "latin1"));
     for (const text of [...files, first.printed(), again.printed(), numbers, ...said]) for (const word of ["boats", "kettle"]) expect(text.includes(word)).toBe(false);
     expect(files.filter((text) => text.includes("$scrypt$"))).toHaveLength(1);
@@ -210,7 +213,7 @@ describe("the market for everybody (D96)", () => {
   it("is there for everybody only with --public-data, on a server that others can reach, too", async () => {
     const closed = await serve(newDir());
     expect((await closed.get("/api/market")).status).toBe(403);
-    await stop(closed.process, "SIGKILL");
+    await stop(closed.process, "kill");
     const open = await serve(newDir(), ["--public-data", "--name", "market.example.com", "--proxy"]);
     const token = await enter(open, "Asha");
     const { at } = (await (await open.get("/api/market")).json()) as { at: string };
@@ -231,7 +234,7 @@ describe("what is secret", () => {
     await s.post("/api/orders", buy, token);
     await s.post("/api/orders", { type: "PhaseChange", to: token }, token);
     await fetch(`http://127.0.0.1:${s.port}/${token}`, { headers: { authorization: `Bearer ${token}x`, "x-operator": token } });
-    await stop(s.process, "SIGTERM");
+    await stop(s.process, "ask");
     const link = readFileSync(join(dir, "operator.link"), "utf8");
     const operatorKey = /#operator=([\w-]{22})\n$/.exec(link)?.[1] as string;
     const namesKey = readFileSync(join(dir, "names.key"), "utf8").split("\n")[0] as string;
@@ -254,7 +257,7 @@ describe("what is secret", () => {
     const first = await serve(dir);
     const token = await enter(first, "Asha");
     await first.post("/api/orders", buy, token);
-    await stop(first.process, "SIGTERM");
+    await stop(first.process, "ask");
     if (posix) chmodSync(join(dir, "names.key"), 0o644);
     const second = await serve(dir);
     if (posix) {
@@ -263,7 +266,7 @@ describe("what is secret", () => {
     }
     expect((await second.get("/api/log?after=0", { authorization: `Bearer ${token}` })).status).toBe(200);
     expect((await second.post("/api/orders", { ...buy, ref: "r2" }, token)).status).toBe(200);
-    await stop(second.process, "SIGTERM");
+    await stop(second.process, "ask");
 
     const third = await serve(dir, ["--new-names-key"]);
     expect((await third.post("/api/orders", { ...buy, ref: "r3" }, token)).status).toBe(401);
@@ -325,7 +328,7 @@ describe.runIf(posix)("a system that allows few open files", () => {
     expect(s.process.exitCode).toBeNull();
     for (const socket of sockets) socket.destroy();
     await expect.poll(async () => (await s.post("/api/orders", buy, token).catch(() => ({ status: 0 }))).status, { timeout: 20_000 }).toBe(200);
-    await stop(s.process, "SIGTERM");
+    await stop(s.process, "ask");
     expect((await serve(dir)).printed()).toContain("events recovered");
   }, 90_000);
 });
@@ -346,7 +349,7 @@ describe("a machine of a cluster (D83 to D85)", () => {
 
     const dir = newDir();
     const port = await freePort();
-    const p = spawn(process.execPath, [program, "--cluster", file, "--dir", dir, "--first", "--no-house", "--port", String(port)], { env });
+    const p = start([program, "--cluster", file, "--dir", dir, "--first", "--no-house", "--port", String(port)], env);
     running.add(p);
     let printed = "";
     p.stdout.on("data", (d) => (printed += d));
@@ -356,7 +359,7 @@ describe("a machine of a cluster (D83 to D85)", () => {
     expect([state.status, state.stdout]).toEqual([1, expect.stringMatching(/machine 1: follower[\s\S]*machine 2: NO ANSWER[\s\S]*NO LEADER/)]);
     // Alone it can't lead, whatever the operator says.
     for (const more of [[], ["--alone"]]) expect(run("cluster", "lead", "1", "--config", config, ...more).stdout).toContain("machine 1 does not lead");
-    await stop(p, "SIGTERM");
+    await stop(p, "ask");
 
     // Nothing else opens this market, and it is not opened as something else.
     for (const [cli, ...args] of [["serve", "--dir", dir], ["recover", dir], ["simulate", "--dir", dir]] as const) {

@@ -5,7 +5,11 @@ import { explore } from "../../src/cluster/explore.js";
 import type { Member } from "../../src/cluster/member.js";
 import { runCluster, TROUBLES } from "../../src/cluster/simulator.js";
 
-describe("three simulated machines", () => {
+// Nothing but calculation, without a clock or a disk. How long it takes says something about the computer and nothing about the program: the longest search needs some
+// seconds on Linux, and on a busy Windows laptop it needed more than the usual minute, although it had found what it should. So the limit is the one of the other searches.
+const LONG = { timeout: 600_000 };
+
+describe("three simulated machines", LONG, () => {
   it("keep all promises, whatever goes wrong, and in the end everything goes on (fixed seeds)", () => {
     const happened: Record<string, number> = {};
     const broken: string[] = [];
@@ -42,7 +46,7 @@ describe("three simulated machines", () => {
   });
 });
 
-describe("everything that can happen within small bounds, with the real code", () => {
+describe("everything that can happen within small bounds, with the real code", LONG, () => {
   const none = { orders: 1, terms: 2, burnt: 0, restarts: 0, late: 0, old: 0 };
   // The numbers are there so that nobody makes the search smaller without a sign.
   it.each([

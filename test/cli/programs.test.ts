@@ -2,19 +2,24 @@
 // refused with a message and an exit code, and what the operator accepts is done. The other tests call functions; this one
 // shows that every program really uses them. It compiles the sources to a folder of its own first.
 
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DurableExchange } from "../../src/exchange/durableExchange.js";
 import { encodeEvent, parseEventLine } from "../../src/log/eventLog.js";
 import { FakeClock } from "../../src/sequencer/sequencer.js";
 import { nodeFs } from "../../src/storage/nodeFs.js";
 import type { EngineCommand, ParticipantId } from "../../src/domain/types.js";
+import { start, stop } from "../support/programs.js";
+
+// Most of the time here goes into starting programs, some of them more than twenty times in one test. How long one start takes is up to the computer: on a Windows
+// laptop this file has needed many times as long as on Linux. The limit is only there to end a test that hangs.
+vi.setConfig({ testTimeout: 300_000 });
 
 const root = mkdtempSync(join(tmpdir(), "seq-programs-"));
 const running = new Set<ChildProcess>();
@@ -41,9 +46,7 @@ function run(name: string, ...args: string[]): { code: number | null; out: strin
 
 async function kill(p: ChildProcess): Promise<void> {
   running.delete(p);
-  if (p.exitCode !== null || p.signalCode !== null) return;
-  p.kill("SIGKILL");
-  await once(p, "exit");
+  await stop(p, "kill");
 }
 
 async function freePort(): Promise<number> {
@@ -58,12 +61,12 @@ async function freePort(): Promise<number> {
 /** Start `serve`. Resolves with everything that it has printed once it is up. */
 async function serve(dir: string): Promise<{ process: ChildProcess; printed: string; all: () => string; port: number }> {
   const port = await freePort();
-  const p = spawn(process.execPath, [program("serve"), "--dir", dir, "--port", String(port), "--no-house"], { stdio: ["ignore", "pipe", "pipe"] });
+  const p = start([program("serve"), "--dir", dir, "--port", String(port), "--no-house"]);
   running.add(p);
   let printed = "";
   await new Promise<void>((up, down) => {
-    p.stdout?.on("data", (d) => (printed += String(d)).includes("Ctrl+C") && up());
-    p.stderr?.on("data", (d) => (printed += String(d)));
+    p.stdout.on("data", (d) => (printed += String(d)).includes("Ctrl+C") && up());
+    p.stderr.on("data", (d) => (printed += String(d)));
     p.once("exit", (code) => down(new Error(`serve ended with ${code}: ${printed}`)));
   });
   return { process: p, printed, all: () => printed, port };
@@ -148,8 +151,7 @@ describe("a damaged market", () => {
     const dir = join(root, "forged");
     expect(run("simulate", "--n", "250", "--seed", "5", "--dir", dir).code).toBe(0);
     const s = await serve(dir); // the last word of the server is a line that somebody can keep
-    s.process.kill("SIGTERM");
-    await once(s.process, "exit");
+    await stop(s.process, "ask");
     running.delete(s.process);
     const [, seq, head] = /\nStopped after event (\d+)\..*\nSHA-256 of the log \d+:([0-9a-f]{64})\. /.exec(s.all()) as unknown as [string, string, string];
     const good = run("chain", dir, "--expect", `${seq}:${head}`);
@@ -165,7 +167,7 @@ describe("a damaged market", () => {
     writeFileSync(log(dir), `${lines.join("\n")}\n`);
     const before = files(dir);
     const refused = run("recover", dir);
-    expect([refused.code, refused.out, refused.err.split("\n")[0]]).toEqual([2, "", `error: ${log(dir)} is not as it was written: something between event 101 and event 200 is different. No file was changed.`]);
+    expect([refused.code, refused.out, refused.err.split("\n")[0]]).toEqual([2, "", `error: ${dir}/log.ndjson is not as it was written: something between event 101 and event 200 is different. No file was changed.`]);
     expect(run("recover", dir, "--accept-loss")).toEqual(refused);
     expect(run("serve", "--dir", dir, "--port", String(await freePort()))).toEqual(refused);
     const forged = run("chain", dir, "--expect", `${seq}:${head}`);
@@ -179,7 +181,9 @@ describe("a damaged market", () => {
     const ask = async (path: string, body: object, token = "") => (await (await fetch(`http://127.0.0.1:${killed.port}/api/${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) })).json()) as { token: string; seq: number };
     const { token } = await ask("join", { name: "Asha" });
     expect((await ask("orders", { type: "NewLimit", side: "Buy", price: 80, qty: 1 }, token)).seq).toBe(6);
-    await expect.poll(() => run("chain", quiet).out, { timeout: 5_000 }).toContain("The last one is after event 6\n");
+    // The file is asked and not the program, because on a slow computer the starts of the program alone would take these five seconds.
+    await expect.poll(() => readFileSync(join(quiet, "log.chain"), "latin1"), { timeout: 5_000 }).toMatch(/^\{"seq":6,/m);
+    expect(run("chain", quiet).out).toContain("The last one is after event 6\n");
     await kill(killed.process);
     expect(run("chain", quiet).code).toBe(0);
 

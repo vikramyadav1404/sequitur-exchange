@@ -142,14 +142,16 @@ describe("what everybody may see", () => {
     const seen = new Set<string>();
     const begun = performance.now();
     let n = 0;
-    while (performance.now() - begun < 1_000) {
-      market.submit(who, n % 2 === 0 ? buy(90 - (n % 7), 1) : { type: "CancelAll" });
-      n++;
-      clock.ms += 2_000; // so that no limit for his commands holds him back
-      seen.add(feed.read().at);
+    while (n < 200) {
       await sleep(5);
+      // One command for every 5 ms that are over, however late this wakes up: the clock of Windows has only 64 ticks a second, and a busy computer takes even longer.
+      for (const due = Math.min(200, (performance.now() - begun) / 5); n < due; n++) {
+        market.submit(who, n % 2 === 0 ? buy(90 - (n % 7), 1) : { type: "CancelAll" });
+        clock.ms += 2_000; // so that no limit for his commands holds him back
+      }
+      seen.add(feed.read().at);
     }
-    expect([market.last() > 60, market.submit(who, { type: "CancelAll" }).ok]).toEqual([true, true]);
+    expect([market.last(), market.submit(who, { type: "CancelAll" }).ok]).toEqual([201, true]);
     market.submit(who, sell(111, 7));
     await settle();
     expect(seen.size).toBeLessThan(7);
