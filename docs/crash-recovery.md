@@ -8,7 +8,7 @@ tested. The files themselves, and what to do when a market refuses to open, are 
 | Promise | Holds |
 |---|---|
 | A confirmed command survives the death of the process | always |
-| A confirmed command survives a power cut | with the policy `per-event`, the server's default. `batch:N` can lose the last N-1 events; `none` can lose everything since the last snapshot or restart |
+| A confirmed command survives a power cut | with the policy `per-event`, the server's default, and with `group`. `batch:N` can lose the last N-1 events; `none` can lose everything since the last snapshot or restart |
 | After recovery, the state is exactly the state after some prefix of the log, with the matching hash | always |
 | Recovery never invents an event, and never drops one without saying so | always |
 | A damaged log is never opened, and never changed, without the operator's decision | always |
@@ -24,6 +24,7 @@ The durable exchange (`DurableExchange`; try it with `npm run simulate -- --dir 
 
 1. **Log first, then apply.** Every command is appended to the log before the engine applies it. Each record carries a CRC-32 of its
    own text (log format v3). The durability policy decides when the log is synced to disk: `per-event` (before the event is applied),
+   `group` (the same, but orders that arrive together share one sync, and none is confirmed before it),
    `batch:N` (every N events) or `none`. A failed `fsync` stops the exchange. It is never retried, and the stopped exchange refuses
    everything until it is reopened.
 

@@ -22,6 +22,8 @@ What Sequitur does not do, what it promises only under a condition, and what has
 - **The random close can be predicted.** Its seed is written to the log when that part of the auction begins, and every trader can read the log.
   So a trader can work out at which event the auction will close (D42). To prevent that, the server would have to choose the moment in secret
   and log only the close itself, when it happens.
+- A market order has no price limit. The price collar checks only orders that name a price, so a market order can trade far away from the last
+  price if the book is thin (D32). The largest order size limits how much.
 - An amended order does not keep the self-match mode that it was sent with. If the amendment makes it trade, the default applies: the trader's
   resting order is cancelled (D29, D30).
 - Every price, quantity and position is exact up to 2^53 - 1, and so is every trade. An order that would take a trader beyond that is
@@ -81,8 +83,9 @@ What Sequitur does not do, what it promises only under a condition, and what has
 - The pure `step` copies the whole book for every event. The live path uses `stepInPlace` instead.
 - The L2 and L3 feeds compare the whole book before and after each event.
 - On a single machine every order waits for its own `fsync`, and the server does nothing else meanwhile. On a disk where that takes
-  milliseconds, it sets the limit ([one measurement](development.md#one-measurement)). Several orders could share one `fsync` (group commit);
-  that is not built.
+  milliseconds, it sets the limit ([one measurement](development.md#one-measurement)). Orders can share one `fsync` (group commit):
+  `--durability group` does that. It is off by default, because after a power cut the start may then have to ask the operator (D98).
+  A cluster does not have it.
 
 (L is the number of price levels on one side, R the number of resting orders, U the number of order ids accepted so far.)
 

@@ -187,7 +187,7 @@ Modelled on HKEX's closing auction session (D42, D43). The phase state is
   The one in memory models a crash: the bytes of a file survive only up to its last `fsync`, and names survive only after an `fsync` of the
   directory.
 - **Log v3** (D38): each NDJSON record carries a CRC-32 of its exact text.
-- **`DurableExchange`** appends to the log, syncs it as the policy says (`per-event`, `batch:N`, `none`, D39) and then applies the event. Every N
+- **`DurableExchange`** appends to the log, syncs it as the policy says (`per-event`, `group`, `batch:N`, `none`, D39, D98) and then applies the event. Every N
   events it writes a snapshot (temporary file, `fsync`, rename, `fsync` of the directory, D40). With `snapshotGrowth` it only moves a mark until
   the log has grown by that share (D69). A large snapshot is written in lines (`largeSnapshot.ts`). A failed `fsync` stops the exchange.
 - **Long logs.** Nothing that opens a log holds all of it in memory (D66): `logFile.ts` reads it in pieces and cuts them at newlines, `LogScan`
@@ -263,7 +263,7 @@ asks again.
 
 | Step | Cost | Why |
 |---|---|---|
-| An order | the engine's cost, plus one `fsync` | ids, owners and refs are map lookups |
+| An order | the engine's cost, plus one `fsync`, which `--durability group` lets several orders share | ids, owners and refs are map lookups |
 | An order that comes again | O(1) | one lookup, and one line of the log is compared |
 | Waking the clients | O(waiting clients) | one answer for each |
 | A client that joins | O(events so far), or O(R + ranges of ids) with more than 20,000 events | it replays the log, or begins with a state (D81) |

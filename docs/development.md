@@ -112,6 +112,20 @@ that column only shows where the time goes. Each server figure is from a single 
 and the server's request limits lifted. At 1,000 requests a second the benchmark stopped with a refused connection, so there is no figure
 for that.
 
+### What a shared `fsync` changes
+
+With `--durability group`, orders that arrive while the disk is busy share the next `fsync` (D98). This was compared on one Linux machine with two
+cores, where every `fsync` was made 3 ms longer on purpose, to imitate a slow disk. Time until a new order is confirmed:
+
+| Requests a second | `per-event` (the default) | `group` |
+|---|---|---|
+| 100 | p50 4.7 ms, p99 5.6 ms | p50 4.8 ms, p99 5.8 ms |
+| 500 | p50 152 ms, p99 4.8 s: it can't keep up | p50 6.2 ms, p99 9.9 ms |
+| 2,000 | not reached | p50 7.0 ms, p99 16 ms |
+
+Each figure is from one run of 5 seconds, with client and server on the same machine and the server's request limits lifted. The disk is imitated,
+so only the comparison says something. On your own disk: `npm run bench:server -- --fsync group`.
+
 ## The web app
 
 `web/` is a browser front end (Vite and React) for the same engine. It imports the code in `src/` directly. Every push to `master` builds
